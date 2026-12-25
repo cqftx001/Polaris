@@ -1,29 +1,22 @@
-# Polaris — 开发计划（v3.2）
+# Polaris — 开发计划（v3.3）
 
-> 状态：v3.2，**待外部复核**。v3.1 的架构（Codex 复核有条件通过，2026-12-24）仍冻结；v3.2 只调整模块边界和归属（通用底座 + 能力插件），不新增核心技术组件，复核通过前不开始受影响的任务（T2.5 及之后）。§14 为复核后补充的工程约束，与正文冲突时以 §14 为准；§15 为 v3.2 的扩展边界。本文件是 Polaris 唯一的计划文件，后续修订直接改这里并在修订记录里记一笔。
-> 定位：**通用简历项目**，简历上唯一的 Agent 项目（RootX 只自用）。v3.2 起定位为**通用 Agent 底座 + 能力插件**，首个能力插件是个人学习。不追求单点极致，对齐大厂 Agent / 后端岗常考的技术点。主语言 Python。
+> 状态：v3.3，**已复核，可以按此开发**（Sonnet 5.6 high，2026-12-25，结论为"修改后通过"；3 条 P0、6 条 P1 和 P2 意见都已改入本文，修改后没有再复核一轮）。v3.2 中"复核通过前不开始 T2.5 及之后"的限制解除。v3.1 的架构（Codex 复核有条件通过，2026-12-24）仍冻结：Agent Loop、执行日志、权限、三层记忆和 LangGraph 分工都不变。v3.2 把项目改成"通用底座 + 能力插件"，v3.3 补齐这个方向落地时缺的约定。§14 是工程约束，与前文冲突时以 §14 为准；§15 是扩展边界和插件接入约定。本文件是 Polaris 唯一的计划文件，后续修订直接改这里并在修订记录里记一笔。
+> 定位：**通用 Agent 底座 + 能力插件**，架构思路参考 Claude Code：核心只管 agent 循环、上下文和权限，业务能力从外面接进来。首个插件是个人学习；以后做的其他 agent 项目，按 §15.3 提炼成 MCP server 接入。这是简历上唯一的 Agent 项目（RootX 只自用），对齐大厂 Agent / 后端岗常考的技术点。主语言 Python。
 > v3 依据：Kevin 2026-12-24 20:34 的三点意见，Codex 对 v2 的技术问题和模块去留建议，以及一份参考简历（Learn Copilot）。
 
-## 给 Codex 的复核说明
+## 修订记录
 
-请以 Senior AI Agent / Backend Engineer 的视角审查本计划，目前仓库里还没有代码。请不要修改代码或安装依赖，只输出复核意见：
-
-1. 按 P0 / P1 / P2 列出问题，每条写清证据（引用本文章节号）、影响和修改建议。
-2. 重点检查：§4 Harness 与 LangGraph 的分工和两套状态的边界、§5 三层记忆的写入和召回链路、§6.1 执行日志与恢复、§6.3 白名单与污点规则、§8 评测对照是否成立、§11 任务拆分和验收标准是否可执行。
-3. 涉及 LangGraph、MCP SDK、pgvector 的 API 或版本时，请对照官方文档核实，无法核实的标注"未验证"。
-4. 判断个人开发者在约 5–6 周内能否完成 V0–V5，指出可以再砍或必须保留的部分。
-
-### v3.2 复核说明（待外部复核）
-
-v3.2 把项目改成"通用底座 + 能力插件"。请沿用上面的格式（P0 / P1 / P2，引用章节号）只复核这次改动，重点看：
-
-1. §4.1、§4.4 第 5 条：工作流机制留在底座、讲义学习图移入能力包、程序节点经 ToolExecutor 调工具，这个边界是否成立。
-2. §6.2、§6.3、§14.4：MCP 工具按配置声明副作用和数据外传、按 server 设默认权限、前缀规则的优先级，是否有绕过权限的路径。
-3. §14.5：掌握度幂等改成跨进程调用 study MCP 后，节点重跑、server 崩溃、超时重试时是否仍只加一次分。
-4. §11：T2.5、T2.8、T3.5、T3.7、T4.1、T4.2 的拆分和验收是否可执行；M1 是否仍可在 1 月中旬左右完成。
-5. §15：skill、MCP、底座三者的划分是否清楚。
-
-修订记录：v1（Kevin 原始方案）→ v2（架构复核）→ v3（三层记忆、LangGraph 分工、采纳 Codex 对 v2 的 9 条意见）→ v3.1（Codex 复核有条件通过，冻结架构，补充 §14 七条工程约束；不新增核心模块）→ v3.1.1（T0.1 后：数据库驱动改为 psycopg 3，集成测试改用 compose / CI 服务容器；T1.2 后：HTTP 测试改用 httpx2.MockTransport；T1.5 至 T1.8 后：§7 的表结构微调，见该节修订说明）→ v3.2（2026-12-25：定位为通用底座 + 能力插件；学习业务的掌握度、答题记录和复习调度拆成 study MCP server；讲义学习图移入学习能力包；MCP 客户端升级为按配置加载的 MCP Host；新增 Ollama provider；开会话自动提醒到期复习移到选做；新增 §15 扩展边界。不新增核心技术组件，已合并的代码不受影响。待外部复核）。
+- v1：Kevin 原始方案。
+- v2：架构复核。
+- v3：三层记忆、LangGraph 分工，采纳 Codex 对 v2 的 9 条意见。
+- v3.1：Codex 复核有条件通过，冻结架构，补充 §14 七条工程约束。
+- v3.1.1：T0.1 后数据库驱动改为 psycopg 3，集成测试改用 compose / CI 服务容器；T1.2 后 HTTP 测试改用 httpx2.MockTransport；T1.5 之后的表结构微调见 §7。
+- v3.2（2026-12-25）：定位为通用底座 + 能力插件；掌握度、答题记录和复习调度拆成 study MCP server；讲义学习图移入学习能力包；MCP 客户端升级为按配置加载的 MCP Host；新增 Ollama provider；自动提醒到期复习移到选做。
+- v3.3（2026-12-25，Kevin 确认按底座 + MCP 插件的方向开发）：
+  - 新增 §15.3 到 §15.5：怎么把别的 agent 项目提炼成 MCP server，以及每个 server 要遵守的约定。
+  - study MCP 从 V3 提前到 V2（原 T3.7，现 T2.9），M1 就能演示"底座 + 自己的插件"。新增 `record_review`，不经过讲义工作流也能记录复习结果。
+  - 修正 v3.2 走不通的地方：工具清单锁定（§15.4）；程序节点怎么写执行日志、怎么重试（§14.8）；崩溃恢复时保持原来的工具范围（§14.8）；用户身份由底座传入（§14.4）；study MCP 的写入算本地写，不会每答一题就弹一次审批（§14.4）。
+  - 不改动已合并代码的结构。T2.5 要扩展权限判断、规则接口和执行器的错误类型，T4.1 给 `runs` 增加一列 `profile`。
 
 ---
 
@@ -81,7 +74,7 @@ Learn Copilot 的记忆设计很成熟，三层记忆的思路值得借鉴。但
 
 ## 1. 项目一句话
 
-一个 Python 通用 Agent 底座：自研单 Agent Runtime（Loop、Tool Calling、上下文工程、权限），三层记忆，LangGraph 工作流机制（自带课题研究工作流），按配置加载的 MCP Host 和 Skills。首个能力插件是个人学习：study MCP server（掌握度、答题记录、间隔复习）加讲义学习工作流。评测数据来自真实面试笔记。
+一个 Python 通用 Agent 底座：自研单 Agent Runtime（Loop、Tool Calling、上下文工程、权限），三层记忆，LangGraph 工作流机制（自带课题研究工作流），按配置加载的 MCP Host 和 Skills。首个能力插件是个人学习：study MCP server（掌握度、答题记录、间隔复习）、讲解模板 Skills 和讲义学习工作流。以后的 agent 项目提炼成 MCP server 后，改配置就能接入。评测数据来自真实面试笔记。
 
 ## 2. 业务与技术点映射
 
@@ -93,7 +86,7 @@ Learn Copilot 的记忆设计很成熟，三层记忆的思路值得借鉴。但
 | S4 课题研究：给主题，拆子课题，多个 Researcher 并行检索，汇总报告，引用校验不过就补查 | Supervisor-Researcher 主从模式、并行分支与汇总、循环路由 | 底座自带工作流（LangGraph） |
 | S5 保存知识卡片 | 本地写副作用、幂等键 | Harness |
 | S6 跨会话记住偏好、薄弱点 | 三层记忆、压缩归档、混合召回 | Harness |
-| S7 间隔复习：按掌握度安排下次复习，用户问"今天复习什么"时列出到期的卡片（开会话自动提醒移到 §9 选做） | 掌握度 + 调度，跨进程幂等写入 | study MCP |
+| S7 间隔复习：按掌握度安排下次复习，用户问"今天复习什么"时列出到期的知识点，复习后在对话里记录结果（开会话自动提醒移到 §9 选做） | 掌握度 + 调度，跨进程幂等写入 | study MCP |
 | S8 用 Skill 做"八股讲解模板""代码题讲解模板" | SKILL.md 渐进式加载 | Harness |
 | S9 通过 MCP 读 GitHub 笔记仓库或网页 | MCP 客户端、不可信内容、污点规则 | Harness |
 
@@ -171,7 +164,7 @@ flowchart LR
     V -->|通过| O[report]
 ```
 
-- 每个 researcher 是一次 Harness run，工具白名单只有检索、MCP 只读、读文件，不能写。
+- 每个 researcher 是一次 Harness run，工具白名单只有检索和 MCP 只读，不能写。
 - `cite_check` 是程序校验：被引片段存在，且包含报告里引用的原文。
 
 ### 4.4 两套状态怎么不打架
@@ -180,7 +173,7 @@ flowchart LR
 2. 节点调用 Harness 时，run_id = `UUIDv5(POLARIS_NS, thread_id:node:subtask_id:attempt)`，是确定的（细则见 §14.1）。
 3. Harness 提供 `get_or_start_run(run_id, input)`：run 已成功就直接返回结果；在跑就等待；失败按策略重试或返回失败结果；不存在才新建。
 4. LangGraph 恢复后节点从头重跑，但重跑时拿到的是同一个 run_id，所以已完成的子任务不会重复调用模型或工具。
-5. 节点内部不直接做副作用，副作用都在 Harness 的工具里，受 Harness 的执行日志和幂等键保护。程序节点调用工具（包括 MCP 工具，如 `update_mastery` 调 `mcp__study__record_attempt`）也必须经过 ToolExecutor：过权限检查、写执行日志，invocation id 由 `thread_id:node:item_id:attempt` 确定性生成。
+5. 节点内部不直接做副作用，副作用都在 Harness 的工具里，受 Harness 的执行日志和幂等键保护。程序节点调用工具（包括 MCP 工具，如 `update_mastery` 调 `mcp__study__record_attempt`）也走 Harness：包成一个只有一次工具调用、不调用真实模型的程序 run，同样过权限检查、写执行日志、能崩溃恢复（§14.8）。例外只有无副作用的沙箱验证（`verify` 节点），可以直接调用。
 
 这是一个很好的面试钩子："LangGraph 节点会重跑，你怎么保证不重复执行？"
 
@@ -240,14 +233,18 @@ Run 状态：`QUEUED → RUNNING → SUCCEEDED / FAILED / CANCELLED`，`RUNNING 
 | 检索、读文件、MCP 只读 | 无 | 是 | 低 | 重跑 |
 | 保存卡片（唯一键 = invocation_id） | 本地写 | 是（幂等） | 低 | 带同一键重跑 |
 | 沙箱运行 Python | 无 | 是 | 中 | 重跑，最多 2 次 |
-| 配置中已声明的 MCP 工具 | 按声明的 `side_effect` | 按声明的 `retry_safe` | 按声明 | 按声明处理（如 `mcp__study__record_attempt` 带幂等键，可重跑） |
+| 配置中已声明的 MCP 工具 | 按声明的 `side_effect` | 按声明的 `retry_safe` | 按声明 | 按声明处理（如 study MCP 的写入声明为本地写、带幂等键，可重跑） |
 | 未声明的 MCP 写工具 | 有 | 否 | 未知 | NEEDS_ATTENTION |
 
 ### 6.3 权限
 
 - 规则：`{tool, decision: allow | ask | deny}`，deny 优先。
-- 默认：只读 allow；本地写 allow（审计）；沙箱 allow；外部工具 ask。MCP 工具按所属 server 在配置里的默认权限，未配置则 ask（v3.2）。
-- 用户规则支持 `mcp__{server}__*` 前缀规则：deny 仍然最优先，其次精确规则优先于前缀规则（v3.2）。
+- 默认：只读 allow；本地写 allow（审计）；沙箱 allow；外部工具 ask。
+- 规则来源有三种：用户的精确规则、用户的前缀规则（`mcp__{server}__*`）、server 配置里的 `default_permission`。取值顺序（v3.3）：
+  1. 任何一处是 deny，就是 deny。所以用户不能放开部署者在配置里禁掉的 server。
+  2. 否则取最具体的一条：精确规则 → 前缀规则 → server 默认。但 server 默认的 allow 只对配置里逐个声明过的工具有效；没声明的工具跳过这一条。前缀规则是用户自己设的，对该 server 的全部工具有效，设置时界面要说明。
+  3. 都没有时，按工具声明的属性走上面的默认值。未声明的 MCP 工具按外部副作用处理，所以是 ask。
+- 不管 allow 来自哪里，污点规则都照样生效。
 - **免审批白名单**：用户可以把某个外部工具设为 allow。
 - **污点规则**：本次 run 上下文出现不可信内容（检索片段、网页、MCP 返回、记忆召回）后，白名单失效，外部工具回到 ask。
 - 审批落库，绑定 args_hash，执行前重新校验；有过期时间。
@@ -279,8 +276,9 @@ SSE 事件带递增 id。服务端按 `Last-Event-ID` 从执行日志补发；�
 sessions(id, user_id, title, archived_upto_msg_id, last_active_at, closed_at, created_at)
 messages(id, session_id, role, content_json, created_at)
 runs(id UUID PK, session_id, user_id, parent_ref, input_hash, input_json, status, status_reason, version,
-     cancel_requested, budget_json, usage_json, tainted, created_at, updated_at)
+     cancel_requested, budget_json, usage_json, tainted, profile, created_at, updated_at)
      -- parent_ref: LangGraph thread_id + node + subtask_id，用于 get_or_start_run
+     -- profile: 用哪套模型、系统提示和工具范围，恢复时照用（T4.1，§14.8）
 run_events(run_id, seq, type, payload_json, created_at)       -- 执行日志，SSE 补发来源
 steps(run_id, step_no, model_response_json, usage_json, created_at)
 tool_invocations(id, run_id, step_no, call_index, tool_name, side_effect, data_egress, args_json, args_hash,
@@ -296,11 +294,15 @@ memory_tombstones(id, user_id, fact_id, content_norm_hash, embedding, deleted_at
 notes(id, user_id, idempotency_key UNIQUE, title, body, created_at)
 -- LangGraph checkpointer 自带的表，由其迁移脚本创建
 -- study schema（study MCP server 自己的迁移，和底座表之间不建外键，v3.2）
-study.mastery_events(id UUID PK, user_id, knowledge_id, thread_id, item_id, attempt, score, created_at)  -- §14.5
-study.review_schedule(user_id, knowledge_id, mastery, next_review_at, updated_at)   -- PK(user_id, knowledge_id)
+study.knowledge_items(user_id, knowledge_id, title, source_ref, created_at)   -- PK(user_id, knowledge_id)，v3.3
+study.mastery_events(user_id, event_id, knowledge_id, source, score, payload_hash, result_json, created_at)
+     -- PK(user_id, event_id)；source: quiz（工作流答题）/ self（用户自评）；§14.5
+study.review_schedule(user_id, knowledge_id, mastery, streak, next_review_at, updated_at)   -- PK(user_id, knowledge_id)
 eval_runs(...)  eval_results(...)
 ```
 
+> 修订（v3.2 / v3.3，2026-12-25）：`memory_facts` 去掉 `mastery`、`next_review_at`；`mastery_events` 移到 study schema，新增 `study.review_schedule` 和 `study.knowledge_items`（没有它，到期列表只有 id，没有名称）；`permission_rules.tool_name` 允许以 `*` 结尾的前缀规则（如 `mcp__study__*`）。MCP server 的配置和工具清单放在文件里（§15.4），不建表。
+>
 > 修订（T1.5，2026-12-24）：`runs` 增加 `input_json`，因为恢复需要原始输入，只有哈希不够；去掉 `steps.status`，它可以由该步的 invocation 状态推出；`tool_invocations` 用一个 `result_json` 存完整的 ToolResult（含错误），代替 `result_ref` 和 `error_json`，大结果卸载成文件句柄时（T2.3）再加引用列。
 >
 > 修订（T1.6，2026-12-24）：`runs` 增加 `resume_count`，防止坏 run 每次重启都被重试；`runs.worker_epoch` 和单行表 `worker_state` 用来拒绝已丢锁的旧 worker 的写入（§9 的租约可以沿用）；`tool_invocations` 增加 `retry_safe`，恢复时要同时看崩溃前和当前的工具声明。
@@ -310,8 +312,6 @@ eval_runs(...)  eval_results(...)
 > 修订（T1.8，2026-12-25）：`approvals` 以 `invocation_id` 为主键，每个调用最多一条，参数变化时覆盖；增加 `reason`（default / user_rule / taint / retry）和 `created_at`。状态有 pending / approved / denied / expired / cancelled。`expires_at` 在等待时是用户答复的期限，批准后改为开始执行的期限。新表 `permission_rules(user_id, tool_name, permission, updated_at)`，PK(user_id, tool_name)，存用户规则。`steps` 增加 `continue_message`，存 Stop Hook 要求继续的理由，恢复时据此计数。§14.2 中"批准后"的调用回到 PENDING，再由权限检查放行。
 >
 > 修订（T2.1，2026-12-25）：`documents` 去掉 `source_uri`（目前只有上传一种来源，文件名存为 `title`），增加 `format`、`size_bytes`、`status`（pending / ready / failed）、`error`、`attempts`、`next_attempt_at`、`pages`、`embedding_model` 和 `updated_at`；`UNIQUE(user_id, sha256)` 保证去重。新表 `document_files(document_id, content)` 暂存上传的文件，处理结束就删除，所以重启后可以继续。`chunks` 增加 `headings`（标题路径）、`page`（PDF 页码或 PPTX 页号）和 `tokens`（估算），供 T2.7 引用出处；`(document_id, user_id)` 是复合外键，片段不可能属于别的用户。`tsv` 由 `rag/terms.py` 生成，不用 `to_tsvector`，查询必须用同一个函数。
->
-> 修订（v3.2，2026-12-25）：`memory_facts` 去掉 `mastery`、`next_review_at`；`mastery_events` 移到 study schema，新增 `study.review_schedule`；`permission_rules.tool_name` 允许以 `*` 结尾的前缀规则（如 `mcp__study__*`）。MCP server 的配置放在文件 `config/mcp_servers.toml` 里，不建表。
 
 ## 8. 评测（4 类）
 
@@ -334,7 +334,10 @@ eval_runs(...)  eval_results(...)
 - Anthropic provider 适配
 - locust + MockProvider 压测
 - 开会话时自动提醒到期复习：底座在开会话时读取配置里指定的只读 MCP 资源（v3.2 从 S7 移出）
-- 后续能力插件：求职邮件追踪 MCP、视频总结 MCP（复用 Video-Clip-Agent），按 §15 接入
+- 后续能力插件：视频总结 MCP（复用 Video-Clip-Agent）、求职邮件追踪 MCP，按 §15.3 提炼和接入。先做视频总结：输入输出清楚，中途不用等用户
+- 插件打包：把一个能力的 MCP 配置、Skills 和工作流写进一份清单，一起启用。等有第三个能力时再做，之前分别配置就够
+- 工具按需加载：所有工具定义加起来太占上下文时，先只给模型名称和一句话描述，用到再加载完整定义
+- 远程 MCP server（HTTP 传输）和它的登录授权
 
 ## 10. 仓库结构
 
@@ -350,15 +353,16 @@ polaris/
     context/     builder.py  compaction.py  ledger.py  tokens.py
     rag/         ingest.py  chunking.py  retrieve.py  fusion.py
     memory/      episodes.py  facts.py  extract.py  recall.py
-    ext/         hooks.py  skills.py  mcp_host.py   (按配置加载、命名空间、故障隔离)
+    ext/         hooks.py  skills.py  mcp_host.py   (按配置和工具清单加载、命名空间、故障隔离)
     api/         app.py  routes/  sse.py
     obs/         tracing.py  logging.py
   src/workflows/
     common.py    (get_or_start_run 适配、checkpointer 配置)
     builtin/research.py      (课题研究图，底座自带)
     packs/study/lecture.py   (讲义学习图，学习能力包)
-  servers/study_mcp/   (study MCP server，独立进程，自己的迁移)
-  config/mcp_servers.toml
+  servers/study_mcp/   (study MCP server，独立进程，自己的依赖和迁移，不 import polaris)
+  config/mcp_servers.toml   (怎么启动 server，工具的权限声明)
+  config/mcp_tools.lock     (工具清单，由命令生成并提交到仓库)
   skills/  eval/  tests/  services/notify_mock/（仅测试用）
 ```
 
@@ -395,12 +399,15 @@ polaris/
 | T2.2 | Hybrid 检索 + RRF + 可选 rerank；user_id 过滤 | 跨用户检索返回 0 条 |
 | T2.3 | ContextBuilder 分层 + 压缩 + 任务账本 | 稳定前缀多步之间不变；超长输出不无限压缩 |
 | T2.4 | Skills：SKILL.md 加载、`load_skill` | 未加载时只含描述 |
-| T2.5 | MCP Host：按 `config/mcp_servers.toml` 加载多个 stdio server；工具名 `mcp__{server}__{tool}`；按 server 默认权限和逐个工具的 `side_effect` / `data_egress` / `retry_safe` 声明（MCP 注解只作参考，不放宽权限）；server 启动失败或崩溃时故障隔离；接入一个第三方只读 server（GitHub 或 fetch） | 改配置接入新 server 不改代码；未声明的工具默认 ask 并按外部副作用处理；server 崩溃时工具返回结构化错误，run 继续 |
+| T2.5 | MCP Host（依赖 T2.2 的 `ToolContext.user_id`）：按 `config/mcp_servers.toml` 和工具清单加载多个 stdio server，约定见 §15.4；工具名 `mcp__{server}__{tool}`；直接使用 server 给的 JSON Schema 校验参数（现有 `Tool` 只接受 Pydantic 模型）；按 §6.3 合并规则（要改 `decide`、`rule_for` 和规则接口，现在的接口不接受 `*`）；错误映射，执行器增加"结果不明"异常；`audience` 过滤；故障隔离并退避重启；传入身份信息（§14.4）；接入一个第三方只读 server（GitHub 或 fetch） | 接入新 server 只改配置和清单，不改代码；未声明的工具即使 server 默认 allow 也是 ask；所有规则组合有单测；`audience = "program"` 的工具被模型按名字调用时返回 `unknown_tool`；工具定义和清单不一致时不可用；有副作用的工具在调用中途崩溃时，不可重试的进入 NEEDS_ATTENTION；server 崩溃后 run 继续，server 恢复后可再用 |
 | T2.6 | Docker 沙箱 `run_python` | 无网络、超时、内存超限测试通过 |
 | T2.7 | `save_note`（幂等）+ 问答讲解带引用；构建 E1 数据集 | E1 首跑出报告 |
 | T2.8 | Ollama provider（OpenAI 兼容接口，约半天） | 用 httpx2.MockTransport 跑通和现有 provider 相同的合约测试 |
+| T2.9 | study MCP server（原 T3.7，依赖 T2.5）：§15.5 的 4 个工具、幂等写入、复习调度；独立的 study schema、迁移（Alembic 版本表也放在 study schema）和数据库账号（附创建账号的脚本，compose 和 CI 共用）；stdio | 同一个 `event_id` 调两次只记一次，内容不同则报冲突；写入提交后、返回前杀掉 server，重试后仍只记一次；同一轮对话里模型重复调用 `record_review` 只记一次；读取标题后 run 带污点；用可注入的时钟验证到期列表；底座只靠配置接入；Claude Code 也能接入使用；server 不 import `polaris`，有测试检查 |
 
-**里程碑 M1（V1 + V2）**：可演示带引用的学习问答、按配置接入的 MCP、Skills、沙箱、权限审批。预计 1 月中旬（v3.2 的 T2.5 扩大和 T2.8 约多 1–2 天），可以先写进简历。
+**里程碑 M1（V1 + V2）**：可演示带引用的学习问答、权限审批、Skills、沙箱，以及"底座 + 两个 MCP server"（自己写的 study 和一个第三方）。预计 1 月中下旬：和 v3.1 相比，T2.5 扩大加 T2.8 约多 1–2 天，T2.9 提前约多 1–1.5 天（V3 相应减少）。可以先写进简历。
+
+V2 剩余任务的顺序：T2.2（PR #13 待合并）→ T2.3 → T2.4 → T2.5 → T2.9 → T2.6 → T2.7 → T2.8。先把插件这条线跑通，再做沙箱和评测数据；想先用本地模型联调，T2.8 可以随时插进来。
 
 **V3 三层记忆（约 1 周）**
 
@@ -410,16 +417,15 @@ polaris/
 | T3.2 | PreCompact 归档 L2 + 每日汇总任务 | 压缩失败时 episode 已写入 |
 | T3.3 | 事实提炼：相似度查重 + ADD/UPDATE/DELETE/NOOP + 版本保留 | 同一偏好变更后旧版本可追溯，召回只返回新版本 |
 | T3.4 | 召回：双路 + RRF + 时间衰减 + MMR | 单测验证衰减和 MMR 去重 |
-| T3.5 | `remember` / `forget` 工具（掌握度与复习调度移到 T3.7） | 删除后不再召回 |
+| T3.5 | `remember` / `forget` 工具（掌握度与复习调度在 T2.9） | 删除后不再召回 |
 | T3.6 | E2 记忆评测集与报告 | 三组对照出报告 |
-| T3.7 | study MCP server：掌握度、答题记录（幂等）、复习调度、到期列表；独立 study schema 与迁移；stdio | 同一 `attempt_id` 调两次只加一次分；底座通过配置接入后能调用 |
 
 **V4 LangGraph 工作流（约 1–1.5 周）**
 
 | 任务 | 内容 | 验收 |
 |---|---|---|
-| T4.1 | `get_or_start_run` + 确定性 run_id + PostgreSQL checkpointer 配置；程序节点通过 ToolExecutor 调用工具 | 同一 run_id 调两次只执行一次；程序节点的工具调用有权限检查和执行日志 |
-| T4.2 | 讲义学习图（学习能力包）：parse → plan → interrupt → Send explain → quiz → verify（条件重试）→ update_mastery（调用 study MCP） | 用户修改路径后回到 plan；验证失败最多重试 2 次；节点重跑不重复加分 |
+| T4.1 | `get_or_start_run` + 确定性 run_id + PostgreSQL checkpointer 配置；`runs.profile` 和程序 run（§14.8） | 同一 run_id 调两次只执行一次；程序节点的工具调用有权限检查和执行日志；researcher 的 run 崩溃恢复后仍然只有只读工具；程序 run 在每个提交点被杀后都能恢复；未知 profile 以 FAILED 结束 |
+| T4.2 | 讲义学习图（学习能力包）：parse → plan → interrupt → Send explain → quiz → verify（条件重试）→ update_mastery（调用 study MCP） | 用户修改路径后回到 plan；验证失败最多重试 2 次；节点重跑、study MCP 超时或崩溃后都不重复加分；study MCP 短暂不可用后分数最终记上；记录掌握度不弹审批 |
 | T4.3 | 课题研究图：supervisor → Send researcher → aggregate → cite_check（循环补查） | 伪造引用被检出并触发补查 |
 | T4.4 | 崩溃恢复：工作流中途杀进程后从 checkpointer 恢复 | 已完成的子任务不重复调用模型 |
 | T4.5 | E3 评测：单 Agent vs 工作流 | 报告含成本和延迟 |
@@ -441,7 +447,7 @@ ADR：① 自研 Harness 与 LangGraph 的分工；② 执行日志与模型输�
 
 中文：
 - 自研 Python 通用 Agent 底座（FastAPI + PostgreSQL/pgvector + Redis），实现 ReAct 执行循环、统一模型网关、工具注册与权限审批、按配置接入能力插件的 MCP Host 与 Skills；模型输出与工具意图同事务写入执行日志，崩溃恢复不重复调用模型。
-- 自研 study MCP server 承载掌握度与间隔复习，答题结果以确定性 id 跨进程幂等写入，可被任意 MCP 客户端复用。
+- 自研 study MCP server 承载掌握度与间隔复习，答题结果以确定性 id 跨进程幂等写入，可被任意 stdio MCP 客户端复用。
 - 基于 LangGraph 编排讲义学习与课题研究两类工作流：Planner 规划学习路径并经用户确认，多个 Explainer / Researcher 通过 Send 并行执行，沙箱验证与引用校验失败时条件回退；子任务以确定性 run_id 调用 Runtime，节点重跑不重复执行。
 - 设计三层记忆：会话超阈值时先归档为情景记忆再压缩，异步提炼偏好与薄弱知识点为语义记忆（支持版本追溯与遗忘），jieba 关键词 + pgvector 双路召回、RRF 融合、时间衰减与 MMR 重排；跨会话记忆评测正确率由 X 提升到 Y。
 - 污点规则使白名单在上下文被污染后失效，间接注入攻击成功率由 X% 降到 Y%；hybrid 检索在 60 道自建题集上 Recall@5 达 Z。
@@ -460,8 +466,10 @@ English:
 4. 为什么先归档再压缩？事实冲突时怎么更新？怎么防止记忆投毒？
 5. 白名单和污点规则怎么配合？为什么不靠 prompt 防注入？
 6. `ts_rank_cd` 和 BM25 有什么区别？为什么中文要预分词？
-7. 什么能力做成 MCP，什么做成 Skill，什么必须留在底座？为什么工作流不放进 MCP？
-8. 第三方 MCP 工具的自声明能不能信？你的权限怎么配置？
+7. 什么能力做成 MCP，什么做成 Skill，什么必须留在底座？讲义学习工作流为什么不放进 MCP，视频总结为什么可以？
+8. 第三方 MCP 工具的自声明能不能信？你的权限怎么配置？server 升级后偷偷改了工具描述怎么办？
+9. 把一个现成的 agent 项目提炼成 MCP server，要改哪些地方？
+10. study MCP 写入成功但响应丢了，怎么保证不重复计分？为什么重试要换 run_id，却不能换 event_id？
 
 ## 13. 参考资料
 
@@ -531,13 +539,24 @@ Worker 启动时按以下顺序处理：
   - 崩溃恢复读取落库的污点状态；
   - 工作流状态里有 `tainted` 字段：子 run 启动时继承父工作流的污点，子 run 结束时若被污染则回写到工作流状态（取或）。
 - 记忆召回的内容按不可信处理。
-- MCP 工具（v3.2）：`side_effect` / `data_egress` 来自 `config/mcp_servers.toml` 的声明，未声明按外部副作用且有数据外传处理；MCP 规范的工具注解（如 `readOnlyHint`）只作参考，不放宽权限；以后接远程 server（HTTP 传输）时，该 server 的所有工具 `data_egress = true`。MCP 返回内容按不可信处理。
+- **MCP 工具的声明**（v3.3）：
+  - `side_effect` / `data_egress` / `retry_safe` / `untrusted_output` 只认 `config/mcp_servers.toml`。没写的按最危险处理：外部副作用、会外传、不可重试、输出不可信。MCP 规范的工具注解（如 `readOnlyHint`）是 server 自己说的，只在生成清单时显示给人参考，不影响权限。
+  - `side_effect = "local"` 只给自己写的、数据只存在本机的 server 用。study MCP 的写入属于这一类，并且不外传数据。所以讲义内容让工作流带上污点后，`record_attempt` 仍然直接执行，不会每答一题弹一次审批。代价是被注入的内容可能写入错误的掌握度，影响只限于复习安排，每次写入都有记录可查。
+  - 以后接远程 server（HTTP 传输）时，该 server 的所有工具强制 `data_egress = true`，配置写 false 也不算数。
+- **身份信息**（v3.3）：工具参数里不出现 `user_id`，因为参数由模型填，可能被注入内容改掉。底座从 `ToolContext` 取 `user_id`、`run_id` 和 `invocation_id`，放进 MCP 请求的 `_meta`（SDK 的 `call_tool(..., meta=...)`），只发给配置了 `send_identity = true` 的 server。第三方 server 收不到这些标识。
+- **存过的内容不会变可信**（v3.3）：工具返回自己库里的自由文本时，必须声明 `untrusted_output = true`，自己写的 server 也一样。例如知识点标题来自讲义，如果 `list_due_reviews` 声明为可信，讲义里的注入内容就能在新会话里绕过污点规则。只返回 id、数字和枚举值的工具才能声明为 false。
 
 ### 14.5 讲义学习：答题、评分、错题回退与终止
 
 - **流程**：出题 → 沙箱验证参考答案 → 用户答题（interrupt）→ 评分 → 答错则回退重讲该知识块并重新作答 → 写掌握度（见 §4.2 图）。
 - **评分**：选择题和代码题用确定性判分（选项比对、沙箱跑测试用例）；简答题用模型按评分要点打分，评分要点在出题时一起生成并存入状态。
-- **掌握度幂等**（v3.2，跨进程）：工作流生成 `attempt_id = UUIDv5(POLARIS_NS, f"{thread_id}:{item_id}:{attempt}")`，作为参数传给 `mcp__study__record_attempt`。study MCP 在自己的事务里 `INSERT INTO study.mastery_events ... ON CONFLICT DO NOTHING`，只有插入成功才更新 `study.review_schedule` 的掌握度和 `next_review_at`；冲突时返回已有结果。调用超时或 server 崩溃后，用同一个 `attempt_id` 重试，不会重复加分；节点重跑也一样。
+- **知识点 id**：`knowledge_id = UUIDv5(POLARIS_NS, f"{user_id}:{document_id}:{规范化后的知识块标题}")`，同一份讲义重学时是同一个知识点。标题一起传给 study MCP，存入 `study.knowledge_items`。
+- **掌握度幂等**（跨进程，v3.3 修订）：
+  - 工作流生成 `event_id = UUIDv5(POLARIS_NS, f"{thread_id}:{item_id}:{attempt}")`，作为参数传给 `mcp__study__record_attempt`。`attempt` 是第几次作答，和"第几次尝试调用"无关。
+  - study MCP 在一个事务里先锁住（没有就先建）该知识点的 `review_schedule` 行，再 `INSERT INTO study.mastery_events ... ON CONFLICT DO NOTHING`。插入成功才更新掌握度和 `next_review_at`，并把返回内容存进 `result_json`。
+  - 冲突时比较 `payload_hash`：相同就返回存下的 `result_json`，不同就报 `IDEMPOTENCY_CONFLICT`，不覆盖。
+  - 超时或 server 崩溃后，用同一个 `event_id` 重新调用，规则见 §14.8。
+- **对话里的复习**：`record_review` 由模型调用，参数里没有幂等键。study MCP 用 `_meta` 里的 `run_id` 和知识点生成 `event_id`，所以用户的一条消息里，同一个知识点只记一次，模型超时后再调也不会重复。用户在下一条消息里再次自评，算一次新的复习。
 - **终止状态**：
   - 参考答案验证重试 2 次仍失败：该题标记 `QUIZ_UNVERIFIED`，跳过，不计入掌握度；
   - 答错 2 轮仍错：记录低掌握度，`next_review_at` 设为 1 天后，工作流继续下一个知识块；
@@ -559,10 +578,146 @@ Worker 启动时按以下顺序处理：
 - **可复现配置**：每次评测记录 git sha、数据集版本与哈希、模型 id 与参数、prompt 哈希、`uv.lock` 哈希。每组重复 3 次，报告均值和最小/最大值，同时记录成本和延迟。
 - **真实数据**：报告由 eval runner 从存储的结果自动生成，不手写数字。简历和 README 里的数字只能引用已提交的报告。
 
-## 15. 扩展边界（v3.2）
+### 14.8 run 的 profile 和程序 run（v3.3）
 
-- **Skill**：固定流程、主要靠提示词的能力，如八股讲解模板、代码题讲解模板。
-- **MCP server**：有自己的数据、代码或模型调用的能力，只暴露粗粒度工具。例如 study MCP 暴露 `record_attempt`、`list_due_reviews`、`get_mastery`；以后视频总结只暴露 `summarize_video`，内部流程由它自己跑。
-- **留在底座**：Harness、权限、执行日志、三层记忆、RAG、工作流机制。业务工作流以能力包的形式跑在底座进程内（§4.1）。
-- **不做通用定时任务**：需要定期抓取的能力（如求职邮件追踪）在自己的服务里跑定时、存状态，只把查询工具暴露成 MCP。底座已有的后台任务（入库、空闲归档、每日汇总）只服务底座自己。
-- **范围**：V0–V5 只做 study MCP 和一个第三方只读 server；其他能力插件放在 §9 选做之后。
+- **profile**：Worker 现在用同一个 Agent Loop 跑所有 run。加入工作流后，researcher 的 run 如果在崩溃后由 Worker 恢复，会拿到全部工具，§4.3 的只读限制就失效了。所以创建 run 时把 profile 名（`chat`、`explainer`、`researcher`、`program` 等）存进 `runs.profile`，领取和恢复时都按它选择模型、系统提示和工具范围。profile 不存在时 run 以 FAILED 结束，不退回默认。已存在的 run 如果 `profile` 不同，也按 §14.1 报 `IdempotencyConflict`；`input_hash` 的算法不变，迁移时旧 run 填 `chat`。
+- **程序 run**：程序节点调用一个工具时，创建 profile 为 `program` 的 run。它的"模型"是一段固定程序：第一步发出指定的工具调用，拿到结果后输出一句固定的非空文本结束（空回答会被判为 FAILED），用量为 0。这样权限、审批、执行日志和崩溃恢复都沿用已有代码，不用另写一套。它只能调用节点指定的那个工具。
+- **怎么看结果**：工具报错时 run 仍然是 SUCCEEDED，因为 run 本身正常跑完了。所以节点不能只看 run 状态，要读这次调用的结果：
+
+| 结果 | 节点的处理 |
+|---|---|
+| `ok` | 继续 |
+| `timeout`、`internal_error`、`unavailable`（server 暂不可用），且声明了 `retry_safe` | 等待后重试 |
+| `denied`、参数错误、幂等冲突、其他明确的失败 | 不重试，节点失败并记录原因 |
+| run 为 PAUSED | 工作流进入 interrupt，等用户审批 |
+| run 为 NEEDS_ATTENTION（不可安全重试且结果不明） | 工作流停在该节点，等用户处理 |
+| run 为 CANCELLED | 工作流以 `ABORTED` 结束 |
+
+- **重试**：程序 run 的 `run_id = UUIDv5(POLARIS_NS, f"{thread_id}:{node}:{item_id}:{attempt}:call{n}")`，`n` 是第几次调用，存在 LangGraph 状态里，和 `attempt` 一样先持久化再调用。
+  - 崩溃恢复时 `n` 不变，还是同一个 run。
+  - 重试时 `n + 1`，新建一个 run。必须换 run_id，因为 §14.1 规定结束的 run 不会重跑，沿用旧 id 只会一直拿到上次的错误。
+  - 换了 run_id，`invocation_id` 也会变。所以会被程序节点自动重试的写工具，必须用参数里的稳定键（如 `event_id`）去重，不能靠 `_meta`。
+  - 最多调用 3 次，间隔 10 秒和 60 秒，留出 server 重启的时间。仍然失败就用 `interrupt` 停下，告诉用户哪条成绩没记上，由用户选择重试或跳过。参数和 `event_id` 都在工作流状态里，不会丢；选择跳过时，最后以 `COMPLETED_WITH_SKIPS` 结束。
+- **只给程序用的工具**：`mcp_servers.toml` 里 `audience = "program"` 的工具不放进模型所用执行器的注册表（用 `ToolRegistry.subset`），只从列表里隐藏是不够的，模型可能猜到名字直接调用。T2.5 就要实现，不等 T4.1。`record_attempt` 属于这一类，否则模型可以在对话里自己编一个分数写进去。
+
+## 15. 扩展边界和插件接入（v3.3）
+
+### 15.1 和 Claude Code 架构的对应
+
+| Claude Code | Polaris | 状态 |
+|---|---|---|
+| 核心：agent 循环、上下文、权限 | Harness，另外多了执行日志与恢复、三层记忆、文档检索 | V1–V3 |
+| MCP server | MCP Host（T2.5）加各个 server：study、第三方只读、以后提炼的项目 | V2 |
+| Skill | SKILL.md，用到时才加载（T2.4） | V2 |
+| Hook | 4 个 Hook，只能收紧权限（§6.5） | 已完成 |
+| Subagent | 工作流里用 `Send` 启动的子 run，各有自己的 profile 和工具范围（§14.8） | V4 |
+| 插件打包分发 | 暂不做，分别配置 | §9 |
+
+底座比 Claude Code 的核心多出来的三样留在里面，原因是：执行日志是恢复和审批的基础；记忆和上下文压缩绑在一起（先归档再压缩）；文档检索已经写好，还要配合引用校验，现在拆出去收益不大。
+
+### 15.2 一个能力该放在哪
+
+从上往下，第一个符合的就是答案：
+
+| 判断 | 放在哪 | 例子 |
+|---|---|---|
+| 所有能力都要用，或不能绕过 | 底座 | 权限、执行日志、记忆、文档检索 |
+| 只是一份说明或模板，由底座的模型照着做 | Skill | 八股讲解模板、代码题讲解模板 |
+| 中途要等用户确认，或要反复调用底座的 agent、记忆、审批 | 能力包：跑在底座进程内的工作流 | 讲义学习 |
+| 有自己的数据、代码或固定流程，输入输出清楚，中途不用等用户 | MCP server | study、视频总结、求职邮件追踪 |
+
+一个业务可以拆到几处。个人学习就是：study MCP 存数据，Skill 放讲解模板，能力包跑讲义流程。固定流程的 agent 项目整个包成一个 MCP 工具是可以的，底座只看到工具，不关心里面跑了几步。
+
+工作流代码和底座在同一个进程，等于拥有底座的全部权限，所以能力包只放自己写的代码，第三方能力只能走 MCP。
+
+### 15.3 把一个 agent 项目提炼成 MCP server
+
+以后做的每个 agent 项目先独立开发、独立可用，做完再提炼。原项目保留自己的仓库和入口，MCP 只是多出来的一个入口。
+
+1. **选能力**：按 §15.2 判断。只挑别的场景也用得上的部分，不把整个项目搬过来。
+2. **分出核心函数**：把业务逻辑整理成不依赖界面和命令行的函数，输入输出都是结构化数据。它自己的 agent 循环可以留在里面。
+3. **定工具**：一个工具完成一件用户说得清的事，一般 1–5 个。例如视频总结只暴露开始和查询，不暴露下载、转写这些中间步骤。
+4. **加 MCP 入口**：满足 §15.4 的约定。
+5. **接入底座**：在 `config/mcp_servers.toml` 加一段，生成工具清单，检查后提交。
+6. **验收**：
+   - 底座的改动只有配置和清单，没有代码；
+   - 用 Claude Code 等另一个客户端也能接入调用；
+   - 有合约测试：工具列表、正常调用、参数错误、超时；写工具再加"同一个幂等键调两次"；
+   - 停掉这个 server，底座的其他功能不受影响。
+
+如果第 5 步发现必须改底座代码，先判断是通用需求还是这个项目特有的。通用的改 MCP Host 并记入本文件，特有的改 server。
+
+### 15.4 MCP server 接入约定
+
+**配置**（`config/mcp_servers.toml`）：
+
+```toml
+[servers.study]
+command = "uv"
+args = ["run", "--project", "servers/study_mcp", "study-mcp"]
+env = ["STUDY_DATABASE_URL"]     # 只写变量名，值来自 .env
+default_permission = "allow"
+send_identity = true
+
+[servers.study.tools.record_attempt]
+side_effect = "local"
+data_egress = false
+retry_safe = true
+untrusted_output = false         # 只返回分数和时间
+audience = "program"             # 默认 "model"
+timeout_s = 10
+```
+
+**安全**
+- 子进程只拿到 SDK 默认的几个基础环境变量，加上 `env` 里列出的。底座的模型密钥和数据库地址不会传过去。
+- 第三方 server 固定到具体版本，不用 `latest`。它仍然以当前用户的身份运行，能读本机文件，所以只接信得过的；不受信任的要放进容器，目前不做。
+- **工具清单**（`config/mcp_tools.lock`）：`make mcp-lock` 启动各个 server，把工具名、描述和参数定义写进文件，人检查后提交。底座只按清单注册工具。这样做解决三个问题：
+  - 工具描述会进入系统提示，server 升级后偷偷改描述，等于绕过污点规则注入指令。每次连接（包括重启后）都比对描述、参数和输出定义，不一致就停用该工具并记日志，重新生成清单后才恢复。停用的工具仍在注册表里，调用返回"暂不可用"；
+  - server 没启动时工具仍在列表里，调用时返回"暂不可用"。所以 prompt 前缀不变，崩溃恢复时也不会因为工具"不存在"而误判；
+  - 新增的工具不会自动出现。
+- 工具全名超过 64 个字符或含有不允许的字符，或 server 名含有 `__`（会和别的 server 的前缀规则混淆），生成清单时直接报错。工具总数超过 30 个时提醒，太多工具会占上下文，也会让模型选错。
+
+**调用**
+- 幂等：有写操作的工具要能去重，才能声明 `retry_safe = true`。会被程序节点重试的用参数里的稳定键；只由模型调用的可以用 `_meta` 里的 `invocation_id`（只防崩溃重跑）或 `run_id`（还能防模型重复调用）。
+- 错误由 Host 统一转换。SDK 在 server 中途崩溃和调用前已断开时抛的是同一种异常，server 写入后抛错也只返回 `is_error`，所以不能靠异常猜有没有生效：
+
+| 情况 | 转换成 |
+|---|---|
+| 调用前 Host 已知 server 没就绪，或工具已停用 | 明确失败，错误码 `unavailable` |
+| 请求发出后的任何异常或超时 | 结果不明：不可重试的写工具进入 NEEDS_ATTENTION，其余返回可重试的错误 |
+| `is_error`，工具没有副作用 | 明确失败，内容给模型看 |
+| `is_error`，工具有副作用 | 结果不明，保留 server 的错误内容；自己写的 server 在结构化结果里标明 `applied: false` 时，按明确失败处理（如幂等冲突） |
+
+- 输出尽量短，用结构化结果。大文件存在 server 那边，只返回路径或 id。
+- **30 秒内做不完的**拆成两个工具：`start_xxx` 立即返回 `task_id`，`get_xxx(task_id)` 查进度和结果，任务状态存在 server 自己的存储里。对话中模型启动任务后就告诉用户，等用户问起再查，不循环查询，因为连续相同的调用第 4 次会被拒绝（T1.4）。工作流里由程序节点隔一段时间查一次。
+- **自己调用模型的 server**：密钥、单次费用上限由它自己管，结果里带上用量。底座的预算管不到它，只把用量记进 trace。
+
+**崩溃和重启**：每个 server 一个常驻进程，由 MCP Host 管理。崩溃后按 1、2、4 秒退避重启，最长间隔 60 秒，期间调用直接返回"暂不可用"。底座启动时先等各 server 就绪（最多 10 秒），再让 Worker 恢复 run。
+
+**不做**：server 反过来调用底座的模型或向用户提问（MCP 的 sampling 和 elicitation）、server 之间互相调用、通用定时任务。需要定期抓取的能力（如求职邮件追踪）在自己的服务里跑定时、存状态，只把查询做成 MCP 工具。
+
+### 15.5 study MCP（第一个插件，也是样板）
+
+| 工具 | 谁调用 | 作用 |
+|---|---|---|
+| `record_attempt(event_id, knowledge_id, title, source_ref, score)` | 工作流 | 记录一道题的最终成绩，更新掌握度和下次复习时间 |
+| `record_review(knowledge_id 或 title, rating)` | 模型 | 用户在对话里复习后自评：`forgot` / `fuzzy` / `remembered` |
+| `list_due_reviews(limit)` | 模型 | 到期的知识点，带标题和掌握度 |
+| `get_mastery(knowledge_id 或 title)` | 模型 | 查掌握度和下次复习时间 |
+
+后三个工具会返回标题，声明 `untrusted_output = true`。
+
+**计分和调度**（先用简单规则，常量放在一处，以后可以换算法）：
+- `score` 取 0 到 1。答题：第一次答对 1.0，重讲后答对 0.6，两轮都错 0；简答题按评分要点给分，重讲后答对的最高 0.6。自评：forgot 0，fuzzy 0.5，remembered 1.0。
+- 掌握度：第一次等于 `score`，之后 `0.6 × 旧值 + 0.4 × score`。
+- `score ≥ 0.6` 算通过，连续通过次数 `streak + 1`，下次复习间隔依次为 1、3、7、15、30、60 天，之后保持 60 天；否则 `streak` 归零，1 天后复习。
+
+**按标题查找**：标题规范化后在该用户的知识点里匹配。只有一个就用它；有多个就返回候选，让模型问用户；没有时，`record_review` 新建一个，`knowledge_id = UUIDv5(STUDY_NS, f"{user_id}:{规范化标题}")`，`get_mastery` 返回未找到。
+
+- 用自己的数据库账号，只能访问 study schema；底座的账号反过来不读写 study schema。
+- 不 import `polaris`，也不和底座共用代码，以后可以直接移到独立仓库。
+- 请求里没有 `_meta` 用户身份时（例如 Claude Code 直接接入），用环境变量 `STUDY_DEFAULT_USER`；没有配置就报错，不猜。没有 `run_id` 时由 server 生成随机的 `event_id`，这时 `record_review` 重复调用不去重，工具说明里写明。
+
+### 15.6 范围
+
+V0–V5 只做 study MCP 和一个第三方只读 server。其他项目的提炼放在 M1 之后，每个能力一个 PR，不阻塞 V3–V5。
