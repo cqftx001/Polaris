@@ -347,7 +347,7 @@ polaris/
 | T1.2 | Model Gateway：通义、DeepSeek，流式、usage、错误分类、退避重试 | respx 模拟 429/5xx/超时/流式中断 |
 | T1.3 | Tool Registry + Tool Executor（校验、超时、截断、错误标准化） | 非法参数被拒并回给模型 |
 | T1.4 | Agent Loop：预算、取消、重复调用检测 | 预算耗尽以 FAILED(BUDGET) 结束 |
-| T1.5 | 执行日志与存储：runs、steps、run_events、tool_invocations | testcontainers 集成测试 |
+| T1.5 | 执行日志与存储：runs、steps、run_events、tool_invocations | 真实 PostgreSQL 集成测试（compose / CI 服务容器） |
 | T1.6 | 单 Worker 启动恢复 | 在每个提交点杀进程，恢复后不重新生成已落库响应 |
 | T1.7 | FastAPI：会话、run、SSE（补发）、取消 | 重连后客户端按 id 去重得到完整序列 |
 | T1.8 | 权限（allow/ask/deny + 白名单 + 污点）+ 审批落库 + Hooks 框架（4 个） | 改参数后审批失效；污点后白名单失效 |
