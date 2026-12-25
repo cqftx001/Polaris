@@ -1,0 +1,126 @@
+# Polaris 开发进度（task.md）
+
+本文件记录每个任务的开发步骤和结果，和 [Plan.md](Plan.md) §11 的任务编号一一对应。每个任务开始时写入"计划步骤"，完成时补上设计决策、测试结果和已知限制。直接维护在 main 分支上。
+
+状态说明：⬜ 未开始 · 🔄 进行中 · 👀 待合并（分支已推送，CI 通过） · ✅ 已合并
+
+## 总览
+
+| 任务 | 内容 | 状态 | 分支 / PR |
+|---|---|---|---|
+| T0.1 | 仓库骨架、依赖核实与锁定、CI | ✅ | t0.1-skeleton / #1 |
+| T0.2 | MockProvider | ✅ | t0.2-mock-provider / #2 |
+| T1.1 | 领域模型：Message、ToolCall、ToolResult、Event、Budget | ✅ | t1.1-domain-models / #3 |
+| T1.2 | Model Gateway：通义、DeepSeek，流式、usage、错误分类、退避重试 | 👀 | t1.2-model-gateway |
+| T1.3 | Tool Registry + Tool Executor | ⬜ | |
+| T1.4 | Agent Loop：预算、取消、重复调用检测 | ⬜ | |
+| T1.5 | 执行日志与存储 | ⬜ | |
+| T1.6 | 单 Worker 启动恢复 | ⬜ | |
+| T1.7 | FastAPI：会话、run、SSE、取消 | ⬜ | |
+| T1.8 | 权限 + 审批 + Hooks | ⬜ | |
+| T1.9 | 基础 OTel trace + 结构化日志 | ⬜ | |
+| T2.1 | 文档入库 | ⬜ | |
+| T2.2 | Hybrid 检索 + RRF | ⬜ | |
+| T2.3 | ContextBuilder + 压缩 + 任务账本 | ⬜ | |
+| T2.4 | Skills | ⬜ | |
+| T2.5 | MCP 客户端 | ⬜ | |
+| T2.6 | Docker 沙箱 `run_python` | ⬜ | |
+| T2.7 | `save_note` + 带引用讲解 + E1 数据集 | ⬜ | |
+| T3.1 | 记忆表与 Repository | ⬜ | |
+| T3.2 | PreCompact 归档 + 每日汇总 | ⬜ | |
+| T3.3 | 事实提炼 | ⬜ | |
+| T3.4 | 记忆召回 | ⬜ | |
+| T3.5 | `remember` / `forget`、掌握度、间隔复习 | ⬜ | |
+| T3.6 | E2 记忆评测 | ⬜ | |
+| T4.1 | `get_or_start_run` + 确定性 run_id + checkpointer | ⬜ | |
+| T4.2 | 讲义学习图 | ⬜ | |
+| T4.3 | 课题研究图 | ⬜ | |
+| T4.4 | 工作流崩溃恢复 | ⬜ | |
+| T4.5 | E3 评测 | ⬜ | |
+| T5.1 | 通知服务 mock + E4 故障注入 | ⬜ | |
+| T5.2 | E4 注入评测 | ⬜ | |
+| T5.3 | Eval runner | ⬜ | |
+| T5.4 | README、架构图、ADR、演示 | ⬜ | |
+
+---
+
+## T0.1 仓库骨架、依赖核实与锁定、CI ✅
+
+**步骤**
+1. 对照官方页面核实 LangGraph、PostgreSQL checkpointer、MCP SDK、pgvector 的版本和 API，并在临时环境里实际安装、检查函数签名。
+2. 建 uv 项目（Python 3.12）、ruff、mypy（strict）、pytest、Makefile。
+3. docker compose：PostgreSQL 16 + pgvector 0.8.7、Redis 7.4。
+4. 写合约测试，确认计划依赖的 API 行为。
+5. GitHub Actions CI：lint、类型检查、单测/合约测试、集成测试（服务容器）。
+6. 记录核实结果到 `docs/dependencies.md`。
+
+**设计决策**
+- 数据库驱动用 psycopg 3 替代 asyncpg：LangGraph checkpointer 只支持 psycopg 3，统一成一个驱动。
+- 集成测试本地用 compose、CI 用服务容器，不引入 testcontainers。
+- 只声明计划已写明的依赖，其余在对应任务里核实后再加。
+
+**测试结果**：9 个测试通过（3 单测、3 合约、3 集成），CI 通过。关键发现：MCP SDK 2.x 把 FastMCP 改名为 MCPServer；LangGraph 恢复时被 interrupt 的节点从第一行重跑（合约测试验证）。
+
+**已知限制**：checkpointer 手动建连接需要 autocommit、pgvector 维度上限这两条来自官方文档，没有单独测试。
+
+## T0.2 MockProvider ✅
+
+**步骤**
+1. 定义与 provider 无关的事件和错误类型（TextDelta、ToolCallComplete、Usage、Finish、ModelProviderError）。
+2. 定义 ModelProvider 协议。
+3. 实现脚本化 MockProvider：每次调用消费一个回合，支持文本分块、工具调用、usage、延迟、任意位置注入错误。
+4. 写单测。
+
+**设计决策**
+- 工具调用只在参数完整后才发出，流中断不会产生半截调用。
+- 错误用异常抛出，按 kind 区分是否可重试。
+- 脚本用完直接报 `ScriptExhausted`，不编造输出。
+
+**测试结果**：10 个单测通过；mypy 严格检查扩展到测试代码。
+
+**已知限制**：不模拟 token 计数，usage 需要在脚本里写明。
+
+## T1.1 领域模型 ✅
+
+**步骤**
+1. 消息：System / User / Assistant / Tool，按 role 做 Pydantic 判别联合。
+2. ToolCall、ToolResult（ok / error / denied）。
+3. Run / Invocation 状态枚举，执行日志与 SSE 共用的事件类型。
+4. Budget 上限、BudgetUsage、`exhausted_limit()`。
+5. ModelRequest 改用类型化消息。
+6. 序列化往返测试和非法输入测试。
+
+**设计决策**
+- 领域类型不可变、拒绝未知字段，执行日志读回时字段出错会直接报错。
+- 工具名按 OpenAI 兼容格式校验，不允许点号。
+- 成本用 Decimal；"已用 ≥ 上限"算用尽，按固定顺序检查。
+- 状态只定义名字，转换规则留到 T1.5 / T1.6。
+
+**测试结果**：新增 32 个单测，CI 通过。
+
+**已知限制**：Budget 默认值是占位，T1.4 再定。
+
+## T1.2 Model Gateway 👀
+
+**步骤**
+1. 核实 openai SDK 3.76.1 的流式接口、错误类型，以及 DeepSeek、DashScope 的官方 base_url。
+2. 实现 OpenAICompatProvider：消息转 wire 格式、流式文本、按 index 拼接工具调用片段、usage、错误分类。
+3. 实现 ModelGateway：重试、退避、Retry-After、StreamReset、`complete()` 汇总成 ModelResponse。
+4. 配置从环境变量读取。
+5. 用 httpx2.MockTransport 写 provider 测试和端到端测试。
+
+**设计决策**
+- 关掉 SDK 自带重试，只由网关重试，避免重试叠加。
+- 错误分类：429 → 限流（读 Retry-After，HTTP 日期格式则改用退避）；5xx、超时、连接失败 → 可重试；已输出后断开 → 流中断；4xx → 不可重试；未知异常直接抛出，不吞掉。
+- 退避：Retry-After 优先（上限 30 秒），否则指数退避加全抖动，总共最多 3 次。
+- 已经输出过内容的调用重试前发 StreamReset，消费方丢弃本次半截内容。
+- 参数不是合法 JSON 对象时不抛错，标记 `invalid_arguments`，交给 T1.3 回给模型。
+- DashScope 的兼容接口 base_url 现在按工作空间和区域区分，必须由 `DASHSCOPE_BASE_URL` 配置；两家模型名都不设默认值。
+- HTTP 层测试用 httpx2.MockTransport：openai 3.x 基于 httpx2，实测 respx 拦截不到。
+
+**测试结果**：新增 27 个测试（provider 15 个、网关 12 个），全部 75 个单测/合约测试和 3 个集成测试通过，CI 通过。端到端用例：500 → 流中途断开 → 成功，最终内容只来自第 3 次，等待时间为 0.5 秒和 1.0 秒。
+
+**已知限制**
+- 没有调用真实的通义或 DeepSeek 接口，行为基于官方文档和模拟响应。
+- DeepSeek 思考模式返回的 `reasoning_content` 暂不处理。
+- finish 之后、usage 到达之前断开，也按流中断整次重试，会多花一次调用。
