@@ -501,7 +501,7 @@ async def test_a_decision_lets_the_run_continue(
     async with setup.running():
         await setup.wait(run_id, RunStatus.SUCCEEDED)
     assert setup.sent == [call] * sent
-    message = setup.provider.requests[-1].messages[2]
+    message = setup.provider.requests[-1].messages[3]
     assert isinstance(message, ToolMessage)
     assert (message.tool_call_id, message.content, message.is_error) == ("c0", shown, is_error)
 

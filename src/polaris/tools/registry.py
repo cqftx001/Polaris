@@ -20,6 +20,10 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 
 from polaris.core.messages import INVALID_TOOL_NAME, TOOL_NAME_PATTERN
 
+# Reads a result again that is not, or not wholly, in the context (T2.3). The notes that
+# take the place of the text only name this tool if it is registered.
+READ_TOOL = "read_tool_result"
+
 
 class SideEffect(StrEnum):
     NONE = "none"
@@ -76,8 +80,8 @@ class Tool[A: ToolArgs]:
             raise ValueError("timeout_s must be finite and > 0")
         if self.max_reruns < 0:
             raise ValueError("max_reruns must be >= 0")
-        if self.max_output_chars < 200:
-            raise ValueError("max_output_chars must be >= 200")
+        if self.max_output_chars < 400:  # room for the note about the rest
+            raise ValueError("max_output_chars must be >= 400")
         schema = self.args_model.model_json_schema()
         for name, part in {"arguments": schema, **schema.get("$defs", {})}.items():
             if "properties" in part and part.get("additionalProperties") is not False:

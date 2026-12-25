@@ -12,7 +12,7 @@ import logging
 from datetime import timedelta
 
 from polaris.model.embedding import EmbeddingGateway
-from polaris.model.types import ModelErrorKind, ModelProviderError
+from polaris.model.types import ModelProviderError
 from polaris.observability import logs, tracing
 from polaris.rag.documents import MAX_ATTEMPTS, Claim, Documents
 from polaris.rag.extraction import ExtractionFailed, extract
@@ -91,7 +91,7 @@ class Ingester:
                 logger.info("the document was deleted or taken over meanwhile")
 
     async def _embedding_failed(self, claim: Claim, error: ModelProviderError) -> None:
-        if error.kind is ModelErrorKind.FATAL:
+        if not error.retryable:
             return await self._fail(claim, DocumentError.EMBEDDING_REFUSED)
         if claim.attempt >= MAX_ATTEMPTS:
             return await self._fail(claim, DocumentError.EMBEDDING_UNAVAILABLE)

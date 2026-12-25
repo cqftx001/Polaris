@@ -121,6 +121,10 @@ async def stored(journal: Journal, run_id: UUID) -> tuple[Any, ...]:
     )
 
 
+async def given(journal: Journal, run_id: UUID) -> list[Message]:
+    return [entry.message for entry in (await journal.run_input(run_id)).entries]
+
+
 # --- creating runs ---
 
 
@@ -133,7 +137,7 @@ async def test_a_new_run_is_queued_and_keeps_its_input(journal: Journal) -> None
     )
     assert created
     assert await journal.get_run(run_id, user_id=USER) == run
-    assert run.messages == tuple(QUESTION)
+    assert await given(journal, run_id) == QUESTION
     assert (run.status, run.budget, run.usage) == (RunStatus.QUEUED, budget, BudgetUsage())
     assert (run.session_id, run.parent_ref) == (session.id, "t:n:s")
     assert (run.cancel_requested, run.tainted) == (False, False)
@@ -180,7 +184,7 @@ async def test_input_with_nul_characters_can_be_stored(journal: Journal) -> None
     run, _ = await journal.create_run(
         uuid4(), [UserMessage(content="a\x00b")], user_id=USER, budget=Budget()
     )
-    assert run.messages == (UserMessage(content="a\ufffdb"),)
+    assert await given(journal, run.id) == [UserMessage(content="a\ufffdb")]
 
 
 async def test_a_run_can_be_created_tainted(journal: Journal) -> None:
@@ -424,7 +428,7 @@ async def test_a_run_can_be_created_again_from_its_stored_messages(journal: Jour
     ]
     run_id = uuid4()
     run, _ = await journal.create_run(run_id, messages, user_id=USER, budget=Budget())
-    for again in (run.messages, messages):
+    for again in (await given(journal, run_id), messages):
         found, created = await journal.create_run(run_id, again, user_id=USER, budget=Budget())
         assert (found, created) == (run, False)
 
@@ -591,7 +595,7 @@ async def run_agent(
         pricing=Pricing(usd_per_million_input=Decimal(1), usd_per_million_output=Decimal(3)),
     )
     outcome = await loop.run(
-        run_id, run.messages, user_id="u", budget=run.budget, emit=journal.sink(run_id, tools)
+        run_id, QUESTION, user_id="u", budget=run.budget, emit=journal.sink(run_id, tools)
     )
     return run_id, outcome
 

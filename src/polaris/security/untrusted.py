@@ -14,9 +14,16 @@ import secrets
 _TAG = re.compile(r"[<＜﹤〈‹⟨](?=[\W_]{0,50}untrusted)", re.IGNORECASE)
 
 
-def untrusted(text: str, source: str, **attributes: int | None) -> str:
-    """``text`` cannot end the block. ``source`` and the names are written by us."""
+def new_id() -> str:
+    return secrets.token_hex(4)
+
+
+def untrusted(text: str, source: str, *, id_: str | None = None, **attributes: int | None) -> str:
+    """``text`` cannot end the block. ``source`` and the names are written by us.
+
+    ``id_``: to make the same block again. Whoever wrote the text must not have known it.
+    """
     listed = "".join(f' {name}="{value}"' for name, value in attributes.items() if value)
-    id_ = secrets.token_hex(4)
+    id_ = id_ or new_id()
     begin = f'<untrusted id="{id_}" source="{source}"{listed}>'
     return f'{begin}\n{_TAG.sub("&lt;", text)}\n</untrusted id="{id_}">'

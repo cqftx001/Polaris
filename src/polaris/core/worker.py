@@ -31,8 +31,9 @@ from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from polaris.core.events import RunStatus
+from polaris.core.ids import invocation_id
 from polaris.core.journal import Journal, JournalError, RunNotFound, StaleWorker
-from polaris.core.loop import AgentLoop, Progress, StopReason, invocation_id
+from polaris.core.loop import AgentLoop, Progress, StopReason
 from polaris.db import worker_state
 from polaris.observability import logs, tracing
 
@@ -275,7 +276,7 @@ class Worker:
         logger.info("run %s", "resumed" if resumed else "started")
         outcome = await self._loop.run(
             run_id,
-            run.messages,
+            await self.journal.run_input(run_id),
             user_id=run.user_id,
             budget=run.budget,
             emit=self.journal.sink(run_id, self._loop.registry, epoch=epoch),

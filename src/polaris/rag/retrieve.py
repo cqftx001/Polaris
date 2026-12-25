@@ -29,12 +29,12 @@ from sqlalchemy import cast, func, literal, select
 from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from polaris.context.tokens import estimate_tokens
 from polaris.core.text import storable
 from polaris.db import chunks, documents
 from polaris.model.embedding import EmbeddingGateway
 from polaris.model.types import ModelProviderError
 from polaris.observability import tracing
-from polaris.rag.chunking import estimate_tokens
 from polaris.rag.fusion import fuse
 from polaris.rag.status import DocumentStatus
 from polaris.rag.terms import query_terms, tsquery

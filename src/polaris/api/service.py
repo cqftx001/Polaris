@@ -25,6 +25,7 @@ from polaris.rag.ingest import Ingester
 from polaris.rag.parsing import detect
 from polaris.rag.retrieve import Retriever
 from polaris.security.rules import Rules
+from polaris.tools.results import ToolResults, read_tool
 from polaris.tools.search import search_tool
 
 logger = logging.getLogger(__name__)
@@ -56,7 +57,7 @@ class Service:
         self.journal = Journal(engine, self.broadcaster.notify, approval_ttl=approval_ttl)
         self.rules = Rules(engine)
         self.retriever = Retriever(engine, embeddings)
-        loop = loop.with_tools(search_tool(self.retriever))
+        loop = loop.with_tools(search_tool(self.retriever), read_tool(ToolResults(engine)))
         self.registry = loop.registry
         self.sessions = Sessions(engine, self.journal)
         self.worker = Worker(engine, loop, journal=self.journal)

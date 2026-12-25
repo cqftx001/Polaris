@@ -51,7 +51,7 @@ metadata = MetaData(
 
 
 # The newest migration, which this code needs. A test compares it with migrations/.
-SCHEMA_REVISION = "0005"
+SCHEMA_REVISION = "0006"
 
 
 def create_engine(database_url: str) -> AsyncEngine:
@@ -112,7 +112,10 @@ runs = Table(
     Column("user_id", Text, nullable=False),
     Column("parent_ref", Text),
     Column("input_hash", Text, nullable=False),
-    Column("input_json", JSONB, nullable=False),  # messages the run started with
+    # What the run starts with. One of the two: a run of a session names its question, and
+    # reads the messages up to that one. Any other run has its messages here.
+    Column("input_msg_id", BigInteger),  # no foreign key: messages refer to runs already
+    Column("input_json", JSONB(none_as_null=True)),
     Column("status", Text, nullable=False),
     Column("status_reason", Text),
     Column("version", Integer, nullable=False, server_default=text("1")),
@@ -128,6 +131,7 @@ runs = Table(
     _timestamp("updated_at"),
     _one_of("status", RunStatus),
     Index(None, "status", "created_at"),  # the startup scan (§14.2)
+    Index(None, "session_id", "input_msg_id"),
     # One conversation turn at a time. Subtasks of a workflow (parent_ref) may overlap.
     Index(
         "uq_runs_active_session",
@@ -149,6 +153,8 @@ messages = Table(
     Column("role", Text, nullable=False),
     Column("content_json", JSONB, nullable=False),  # the whole message
     _timestamp("created_at"),
+    # The step of the run that made it. NULL: the question, a note, or stored before T2.3.
+    Column("step_no", Integer),
     Index(None, "session_id", "id"),
 )
 
@@ -208,6 +214,29 @@ tool_invocations = Table(
     ),
     UniqueConstraint("run_id", "step_no", "call_index"),
     _one_of("status", InvocationStatus),
+)
+
+# The whole output, if the result only has a part of it (T2.3). Events never hold it.
+tool_outputs = Table(
+    "tool_outputs",
+    metadata,
+    Column(
+        "invocation_id", ForeignKey("tool_invocations.id", ondelete="CASCADE"), primary_key=True
+    ),
+    Column("content", Text, nullable=False),
+)
+
+# What the model sees in place of older messages, from the step ``step_no`` of the run on.
+# Each row holds all of it, so only the latest one counts. The messages stay as they are.
+compactions = Table(
+    "compactions",
+    metadata,
+    Column("id", BigInteger, Identity(always=True), primary_key=True),
+    Column("run_id", ForeignKey("runs.id", ondelete="CASCADE"), nullable=False),
+    Column("step_no", Integer, nullable=False),
+    Column("state_json", JSONB, nullable=False),  # context.builder.Compacted
+    _timestamp("created_at"),
+    Index(None, "run_id"),
 )
 
 # One per invocation: what the user was asked, and what came of it.

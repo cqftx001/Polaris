@@ -4,6 +4,7 @@ import sys
 
 from polaris.api.app import Server, create_app
 from polaris.config import load_api_settings, load_log_settings, load_settings
+from polaris.context.compaction import ContextLimits
 from polaris.core.loop import AgentLoop
 from polaris.model.embedding import (
     EmbeddingGateway,
@@ -48,7 +49,11 @@ def main() -> int:
                 await stop_export()
 
     # The service adds the built-in tools.
-    loop = AgentLoop(ModelGateway(provider), ToolExecutor(ToolRegistry()))
+    loop = AgentLoop(
+        ModelGateway(provider),
+        ToolExecutor(ToolRegistry()),
+        limits=ContextLimits(settings.context_tokens),
+    )
     app = create_app(
         load_settings().database_url,
         loop,

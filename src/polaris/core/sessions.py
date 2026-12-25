@@ -1,8 +1,9 @@
 """Sessions: conversations of a user, made of runs (Plan.md §7, T1.7).
 
-A run gets the session's messages plus the user's new one as its input. That message is
-stored together with the run. What the run adds is stored in the transaction that ends
-it (see ``journal._add_to_session``), so the history never holds half a run.
+A run gets the session's messages plus the user's new one as its input (see
+``core.history``). That message is stored together with the run. What the run adds is stored
+in the transaction that ends it (see ``journal._add_to_session``), so the history never holds
+half a run.
 
 Every method takes the ``user_id``. Another user's session looks as if it did not exist.
 """
@@ -20,8 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from polaris.core._base import DomainModel
 from polaris.core.budget import Budget
 from polaris.core.events import RunStatus
-from polaris.core.journal import IdempotencyConflict, Journal, insert_run, run_input_hash
-from polaris.core.messages import MESSAGE_LIST, Message, UserMessage
+from polaris.core.journal import IdempotencyConflict, Journal, content_hash, insert_run
+from polaris.core.messages import Message, UserMessage
 from polaris.core.text import storable
 from polaris.db import messages, runs, sessions
 
@@ -143,7 +144,12 @@ class Sessions:
             )
             if session.first() is None:
                 raise SessionNotFound(f"session {session_id} does not exist")
-            existing = select(runs.c.input_json[-1]).where(runs.c.id == run_id)
+            existing = (
+                select(func.coalesce(messages.c.content_json, runs.c.input_json[-1]))
+                .select_from(runs)
+                .outerjoin(messages, messages.c.id == runs.c.input_msg_id)
+                .where(runs.c.id == run_id)
+            )
             stored = (await conn.execute(existing)).scalar_one_or_none()
             if stored is not None:
                 # Only the question counts: the history before it has grown since.
@@ -155,7 +161,6 @@ class Sessions:
             if (busy := (await conn.execute(active)).scalar_one_or_none()) is not None:
                 raise SessionBusy(busy)
 
-            history = [*await _history(conn, session_id), question]
             # Untrusted content in an earlier run is in this one's context too (§14.4). No
             # earlier run can become tainted later: they have all ended, see the check above.
             tainted = select(
@@ -168,20 +173,25 @@ class Sessions:
             await insert_run(
                 conn,
                 run_id,
-                MESSAGE_LIST.dump_python(history, mode="json"),
-                run_input_hash(user_id, history),
+                None,
+                await _input_hash(conn, user_id, session_id, question),
                 user_id=user_id,
                 budget=budget,
                 session_id=session_id,
                 tainted=(await conn.execute(tainted)).scalar_one(),
             )
-            await conn.execute(
-                insert(messages).values(
+            added = await conn.execute(
+                insert(messages)
+                .values(
                     session_id=session_id,
                     run_id=run_id,
                     role=question.role,
                     content_json=question.model_dump(mode="json"),
                 )
+                .returning(messages.c.id)
+            )
+            await conn.execute(
+                update(runs).where(runs.c.id == run_id).values(input_msg_id=added.scalar_one())
             )
             title = " ".join(question.content.split())[:_TITLE_CHARS] or None
             await conn.execute(
@@ -209,10 +219,16 @@ def _record(row: RowMapping) -> SessionRecord:
     return SessionRecord(**{name: row[name] for name in SessionRecord.model_fields})
 
 
-async def _history(conn: AsyncConnection, session_id: UUID) -> list[Message]:
-    query = (
-        select(messages.c.content_json)
-        .where(messages.c.session_id == session_id)
-        .order_by(messages.c.id)
+async def _input_hash(
+    conn: AsyncConnection, user_id: str, session_id: UUID, question: UserMessage
+) -> str:
+    """The messages before the question are known by the last one: they never change."""
+    last = select(func.max(messages.c.id)).where(messages.c.session_id == session_id)
+    return content_hash(
+        {
+            "user_id": user_id,
+            "session_id": str(session_id),
+            "after": (await conn.execute(last)).scalar_one(),
+            "question": question.content,
+        }
     )
-    return MESSAGE_LIST.validate_python(list((await conn.execute(query)).scalars()))

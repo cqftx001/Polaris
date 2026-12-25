@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import pytest
 
+from polaris.context.tokens import estimate_tokens
 from polaris.rag import chunking
-from polaris.rag.chunking import HARD_MAX_CHARS, MAX_CHARS, OVERLAP_CHARS, estimate_tokens, split
+from polaris.rag.chunking import HARD_MAX_CHARS, MAX_CHARS, OVERLAP_CHARS, split
 from polaris.rag.parsing import Block, DocumentError, Section, UnusableDocument
 
 

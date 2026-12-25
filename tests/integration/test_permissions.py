@@ -176,9 +176,7 @@ class Setup:
         return [i.status for i in await self.journal.invocations(run_id, user_id=None)]
 
     async def results(self, run_id: UUID) -> list[str]:
-        messages = (await self.get(run_id)).messages
-        if not any(isinstance(m, ToolMessage) for m in messages):
-            messages = tuple(self.provider.requests[-1].messages)
+        messages = self.provider.requests[-1].messages
         return [m.content for m in messages if isinstance(m, ToolMessage)]
 
     async def sql(self, statement: str, **values: Any) -> Any:

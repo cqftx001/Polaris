@@ -9,8 +9,10 @@ from uuid import UUID
 
 import pytest
 
+from polaris.context.builder import Compacted
 from polaris.core.budget import Budget, BudgetUsage, Pricing, TokenUsage
 from polaris.core.events import (
+    ContextCompacted,
     EventPayload,
     InvocationStatus,
     ModelResponseRecorded,
@@ -93,6 +95,10 @@ class Sink:
             await self._harness.record(waiting)
         return started
 
+    async def compacted(self, event: ContextCompacted, compacted: Compacted) -> None:
+        await self._harness.record(event)
+        self._harness.stored.append(compacted)
+
 
 @dataclass
 class Harness:
@@ -103,6 +109,7 @@ class Harness:
     tool_seconds: float = 0.0  # how far a tool call moves the fake clock
     cancel_in_tool: bool = False
     timeline: list[EventPayload | str] = field(default_factory=list)
+    stored: list[Compacted] = field(default_factory=list)
     contexts: list[ToolContext] = field(default_factory=list)
 
     starts: dict[str, Started] = field(default_factory=dict)  # by tool name; STARTED if missing
@@ -231,8 +238,9 @@ async def test_tool_results_go_back_to_the_model_until_it_answers() -> None:
     assert outcome.text == "done"
     assert h.ran == ["ran a", "ran b"]
     first, second = provider.requests
-    assert first.messages == [QUESTION]
-    assert second.messages == list(outcome.messages[:-1])
+    rules, *asked = first.messages
+    assert (rules.role, asked) == ("system", [QUESTION])
+    assert second.messages == [rules, *outcome.messages[:-1]]
     assert [m.content for m in tool_messages(outcome)] == ["saw a", "saw b"]
     assert [t["function"]["name"] for t in first.tools] == ["look", "send"]
     assert outcome.usage.tokens == TokenUsage(input_tokens=30, output_tokens=5)
@@ -1206,7 +1214,7 @@ async def test_the_count_of_the_stop_hook_survives_an_interruption() -> None:
     assert (outcome.status, outcome.text) == (RunStatus.SUCCEEDED, "4")
     assert [(s.answer, s.continuations) for s in asked] == [("3", 2)]
     roles = [m.role for m in provider.requests[0].messages]
-    assert roles == ["user", *["assistant", "user"] * 3]
+    assert roles == ["system", "user", *["assistant", "user"] * 3]
 
 
 async def test_a_stop_hook_is_not_asked_if_the_run_cannot_go_on() -> None:

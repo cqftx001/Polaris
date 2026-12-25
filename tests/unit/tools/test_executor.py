@@ -12,8 +12,9 @@ from polaris.model.gateway import ModelGateway
 from polaris.model.mock import MockProvider
 from polaris.model.mock import ToolCall as ScriptedCall
 from polaris.model.types import ModelRequest, ToolCallComplete
-from polaris.tools.executor import ToolError, ToolExecutor, truncate
+from polaris.tools.executor import MAX_STORED_CHARS, ToolError, ToolExecutor, truncate
 from polaris.tools.registry import (
+    READ_TOOL,
     SideEffect,
     Tool,
     ToolArgs,
@@ -191,12 +192,30 @@ async def test_long_output_is_truncated() -> None:
     async def handler(args: Args, ctx: ToolContext) -> str:
         return "START" + "a" * 5_000 + "END"
 
-    result = await executor(handler, max_output_chars=300).execute(call(query="x"), CTX)
+    result = await executor(handler, max_output_chars=400).execute(call(query="x"), CTX)
     assert result.truncated
-    assert len(result.content) == 300
+    assert len(result.content) == 400
+    assert result.full_content is None  # without the tool to read it
     assert "5008 characters in total" in result.content
     assert result.content.startswith("START")
     assert result.content.endswith("END")
+
+
+async def test_the_whole_of_a_long_output_is_kept_apart() -> None:
+    async def handler(args: Args, ctx: ToolContext) -> str:
+        return args.query * 1_500_000
+
+    tools = [
+        Tool("search", "S.", Args, handler, max_output_chars=400),
+        Tool(READ_TOOL, "R.", Args, handler),
+    ]
+    result = await ToolExecutor(ToolRegistry(tools)).execute(call(query="x"), CTX)
+    assert result.full_content == "x" * MAX_STORED_CHARS
+    assert len(result.content) == 400
+    assert str(CTX.invocation_id) in result.content
+    assert "only the first 1000000 were kept" in result.content
+    # So it cannot get into an event, a log or the stream to the client.
+    assert "full_content" not in result.model_dump_json() + repr(result)
 
 
 def test_truncate_keeps_text_at_the_limit() -> None:
