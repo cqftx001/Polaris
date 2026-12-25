@@ -23,16 +23,18 @@
 | T2.2 | Hybrid 检索 + RRF | 👀 | claude/project-thread-pnkg1o |
 | T2.3 | ContextBuilder + 压缩 + 任务账本 | ⬜ | |
 | T2.4 | Skills | ⬜ | |
-| T2.5 | MCP 客户端 | ⬜ | |
+| T2.5 | MCP Host：按配置和工具清单加载多个 server | ⬜ | |
 | T2.6 | Docker 沙箱 `run_python` | ⬜ | |
 | T2.7 | `save_note` + 带引用讲解 + E1 数据集 | ⬜ | |
+| T2.8 | Ollama provider | ⬜ | |
+| T2.9 | study MCP server（在 T2.5 之后做） | ⬜ | |
 | T3.1 | 记忆表与 Repository | ⬜ | |
 | T3.2 | PreCompact 归档 + 每日汇总 | ⬜ | |
 | T3.3 | 事实提炼 | ⬜ | |
 | T3.4 | 记忆召回 | ⬜ | |
-| T3.5 | `remember` / `forget`、掌握度、间隔复习 | ⬜ | |
+| T3.5 | `remember` / `forget` | ⬜ | |
 | T3.6 | E2 记忆评测 | ⬜ | |
-| T4.1 | `get_or_start_run` + 确定性 run_id + checkpointer | ⬜ | |
+| T4.1 | `get_or_start_run` + 确定性 run_id + checkpointer + run profile | ⬜ | |
 | T4.2 | 讲义学习图 | ⬜ | |
 | T4.3 | 课题研究图 | ⬜ | |
 | T4.4 | 工作流崩溃恢复 | ⬜ | |
