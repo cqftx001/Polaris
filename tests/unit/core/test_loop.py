@@ -161,6 +161,7 @@ class Harness:
         outcome = await loop.run(
             run_id,
             history,
+            user_id="u",
             budget=budget or Budget(),
             emit=self.emit,
             cancel=self.cancel,
@@ -592,7 +593,7 @@ async def test_tool_results_map_to_invocation_states(
 
     h = Harness()
     loop = AgentLoop(ModelGateway(MockProvider([[look()], [Text("done")]])), Fixed(ToolRegistry()))
-    outcome = await loop.run(RUN_ID, [QUESTION], budget=Budget(), emit=h.emit)
+    outcome = await loop.run(RUN_ID, [QUESTION], user_id="u", budget=Budget(), emit=h.emit)
     h.check_invariants(outcome, [QUESTION])
     assert h.updates()[-1].status is status
 
@@ -827,6 +828,7 @@ async def test_an_interrupted_call_is_repeated_only_if_that_is_safe(
     outcome = await loop.run(
         RUN_ID,
         [QUESTION],
+        user_id="u",
         budget=Budget(),
         emit=h.emit,
         progress=Progress((recorded(domain_call()),), {(1, 0): known}, BudgetUsage(steps=1)),
@@ -1042,7 +1044,7 @@ async def test_a_definite_failure_of_a_retry_does_not_vouch_for_the_first_attemp
         ToolExecutor(ToolRegistry([Tool("send", "S.", Args, fail)])),
     )
     outcome = await loop.run(
-        RUN_ID, [QUESTION], budget=Budget(), emit=h.emit, progress=one_call(retried())
+        RUN_ID, [QUESTION], user_id="u", budget=Budget(), emit=h.emit, progress=one_call(retried())
     )
     assert outcome.status is RunStatus.SUCCEEDED
     assert tool_messages(outcome)[0].content == (
@@ -1154,7 +1156,7 @@ async def test_a_watching_hook_learns_of_failures_after_they_are_stored() -> Non
         ToolExecutor(ToolRegistry([crash])),
         hooks=h.hooks,
     )
-    outcome = await loop.run(RUN_ID, [QUESTION], budget=Budget(), emit=h.emit)
+    outcome = await loop.run(RUN_ID, [QUESTION], user_id="u", budget=Budget(), emit=h.emit)
     assert outcome.status is RunStatus.SUCCEEDED
     told = next(i for i, e in enumerate(h.timeline) if isinstance(e, str))
     stored = h.timeline[told - 1]
@@ -1229,7 +1231,7 @@ async def test_a_watching_hook_learns_of_the_last_call_after_the_run_has_ended()
         ToolExecutor(ToolRegistry([Tool("send", "S.", Args, h.crash)])),
         hooks=h.hooks,
     )
-    outcome = await loop.run(RUN_ID, [QUESTION], budget=Budget(), emit=h.emit)
+    outcome = await loop.run(RUN_ID, [QUESTION], user_id="u", budget=Budget(), emit=h.emit)
     assert outcome.status is RunStatus.NEEDS_ATTENTION
     assert isinstance(h.timeline[-2], RunStatusChanged)
     assert h.timeline[-1] == "told outcome_unknown"

@@ -312,6 +312,8 @@ eval_runs(...)  eval_results(...)
 > 修订（T1.8，2026-12-25）：`approvals` 以 `invocation_id` 为主键，每个调用最多一条，参数变化时覆盖；增加 `reason`（default / user_rule / taint / retry）和 `created_at`。状态有 pending / approved / denied / expired / cancelled。`expires_at` 在等待时是用户答复的期限，批准后改为开始执行的期限。新表 `permission_rules(user_id, tool_name, permission, updated_at)`，PK(user_id, tool_name)，存用户规则。`steps` 增加 `continue_message`，存 Stop Hook 要求继续的理由，恢复时据此计数。§14.2 中"批准后"的调用回到 PENDING，再由权限检查放行。
 >
 > 修订（T2.1，2026-12-25）：`documents` 去掉 `source_uri`（目前只有上传一种来源，文件名存为 `title`），增加 `format`、`size_bytes`、`status`（pending / ready / failed）、`error`、`attempts`、`next_attempt_at`、`pages`、`embedding_model` 和 `updated_at`；`UNIQUE(user_id, sha256)` 保证去重。新表 `document_files(document_id, content)` 暂存上传的文件，处理结束就删除，所以重启后可以继续。`chunks` 增加 `headings`（标题路径）、`page`（PDF 页码或 PPTX 页号）和 `tokens`（估算），供 T2.7 引用出处；`(document_id, user_id)` 是复合外键，片段不可能属于别的用户。`tsv` 由 `rag/terms.py` 生成，不用 `to_tsvector`，查询必须用同一个函数。
+>
+> 修订（T2.2，2026-12-25）：§5.3 的关键词排序用 `ts_rank`，不用 `ts_rank_cd`。查询词用 OR 连接时，`ts_rank_cd` 只看命中的总次数，一个词出现 5 次会排在所有词各出现一次的片段前面。
 
 ## 8. 评测（4 类）
 
@@ -407,7 +409,7 @@ polaris/
 
 **里程碑 M1（V1 + V2）**：可演示带引用的学习问答、权限审批、Skills、沙箱，以及"底座 + 两个 MCP server"（自己写的 study 和一个第三方）。预计 1 月中下旬：和 v3.1 相比，T2.5 扩大加 T2.8 约多 1–2 天，T2.9 提前约多 1–1.5 天（V3 相应减少）。可以先写进简历。
 
-V2 剩余任务的顺序：T2.2（PR #13 待合并）→ T2.3 → T2.4 → T2.5 → T2.9 → T2.6 → T2.7 → T2.8。先把插件这条线跑通，再做沙箱和评测数据；想先用本地模型联调，T2.8 可以随时插进来。
+V2 剩余任务的顺序：T2.3 → T2.4 → T2.5 → T2.9 → T2.6 → T2.7 → T2.8。先把插件这条线跑通，再做沙箱和评测数据；想先用本地模型联调，T2.8 可以随时插进来。
 
 **V3 三层记忆（约 1 周）**
 

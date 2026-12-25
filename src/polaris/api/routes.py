@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Annotated
 from uuid import UUID
 
@@ -21,6 +22,9 @@ from polaris.api.schemas import (
     RuleView,
     RunCreate,
     RunView,
+    SearchHit,
+    SearchRequest,
+    SearchView,
     SessionCreate,
     SessionList,
 )
@@ -322,5 +326,13 @@ async def get_document(document_id: UUID, app: App, user: User) -> DocumentView:
 
 @router.delete("/documents/{document_id}", status_code=204)
 async def delete_document(document_id: UUID, app: App, user: User) -> None:
-    """With everything that was made from it."""
+    """With all its passages, except those that a conversation has already quoted."""
     await app.documents.delete(document_id, user_id=user)
+
+
+@router.post("/search")
+async def search(body: SearchRequest, app: App, user: User) -> SearchView:
+    """Passages from your documents, the best first. POST keeps the query out of URLs."""
+    found = await app.retriever.search(body.query, user_id=user, limit=body.limit, mode=body.mode)
+    hits = [SearchHit.model_validate(asdict(hit)) for hit in found.hits]
+    return SearchView(hits=hits, complete=found.complete)

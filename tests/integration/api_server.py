@@ -42,6 +42,11 @@ SCRIPTS: dict[str, list[Turn]] = {
         [ToolCall("look"), ToolCall("mail", {"to": "ann"}), ToolCall("look")],
         [Text("Mailed.")],
     ],
+    "search and mail": [
+        [ToolCall("search_documents", {"query": "事务的隔离级别"})],
+        [ToolCall("mail", {"to": "ann"})],
+        [Text("Ok.")],
+    ],
     "browse and mail": [[ToolCall("browse"), ToolCall("mail", {"to": "ann"})], [Text("Ok.")]],
     "refused": [[Fail(ModelErrorKind.FATAL, "secret provider message")]],
     "flood": [[Text("x" * 30_000 * 200, chunk_size=30_000)]],

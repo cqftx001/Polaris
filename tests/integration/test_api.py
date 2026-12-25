@@ -23,9 +23,13 @@ from polaris.api.schemas import MAX_MESSAGE_CHARS
 from polaris.api.service import Service
 from polaris.core.budget import Budget
 from polaris.core.journal import JournalError
+from polaris.core.loop import AgentLoop
 from polaris.core.messages import UserMessage
 from polaris.core.worker import WorkerAlreadyRunning
+from polaris.model.gateway import ModelGateway
 from polaris.rag.parsing import Format
+from polaris.tools.executor import ToolExecutor
+from polaris.tools.registry import ToolRegistry
 from tests.integration.api_server import (
     ALICE,
     Api,
@@ -353,6 +357,7 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
         "/v1/runs/{run_id}/invocations/{invocation_id}/decision": {"decision": "retry"},
         "/v1/runs/{run_id}/invocations/{invocation_id}/approval": {"decision": "approve"},
         "/v1/permissions/{tool_name}": {"permission": "deny"},
+        "/v1/search": {"query": "text"},
     }
     found = []
     schema = server.app.openapi()["paths"]
@@ -362,7 +367,7 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
                 url = re.sub(r"\{(\w+)\}", lambda match: str(ids[match[1]]), path)
                 body = bodies[path] if method in {"post", "put"} and path in bodies else None
                 found.append((method.upper(), url, body))
-    assert len(found) == 17
+    assert len(found) == 18
     return found
 
 
@@ -393,6 +398,8 @@ async def test_other_users_see_and_change_nothing(server: Running, api: Api) -> 
             if method == "GET":
                 assert run_id not in answer.text
                 assert before["session_id"] not in answer.text
+        elif url == "/v1/search":
+            assert answer.json() == {"hits": [], "complete": False}
         elif url == "/v1/documents":  # this server takes none
             assert (method, answer.status_code) in {("GET", 200), ("POST", 503)}
             assert method == "POST" or answer.json() == {"documents": []}
@@ -542,7 +549,8 @@ async def test_an_older_database_is_refused(empty_schema: str) -> None:
 
 
 async def test_a_second_server_on_the_database_does_not_start(server: Running) -> None:
-    second = Service(server.service.worker._engine, server.service.worker._loop)
+    loop = AgentLoop(ModelGateway(server.provider), ToolExecutor(ToolRegistry()))
+    second = Service(server.service.worker._engine, loop)
     second.worker._lock_wait_s = 0.2
     with pytest.raises(WorkerAlreadyRunning):
         await second.start()

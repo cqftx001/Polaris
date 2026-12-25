@@ -276,6 +276,7 @@ class Worker:
         outcome = await self._loop.run(
             run_id,
             run.messages,
+            user_id=run.user_id,
             budget=run.budget,
             emit=self.journal.sink(run_id, self._loop.registry, epoch=epoch),
             cancel=cancel,
