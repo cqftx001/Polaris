@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy import select, text, update
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from polaris.core.events import RunStatus
@@ -76,15 +76,18 @@ class Worker:
         engine: AsyncEngine,
         loop: AgentLoop,
         *,
+        journal: Journal | None = None,
         concurrency: int = 4,
         max_resumes: int = 5,
         retry_delay_s: float = 2.0,
         lock_wait_s: float = 10.0,
         lock_check_s: float = LOCK_CHECK_S,
         takeover_delay_s: float | None = None,
+        scan_s: float = 10.0,
     ):
         """``takeover_delay_s``: only for callers that know the last worker is dead."""
-        self.journal = Journal(engine)
+        self.journal = journal or Journal(engine)
+        self.ready = asyncio.Event()  # set while this is the only worker
         self._engine = engine
         self._loop = loop
         self._concurrency = concurrency
@@ -95,6 +98,7 @@ class Worker:
         self._takeover_delay_s = (
             _TAKEOVER_CHECKS * lock_check_s if takeover_delay_s is None else takeover_delay_s
         )
+        self._scan_s = scan_s
         self._epoch = 0
         self._settled = False  # no older worker can be active any more
         self._queue: asyncio.Queue[UUID] = asyncio.Queue()
@@ -121,6 +125,7 @@ class Worker:
     async def run(self) -> None:
         lock = await self._acquire_lock()
         while True:
+            self.ready.set()
             lost = False
             try:
                 async with asyncio.TaskGroup() as tasks:
@@ -143,7 +148,14 @@ class Worker:
         self._settled = True
         self._interrupted.clear()
         self._suspects = asyncio.Queue()
-        for run_id, status, crashes in await self.journal.unfinished_runs():
+        try:
+            unfinished = await self.journal.unfinished_runs()
+        except (OperationalError, InterfaceError, OSError) as error:
+            # Start again with a new connection, as if the lock were lost. It may be.
+            logger.warning("could not read the unfinished runs: %s", error)
+            self.ready.clear()
+            raise _LockLost from error
+        for run_id, status, crashes in unfinished:
             if lock.clean and status is RunStatus.RUNNING:
                 self._interrupted.add(run_id)
             if crashes >= _SUSPECT_AFTER:
@@ -154,12 +166,31 @@ class Worker:
         for _ in range(self._concurrency):
             tasks.create_task(self._consume(tasks))
         tasks.create_task(self._consume_suspects(tasks))
+        tasks.create_task(self._find_forgotten())
 
     async def _consume(self, tasks: asyncio.TaskGroup) -> None:
         while True:
             run_id = await self._queue.get()
             await self._process(run_id, self._queue, tasks)
             self._update_idle()
+
+    async def _find_forgotten(self) -> None:
+        """Submit QUEUED runs that nobody did.
+
+        A request can fail, or be cancelled, after its commit and before ``submit``.
+        """
+        while True:
+            await asyncio.sleep(self._scan_s)
+            if not self._queue.empty():
+                continue  # there is more to do than workers, so they could not start anyway
+            try:
+                found = await self.journal.queued_runs()
+            except (SQLAlchemyError, OSError) as error:
+                logger.warning("could not look for queued runs: %s", error)
+                continue
+            for run_id in found:
+                if run_id not in self._running:
+                    self.submit(run_id)
 
     async def _consume_suspects(self, tasks: asyncio.TaskGroup) -> None:
         """One at a time, and only once there is nothing else to do.
@@ -287,6 +318,7 @@ class Worker:
                 await asyncio.wait({check}, timeout=self._lock_check_s)
                 raise
             if not check.done() or not check.result():
+                self.ready.clear()
                 raise _LockLost
 
     async def _release(self, lock: _Lock) -> None:

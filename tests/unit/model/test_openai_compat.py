@@ -315,3 +315,9 @@ async def test_arguments_with_unusable_numbers_are_flagged_as_invalid(number: st
     chunks = [chunk(tool_calls=[call]), chunk(finish_reason="tool_calls")]
     events = await drain(provider(lambda r: sse_response(chunks)))
     assert events[0] == ToolCallComplete("a", "s", {}, invalid_arguments=raw)
+
+
+async def test_closing_the_provider_closes_its_http_client() -> None:
+    client = client_for(lambda request: httpx2.Response(200))
+    await OpenAICompatProvider(CONFIG, http_client=client).aclose()
+    assert client.is_closed

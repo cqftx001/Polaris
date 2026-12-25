@@ -13,7 +13,7 @@
 3. 涉及 LangGraph、MCP SDK、pgvector 的 API 或版本时，请对照官方文档核实，无法核实的标注"未验证"。
 4. 判断个人开发者在约 5–6 周内能否完成 V0–V5，指出可以再砍或必须保留的部分。
 
-修订记录：v1（Kevin 原始方案）→ v2（架构复核）→ v3（三层记忆、LangGraph 分工、采纳 Codex 对 v2 的 9 条意见）→ v3.1（Codex 复核有条件通过，冻结架构，补充 §14 七条工程约束；不新增核心模块）→ v3.1.1（T0.1 后：数据库驱动改为 psycopg 3，集成测试改用 compose / CI 服务容器；T1.2 后：HTTP 测试改用 httpx2.MockTransport；T1.5、T1.6 后：§7 的表结构微调，见该节修订说明）。
+修订记录：v1（Kevin 原始方案）→ v2（架构复核）→ v3（三层记忆、LangGraph 分工、采纳 Codex 对 v2 的 9 条意见）→ v3.1（Codex 复核有条件通过，冻结架构，补充 §14 七条工程约束；不新增核心模块）→ v3.1.1（T0.1 后：数据库驱动改为 psycopg 3，集成测试改用 compose / CI 服务容器；T1.2 后：HTTP 测试改用 httpx2.MockTransport；T1.5、T1.6、T1.7 后：§7 的表结构微调，见该节修订说明）。
 
 ---
 
@@ -286,6 +286,8 @@ eval_runs(...)  eval_results(...)
 > 修订（T1.5，2026-12-24）：`runs` 增加 `input_json`，因为恢复需要原始输入，只有哈希不够；去掉 `steps.status`，它可以由该步的 invocation 状态推出；`tool_invocations` 用一个 `result_json` 存完整的 ToolResult（含错误），代替 `result_ref` 和 `error_json`，大结果卸载成文件句柄时（T2.3）再加引用列。
 >
 > 修订（T1.6，2026-12-24）：`runs` 增加 `resume_count`，防止坏 run 每次重启都被重试；`runs.worker_epoch` 和单行表 `worker_state` 用来拒绝已丢锁的旧 worker 的写入（§9 的租约可以沿用）；`tool_invocations` 增加 `retry_safe`，恢复时要同时看崩溃前和当前的工具声明。
+>
+> 修订（T1.7，2026-12-25）：`messages` 增加 `run_id`，用来追溯每条消息由哪个 run 产生；`runs` 上加部分唯一索引，保证一个会话同时只有一个未结束的 run（带 `parent_ref` 的工作流子任务除外）。SSE 目前由进程内唤醒，单进程不需要 §3 里的 Redis 多连接转发，改为多进程时再加。§14.2 的 NEEDS_ATTENTION 除三种决定外，用户也可以直接取消，run 以 CANCELLED 结束，结果不明的调用仍记为 UNKNOWN。
 
 ## 8. 评测（4 类）
 

@@ -107,6 +107,20 @@ def new_database() -> Iterator[Callable[..., str]]:
 
 
 @pytest.fixture
+def empty_schema() -> Iterator[str]:
+    """The URL of a database without tables."""
+    configured = load_settings()
+    name = f"polaris_test_{uuid4().hex}"
+    with psycopg.connect(configured.libpq_database_url, autocommit=True) as conn:
+        conn.execute(f'CREATE DATABASE "{name}"')
+        try:
+            url = make_url(configured.database_url).set(database=name)
+            yield url.render_as_string(hide_password=False)
+        finally:
+            conn.execute(f'DROP DATABASE "{name}" WITH (FORCE)')
+
+
+@pytest.fixture
 async def engine(settings: Settings) -> AsyncIterator[AsyncEngine]:
     engine = create_async_engine(settings.database_url, pool_size=10)
     yield engine

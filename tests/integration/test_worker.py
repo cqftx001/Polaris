@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from polaris.core import journal as journal_module
@@ -161,6 +162,32 @@ async def setup(new_database: Callable[[], str]) -> AsyncIterator[Setup]:
 
 
 # --- startup and queue ---
+
+
+async def test_a_run_that_nobody_submitted_is_found(setup: Setup) -> None:
+    """Its request may have failed after the commit."""
+    async with setup.running(scan_s=0.05) as worker:
+        await worker._idle.wait()  # the scan at the start is over
+        run_id = await setup.new_run()
+        await setup.wait(run_id, RunStatus.SUCCEEDED)
+
+
+async def test_a_database_error_while_starting_is_survived(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = await setup.new_run()
+    real, failures = setup.journal.unfinished_runs, 0
+
+    async def unfinished_runs() -> Any:
+        nonlocal failures
+        failures += 1
+        if failures < 3:
+            raise OperationalError("SELECT", {}, Exception("the connection is gone"))
+        return await real()
+
+    async with setup.running(journal=setup.journal):
+        monkeypatch.setattr(setup.journal, "unfinished_runs", unfinished_runs)
+        await setup.wait(run_id, RunStatus.SUCCEEDED)
 
 
 async def test_unfinished_runs_are_processed_oldest_first_and_others_left_alone(
@@ -575,7 +602,7 @@ async def test_submitting_a_failed_run_again_does_not_use_up_a_resume(setup: Set
             await asyncio.sleep(0.01)
         for _ in range(3):
             worker.submit(run_id)
-        await asyncio.sleep(0.3)
+        await worker._idle.wait()  # it has looked at all of them
     assert len(setup.provider.questions) == 1
     assert (await setup.get(run_id)).resume_count == 0
 
@@ -700,11 +727,8 @@ async def test_a_worker_stopped_while_it_waits_does_not_vouch_for_the_last_one(
     setup: Setup,
 ) -> None:
     await setup.pretend_it_crashed()
-    async with setup.running(takeover_delay_s=30.0):
-        async with asyncio.timeout(5):
-            while not await holds_lock(setup):
-                await asyncio.sleep(0.01)
-            await asyncio.sleep(0.1)
+    async with setup.running(takeover_delay_s=30.0) as worker:
+        await worker.ready.wait()  # it holds the lock and waits
     async with setup.engine.connect() as conn:
         assert (await conn.execute(text("SELECT released FROM worker_state"))).scalar_one() is False
 

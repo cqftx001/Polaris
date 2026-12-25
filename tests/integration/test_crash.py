@@ -21,7 +21,8 @@ import pytest
 from polaris.core.budget import Budget
 from polaris.core.events import InvocationStatus, RunStatus, TextDelta, TextReset
 from polaris.core.journal import InvocationRecord, Journal, RunRecord
-from polaris.core.messages import UserMessage
+from polaris.core.messages import Message, UserMessage
+from polaris.core.sessions import Sessions
 from polaris.db import create_engine
 from tests.integration import crash_child
 from tests.integration.crash_child import TURNS
@@ -43,6 +44,7 @@ class Stored:
     invocations: list[InvocationRecord]
     texts: dict[int, str]  # per step, as a client shows it after replaying all events
     seqs: list[int]
+    history: list[Message]  # what the run added to its session
 
     def result(self) -> tuple[Any, ...]:
         """What must not depend on crashes: all but times, attempts and ids of calls."""
@@ -53,6 +55,7 @@ class Stored:
             [(r.content, r.tool_calls, r.finish_reason) for r in self.responses],
             [(i.id, i.status, i.result) for i in self.invocations],
             self.texts,
+            self.history,
         )
 
 
@@ -68,8 +71,14 @@ class Case:
         work_dir.mkdir()
 
         async def create(journal: Journal) -> None:
+            sessions = Sessions(journal._engine, journal)
+            session = await sessions.create(user_id="u")
             await journal.create_run(
-                RUN_ID, [UserMessage(content="hi")], user_id="u", budget=Budget()
+                RUN_ID,
+                [UserMessage(content="hi")],
+                user_id="u",
+                budget=Budget(),
+                session_id=session.id,
             )
 
         self._with_journal(create)
@@ -114,12 +123,16 @@ class Case:
                 elif isinstance(event.payload, TextDelta):
                     step = event.payload.step_no
                     texts[step] = texts.get(step, "") + event.payload.text
+            sessions = Sessions(journal._engine, journal)
+            [session] = await sessions.list_recent(user_id="u", limit=2)
+            history = await sessions.messages(session.id, user_id="u", limit=100)
             return Stored(
                 run=await journal.get_run(RUN_ID, user_id=None),
                 responses=await journal.responses(RUN_ID, user_id=None),
                 invocations=await journal.invocations(RUN_ID, user_id=None),
                 texts=texts,
                 seqs=[event.seq for event in events],
+                history=[stored.message for stored in history],
             )
 
         result: Stored = self._with_journal(read)
@@ -205,6 +218,8 @@ def baseline(new_case: Callable[..., Case]) -> tuple[Stored, int]:
     commits = case.process()
     stored = case.stored()
     assert stored.run.status is RunStatus.SUCCEEDED
+    roles = ["assistant", "tool", "tool", "assistant", "tool", "tool", "assistant"]
+    assert [message.role for message in stored.history] == roles
     assert case.lines("model_calls") == [str(n + 1) for n in range(len(TURNS))]
     assert commits is not None
     # Every write of the journal is a commit: status changes, text, responses, tool states.

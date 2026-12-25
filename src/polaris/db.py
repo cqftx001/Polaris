@@ -9,12 +9,14 @@ from __future__ import annotations
 from enum import StrEnum
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Identity,
     Index,
     Integer,
     MetaData,
@@ -27,6 +29,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from polaris.core.events import InvocationStatus, RunStatus
@@ -42,13 +45,36 @@ metadata = MetaData(
 )
 
 
+# The newest migration, which this code needs. A test compares it with migrations/.
+SCHEMA_REVISION = "0003"
+
+
 def create_engine(database_url: str) -> AsyncEngine:
     """The engine for the application. A stuck lock or query fails instead of hanging."""
     return create_async_engine(
         database_url,
         pool_pre_ping=True,  # replaces connections that a database restart has broken
-        connect_args={"options": "-c lock_timeout=5000 -c statement_timeout=30000"},
+        hide_parameters=True,  # errors are logged, and parameters contain messages
+        connect_args={
+            "connect_timeout": 5,
+            "options": "-c lock_timeout=5000 -c statement_timeout=30000",
+        },
     )
+
+
+async def schema_problem(engine: AsyncEngine) -> str | None:
+    """What to do if the database does not have the tables this code expects."""
+    try:
+        async with engine.connect() as conn:
+            found = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar()
+    except ProgrammingError:
+        found = None
+    if found == SCHEMA_REVISION:
+        return None
+    if found is None:
+        return "the database tables are missing: run `make migrate`"
+    problem = f"the database is at migration {found}, but this code needs {SCHEMA_REVISION}"
+    return f"{problem}: " + ("update Polaris" if found > SCHEMA_REVISION else "run `make migrate`")
 
 
 def _one_of(column: str, values: type[StrEnum]) -> CheckConstraint:
@@ -60,11 +86,24 @@ def _timestamp(name: str) -> Column[object]:
     return Column(name, DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+sessions = Table(
+    "sessions",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("user_id", Text, nullable=False),
+    Column("title", Text),
+    Column("archived_upto_msg_id", BigInteger),  # memory archiving (§14.3)
+    _timestamp("last_active_at"),
+    Column("closed_at", DateTime(timezone=True)),
+    _timestamp("created_at"),
+    Index(None, "user_id", "last_active_at"),
+)
+
 runs = Table(
     "runs",
     metadata,
     Column("id", Uuid, primary_key=True),
-    Column("session_id", Uuid),  # foreign key added with the sessions table (T1.7)
+    Column("session_id", ForeignKey("sessions.id", ondelete="CASCADE")),
     Column("user_id", Text, nullable=False),
     Column("parent_ref", Text),
     Column("input_hash", Text, nullable=False),
@@ -84,6 +123,28 @@ runs = Table(
     _timestamp("updated_at"),
     _one_of("status", RunStatus),
     Index(None, "status", "created_at"),  # the startup scan (§14.2)
+    # One conversation turn at a time. Subtasks of a workflow (parent_ref) may overlap.
+    Index(
+        "uq_runs_active_session",
+        "session_id",
+        unique=True,
+        postgresql_where=text(
+            "parent_ref IS NULL AND status NOT IN ('succeeded', 'failed', 'cancelled')"
+        ),
+    ),
+)
+
+# The conversation. The user's message is added with the run, the rest when it ends.
+messages = Table(
+    "messages",
+    metadata,
+    Column("id", BigInteger, Identity(always=True), primary_key=True),
+    Column("session_id", ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False),
+    Column("run_id", ForeignKey("runs.id", ondelete="CASCADE"), nullable=False),
+    Column("role", Text, nullable=False),
+    Column("content_json", JSONB, nullable=False),  # the whole message
+    _timestamp("created_at"),
+    Index(None, "session_id", "id"),
 )
 
 # One row. Whoever takes the worker lock increases the epoch.

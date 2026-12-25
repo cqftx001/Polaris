@@ -1,0 +1,134 @@
+"""The HTTP API (Plan.md §11, T1.7). Start it with ``python -m polaris.api``."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import socket
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
+
+import uvicorn
+from fastapi import FastAPI
+from uvicorn.protocols.http.h11_impl import H11Protocol
+
+from polaris.api.auth import Authenticator
+from polaris.api.errors import BodyLimit, add_error_handlers
+from polaris.api.routes import public, router
+from polaris.api.schemas import MAX_MESSAGE_CHARS
+from polaris.api.service import Service
+from polaris.api.sse import StreamOptions
+from polaris.core.loop import AgentLoop
+from polaris.db import create_engine
+
+# A message of the allowed length fits, whatever its encoding: a character outside the
+# basic plane takes 12 bytes as JSON escapes.
+MAX_BODY_BYTES = 12 * MAX_MESSAGE_CHARS + 4096
+
+# Streams end by themselves on shutdown. This is for requests that do not.
+_SHUTDOWN_TIMEOUT_S = 5
+_STALLED_AT_SHUTDOWN_S = 1.0
+
+logger = logging.getLogger(__name__)
+
+
+def create_app(
+    database_url: str,
+    loop: AgentLoop,
+    tokens: Mapping[str, str],
+    *,
+    stream_options: StreamOptions | None = None,
+    on_stop: Callable[[], Awaitable[None]] | None = None,
+) -> FastAPI:
+    """``tokens`` maps each API token to its user id. ``on_stop`` runs after the last run."""
+    options = stream_options or StreamOptions()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        engine = create_engine(database_url)
+        service = Service(engine, loop, stream_options=options)
+        app.state.service = service
+        try:
+            await service.start()
+            yield
+        finally:
+            await service.stop()
+            await engine.dispose()
+            if on_stop:
+                await on_stop()
+
+    app = FastAPI(title="Polaris", lifespan=lifespan)
+    app.add_middleware(BodyLimit, max_bytes=MAX_BODY_BYTES)
+    app.state.stream_options = options
+    app.state.authenticate = Authenticator(tokens)
+    add_error_handlers(app)
+    app.include_router(public)
+    app.include_router(router)
+    return app
+
+
+class Connection(H11Protocol):
+    """Drops a client that stops reading.
+
+    uvicorn would wait for it for ever: closing a connection first sends what is still in
+    its buffer. asyncio calls ``pause_writing`` when the buffer is full and
+    ``resume_writing`` once the client has taken most of it.
+    """
+
+    write_timeout_s = 30.0
+    _stalled: asyncio.TimerHandle | None = None
+
+    def pause_writing(self) -> None:
+        super().pause_writing()
+        self._drop_in(self.write_timeout_s)
+
+    def resume_writing(self) -> None:
+        self._keep()
+        super().resume_writing()
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        self._keep()
+        super().connection_lost(exc)
+
+    def shutdown(self) -> None:
+        super().shutdown()
+        if self._stalled:
+            self._drop_in(min(self.write_timeout_s, _STALLED_AT_SHUTDOWN_S))
+
+    def _drop_in(self, seconds: float) -> None:
+        self._keep()
+        self._stalled = self.loop.call_later(seconds, self._drop)
+
+    def _keep(self) -> None:
+        if self._stalled:
+            self._stalled.cancel()
+            self._stalled = None
+
+    def _drop(self) -> None:
+        logger.warning("disconnected a client that stopped reading")
+        self.transport.abort()
+
+
+class Server(uvicorn.Server):
+    """Ends the event streams first when it shuts down.
+
+    uvicorn waits for open requests before it tells the application (``lifespan``) about
+    the shutdown, and an event stream would stay open until then.
+    """
+
+    def __init__(self, app: FastAPI, host: str, port: int):
+        timeout = app.state.stream_options.send_timeout_s
+        super().__init__(
+            uvicorn.Config(
+                app,
+                host=host,
+                port=port,
+                http=type("Connection", (Connection,), {"write_timeout_s": timeout}),
+                timeout_graceful_shutdown=_SHUTDOWN_TIMEOUT_S,
+            )
+        )
+        self._app = app
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        self._app.state.service.broadcaster.close()
+        await super().shutdown(sockets)

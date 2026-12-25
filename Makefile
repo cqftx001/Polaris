@@ -1,4 +1,6 @@
-.PHONY: install lint format typecheck test test-integration check up down migrate
+.PHONY: install lint format typecheck test test-integration test-integration-api \
+	test-integration-sse \
+	test-integration-crash test-integration-rest check up down migrate run
 
 install:
 	uv sync --locked
@@ -19,8 +21,27 @@ test:
 	uv run pytest -m "not integration"
 
 # Needs `make up` (PostgreSQL with pgvector, Redis).
+# Four parts at the same time: each creates its own databases, and most of it is waiting.
 test-integration:
-	uv run pytest -m integration
+	$(MAKE) -j4 test-integration-api test-integration-sse test-integration-crash \
+		test-integration-rest
+
+API_TESTS = tests/integration/test_api.py
+SSE_TESTS = tests/integration/test_sse.py
+CRASH_TESTS = tests/integration/test_crash.py
+
+test-integration-api:
+	uv run pytest -m integration $(API_TESTS)
+
+test-integration-sse:
+	uv run pytest -m integration $(SSE_TESTS)
+
+test-integration-crash:
+	uv run pytest -m integration $(CRASH_TESTS)
+
+# Everything else, so a new test file is never left out.
+test-integration-rest:
+	uv run pytest -m integration $(addprefix --ignore=,$(API_TESTS) $(SSE_TESTS) $(CRASH_TESTS))
 
 check: lint typecheck test
 
@@ -30,6 +51,10 @@ up:
 # Creates or updates the tables in POLARIS_DATABASE_URL.
 migrate:
 	uv run alembic upgrade head
+
+# The API server. Needs `make up`, `make migrate` and the variables in .env.example.
+run:
+	uv run python -m polaris.api
 
 down:
 	docker compose down

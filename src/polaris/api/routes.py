@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi.responses import JSONResponse
+
+from polaris.api.errors import ApiError
+from polaris.api.schemas import (
+    Decision,
+    Health,
+    MessageList,
+    OpenCall,
+    RunCreate,
+    RunView,
+    SessionCreate,
+    SessionList,
+)
+from polaris.api.service import Service
+from polaris.api.sse import EventStream, parse_event_id, run_events
+from polaris.core.events import InvocationStatus, RunStatus
+from polaris.core.sessions import SessionRecord
+
+
+def get_service(request: Request) -> Service:
+    service: Service = request.app.state.service
+    return service
+
+
+def get_user(request: Request) -> str:
+    user_id: str = request.app.state.authenticate(request)
+    return user_id
+
+
+App = Annotated[Service, Depends(get_service)]
+User = Annotated[str, Depends(get_user)]
+Limit = Annotated[int, Query(ge=1, le=200)]
+
+public = APIRouter()
+router = APIRouter(prefix="/v1", dependencies=[Depends(get_user)])
+
+_DECISIONS = {
+    "succeeded": InvocationStatus.SUCCEEDED,
+    "failed": InvocationStatus.FAILED,
+    "retry": InvocationStatus.PENDING,
+}
+
+
+@public.get("/health")
+async def health(app: App) -> JSONResponse:
+    """503 if no runs are being processed.
+
+    ``recovering``: the worker lost the database or its lock and is trying to get them
+    back. ``worker_stopped``: it has given up; reading and cancelling still work.
+    """
+    status = app.health
+    return JSONResponse(Health(status=status).model_dump(), 200 if status == "ok" else 503)
+
+
+@router.post("/sessions", status_code=201)
+async def create_session(body: SessionCreate, app: App, user: User) -> SessionRecord:
+    return await app.sessions.create(user_id=user, title=body.title)
+
+
+@router.get("/sessions")
+async def list_sessions(
+    app: App, user: User, limit: Limit = 50, offset: Annotated[int, Query(ge=0, le=10**6)] = 0
+) -> SessionList:
+    """Most recently active first."""
+    found = await app.sessions.list_recent(user_id=user, limit=limit, offset=offset)
+    return SessionList(sessions=found)
+
+
+@router.get("/sessions/{session_id}")
+async def get_session(session_id: UUID, app: App, user: User) -> SessionRecord:
+    return await app.sessions.get(session_id, user_id=user)
+
+
+@router.get("/sessions/{session_id}/messages")
+async def list_messages(
+    session_id: UUID,
+    app: App,
+    user: User,
+    after: Annotated[int, Query(ge=0, lt=2**63)] = 0,
+    limit: Limit = 100,
+) -> MessageList:
+    """Oldest first. For the next page, pass the last id as ``after``."""
+    found = await app.sessions.messages(session_id, user_id=user, after=after, limit=limit)
+    return MessageList(messages=found)
+
+
+@router.post("/sessions/{session_id}/runs", status_code=202)
+async def start_run(
+    session_id: UUID,
+    body: RunCreate,
+    app: App,
+    user: User,
+    idempotency_key: Annotated[str | None, Header(min_length=1, max_length=200)] = None,
+) -> RunView:
+    """Send a message. The answer comes from ``/v1/runs/{id}/events``.
+
+    With an Idempotency-Key, repeating the request returns the same run.
+    """
+    app.require_worker()
+    run_id = await app.start_run(session_id, body.content, user_id=user, key=idempotency_key)
+    return await _view(app, run_id, user)
+
+
+@router.get("/runs/{run_id}")
+async def get_run(run_id: UUID, app: App, user: User) -> RunView:
+    return await _view(app, run_id, user)
+
+
+@router.post("/runs/{run_id}/cancel", status_code=202)
+async def cancel_run(run_id: UUID, app: App, user: User) -> RunView:
+    """Harmless if the run has ended. A running tool finishes first, so this can take a while."""
+    await app.worker.cancel(run_id, user_id=user)
+    return await _view(app, run_id, user)
+
+
+@router.post("/runs/{run_id}/invocations/{invocation_id}/decision", status_code=202)
+async def decide(
+    run_id: UUID, invocation_id: UUID, body: Decision, app: App, user: User
+) -> RunView:
+    """Say what became of a tool call with an unknown outcome (NEEDS_ATTENTION)."""
+    app.require_worker()
+    await app.decide(run_id, invocation_id, _DECISIONS[body.decision], user_id=user, note=body.note)
+    return await _view(app, run_id, user)
+
+
+@router.get(
+    "/runs/{run_id}/events",
+    status_code=200,
+    response_class=EventStream,
+    responses={204: {"description": "The run has ended and the client has every event."}},
+)
+async def stream_events(
+    run_id: UUID,
+    app: App,
+    user: User,
+    last_event_id: Annotated[str | None, Header()] = None,
+    last_event_id_query: Annotated[str | None, Query(alias="last_event_id")] = None,
+) -> Response:
+    """The run's events: first those after ``Last-Event-ID``, then new ones as they happen.
+
+    The header wins over the query parameter: a browser that reconnects sends the original
+    URL with a newer header.
+    """
+    value = last_event_id if last_event_id is not None else last_event_id_query
+    try:
+        after = parse_event_id(value)
+    except ValueError:
+        raise ApiError(400, "invalid_event_id", "Last-Event-ID must be an event's id.") from None
+    status, events = await app.journal.events_page(run_id, after, user_id=user, limit=1)
+    if not events:
+        if after > await app.journal.last_seq(run_id, user_id=user):
+            raise ApiError(400, "invalid_event_id", "The run has no event with this id yet.")
+        if status.terminal:
+            return Response(status_code=204)  # also tells an EventSource to stop reconnecting
+    content = run_events(
+        app.journal,
+        app.broadcaster,
+        run_id,
+        user_id=user,
+        after=after,
+        options=app.stream_options,
+    )
+    return EventStream(content)
+
+
+async def _view(app: Service, run_id: UUID, user_id: str) -> RunView:
+    run = await app.journal.get_run(run_id, user_id=user_id)
+    answer = None
+    if run.status.terminal:
+        responses = await app.journal.responses(run_id, user_id=user_id)
+        if responses and not responses[-1].tool_calls:
+            answer = responses[-1].content or None
+    waiting: list[OpenCall] = []
+    if run.status is RunStatus.NEEDS_ATTENTION:
+        waiting = [
+            OpenCall(
+                invocation_id=call.id,
+                tool_name=call.tool_name,
+                arguments=call.arguments,
+                message=call.result.content if call.result else "",
+            )
+            for call in await app.journal.invocations(run_id, user_id=user_id)
+            if call.status is InvocationStatus.UNKNOWN
+        ]
+    return RunView(
+        id=run.id,
+        session_id=run.session_id,
+        status=run.status,
+        status_reason=run.status_reason,
+        cancel_requested=run.cancel_requested,
+        answer=answer,
+        needs_decision=waiting,
+        usage=run.usage,
+        created_at=run.created_at,
+        updated_at=run.updated_at,
+    )

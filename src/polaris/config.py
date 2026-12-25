@@ -6,7 +6,8 @@ Kept deliberately small: later tasks add fields as they need them.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 DEFAULT_DATABASE_URL = "postgresql+psycopg://polaris:polaris@localhost:5432/polaris"
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
@@ -33,3 +34,49 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         database_url=source.get("POLARIS_DATABASE_URL", DEFAULT_DATABASE_URL),
         redis_url=source.get("POLARIS_REDIS_URL", DEFAULT_REDIS_URL),
     )
+
+
+MIN_TOKEN_CHARS = 32
+
+
+@dataclass(frozen=True)
+class ApiSettings:
+    host: str
+    port: int
+    provider: str
+    tokens: Mapping[str, str] = field(repr=False)  # token to user id
+
+
+def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
+    """Raises ValueError, without quoting any token, if something is missing or wrong."""
+    source = os.environ if env is None else env
+    provider = source.get("POLARIS_PROVIDER", "")
+    if not provider:
+        raise ValueError("POLARIS_PROVIDER is required: qwen or deepseek")
+    port = source.get("POLARIS_PORT", "8000")
+    if not port.isascii() or not port.isdigit() or not 0 < int(port) < 65536:
+        raise ValueError("POLARIS_PORT must be a port number")
+    return ApiSettings(
+        host=source.get("POLARIS_HOST", "127.0.0.1"),
+        port=int(port),
+        provider=provider,
+        tokens=parse_tokens(source.get("POLARIS_API_TOKENS", "")),
+    )
+
+
+def parse_tokens(value: str) -> dict[str, str]:
+    """Parse ``user:token,user:token``. A user can have several tokens."""
+    tokens: dict[str, str] = {}
+    for position, entry in enumerate(filter(None, (e.strip() for e in value.split(","))), 1):
+        user, separator, token = entry.partition(":")
+        if not separator or not user or not token.isascii() or len(token) < MIN_TOKEN_CHARS:
+            raise ValueError(
+                f"POLARIS_API_TOKENS entry {position} must be user:token, "
+                f"with a token of at least {MIN_TOKEN_CHARS} ASCII characters"
+            )
+        if token in tokens:
+            raise ValueError(f"POLARIS_API_TOKENS entry {position} repeats a token")
+        tokens[token] = user
+    if not tokens:
+        raise ValueError("POLARIS_API_TOKENS is required: user:token, separated by commas")
+    return tokens

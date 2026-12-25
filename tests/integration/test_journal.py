@@ -43,6 +43,7 @@ from polaris.core.messages import (
     ToolResult,
     UserMessage,
 )
+from polaris.core.sessions import Sessions
 from polaris.core.text import storable
 from polaris.model.gateway import ModelGateway
 from polaris.model.mock import EmitUsage, Fail, MockProvider, Text, Turn
@@ -121,16 +122,17 @@ async def stored(journal: Journal, run_id: UUID) -> tuple[Any, ...]:
 
 
 async def test_a_new_run_is_queued_and_keeps_its_input(journal: Journal) -> None:
-    run_id, session_id = uuid4(), uuid4()
+    run_id = uuid4()
+    session = await Sessions(journal._engine, journal).create(user_id=USER)
     budget = Budget(max_steps=3, max_cost_usd=Decimal("0.10"))
     run, created = await journal.create_run(
-        run_id, QUESTION, user_id=USER, budget=budget, session_id=session_id, parent_ref="t:n:s"
+        run_id, QUESTION, user_id=USER, budget=budget, session_id=session.id, parent_ref="t:n:s"
     )
     assert created
     assert await journal.get_run(run_id, user_id=USER) == run
     assert run.messages == tuple(QUESTION)
     assert (run.status, run.budget, run.usage) == (RunStatus.QUEUED, budget, BudgetUsage())
-    assert (run.session_id, run.parent_ref) == (session_id, "t:n:s")
+    assert (run.session_id, run.parent_ref) == (session.id, "t:n:s")
     assert (run.cancel_requested, run.tainted) == (False, False)
     events = await journal.events_after(run_id, user_id=USER)
     assert [(e.seq, e.payload) for e in events] == [

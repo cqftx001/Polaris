@@ -4,11 +4,12 @@ import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import CheckConstraint, Connection, create_engine, inspect, text
 from sqlalchemy.engine import make_url
 
 from polaris.config import Settings
-from polaris.db import metadata
+from polaris.db import SCHEMA_REVISION, metadata
 from tests.integration.conftest import alembic_config
 
 pytestmark = pytest.mark.integration
@@ -54,3 +55,8 @@ def test_upgrade_matches_the_models_and_downgrade_removes_everything(settings: S
     server.dispose()
     named = [c for t in metadata.tables.values() for c in t.constraints]
     assert len(migrated) == sum(isinstance(c, CheckConstraint) for c in named) == 3
+
+
+def test_the_code_knows_the_newest_migration() -> None:
+    scripts = ScriptDirectory.from_config(alembic_config("unused"))
+    assert scripts.get_current_head() == SCHEMA_REVISION
