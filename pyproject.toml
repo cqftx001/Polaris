@@ -1,0 +1,57 @@
+[project]
+name = "polaris"
+version = "0.0.1"
+description = "Polaris: a personal learning agent with a self-built agent runtime and LangGraph workflows"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+# Versions were checked on 2026-12-24 (see docs/dependencies.md).
+# Ranges stop at the next major version; uv.lock pins the exact versions.
+dependencies = [
+    "pydantic>=2.14,<3",
+    "openai>=3.76,<4",
+    "fastapi>=0.168,<0.169",
+    "uvicorn>=0.58,<0.59",
+    "sqlalchemy[asyncio]>=2.1,<2.2",
+    "psycopg[binary]>=3.3,<4",
+    "psycopg-pool>=3.2,<4",
+    "alembic>=1.20,<2",
+    "redis>=8.2,<9",
+    "pgvector>=0.5.1,<0.6",
+    "langgraph>=1.3.6,<1.4",
+    "langgraph-checkpoint-postgres>=3.3,<4",
+    "mcp>=2.4.1,<3",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2,<10",
+    "pytest-asyncio>=1.5,<2",
+    "ruff>=0.17,<0.18",
+    "mypy>=2.5,<3",
+]
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: needs PostgreSQL (pgvector) and Redis; run `make up` first",
+]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+packages = ["polaris"]
+mypy_path = "src"
