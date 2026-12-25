@@ -1,7 +1,7 @@
 """Provider-neutral types exchanged between the agent loop and model providers.
 
-Only what V0 needs is defined here. T1.1 replaces the plain-dict messages and
-tools with typed domain models; the event and error types are meant to stay.
+Messages are the typed domain messages from ``polaris.core.messages`` (T1.1).
+Tool definitions stay plain JSON-schema dicts until the tool registry (T1.3).
 """
 
 from __future__ import annotations
@@ -10,12 +10,14 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from polaris.core.messages import Message
+
 
 @dataclass(frozen=True)
 class ModelRequest:
-    """One model call. Messages and tools use the OpenAI-compatible dict shape for now."""
+    """One model call."""
 
-    messages: list[dict[str, Any]]
+    messages: list[Message]
     tools: list[dict[str, Any]] = field(default_factory=list)
     max_output_tokens: int | None = None
 

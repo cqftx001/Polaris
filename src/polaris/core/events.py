@@ -1,0 +1,98 @@
+"""Run and invocation states, and the events written to the execution journal.
+
+The same events feed SSE (Plan.md §6.6): a client resumes with the last ``seq``
+it saw. Only the state *names* live here; allowed transitions are added with
+the store and recovery code (T1.5, T1.6).
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import AwareDatetime, Field, PositiveInt, TypeAdapter
+
+from polaris.core._base import DomainModel
+from polaris.core.budget import TokenUsage
+from polaris.core.messages import ToolCall, ToolResult
+
+
+class RunStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    PAUSED = "paused"  # waiting for approval or user input
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    NEEDS_ATTENTION = "needs_attention"  # a side effect's outcome is unknown
+
+    @property
+    def terminal(self) -> bool:
+        return self in {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
+
+
+class InvocationStatus(StrEnum):
+    PENDING = "pending"  # intent recorded, not started
+    AWAITING_APPROVAL = "awaiting_approval"
+    RUNNING = "running"  # about to call, or calling, the tool
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    DENIED = "denied"
+    UNKNOWN = "unknown"  # crashed while RUNNING and cannot be confirmed
+
+
+class RunCreated(DomainModel):
+    type: Literal["run_created"] = "run_created"
+    input_hash: str = Field(pattern=r"^[0-9a-f]{64}$")  # SHA-256 hex (Plan.md §14.1)
+
+
+class RunStatusChanged(DomainModel):
+    type: Literal["run_status_changed"] = "run_status_changed"
+    from_status: RunStatus | None
+    to_status: RunStatus
+    reason: str | None = None
+
+
+class TextDelta(DomainModel):
+    """Streamed model text. Journaled so SSE can replay it after a reconnect."""
+
+    type: Literal["text_delta"] = "text_delta"
+    step_no: PositiveInt
+    text: str
+
+
+class ModelResponseRecorded(DomainModel):
+    """A complete model response, written before any of its tools run (§6.1)."""
+
+    type: Literal["model_response"] = "model_response"
+    step_no: PositiveInt
+    content: str = ""
+    tool_calls: tuple[ToolCall, ...] = ()
+    usage: TokenUsage = TokenUsage()
+
+
+class ToolInvocationUpdated(DomainModel):
+    type: Literal["tool_invocation"] = "tool_invocation"
+    invocation_id: UUID
+    step_no: PositiveInt
+    call_index: int = Field(ge=0)
+    tool_name: str
+    status: InvocationStatus
+    result: ToolResult | None = None
+
+
+EventPayload = Annotated[
+    RunCreated | RunStatusChanged | TextDelta | ModelResponseRecorded | ToolInvocationUpdated,
+    Field(discriminator="type"),
+]
+
+
+class RunEvent(DomainModel):
+    run_id: UUID
+    seq: PositiveInt  # per-run, strictly increasing; doubles as the SSE event id
+    created_at: AwareDatetime
+    payload: EventPayload
+
+
+RUN_EVENT = TypeAdapter(RunEvent)
