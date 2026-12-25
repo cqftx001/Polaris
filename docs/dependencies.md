@@ -74,6 +74,26 @@ Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.
 - `start_as_current_span` records the text of exceptions by default. Polaris switches that off.
 - FastAPI 0.168 has telemetry of its own. With `FASTAPI_OTEL_AUTO_CONFIGURE=true` it exports request spans, metrics and logs with exception messages. `create_app` switches it off.
 
+**Document parsing (T2.1, checked 2026-12-25 on PyPI)**
+
+| Package | Version | Licence | Used for |
+|---|---|---|---|
+| pypdfium2 | 5.16.0 | BSD-3-Clause / Apache-2.0 | PDF text and bookmarks (Chrome's PDFium) |
+| python-pptx | 1.0.2 | MIT | PPTX; last release 2024-08, reads with lxml |
+| markdown-it-py | 4.4.0 | MIT | Markdown blocks with their line numbers |
+| jieba | 0.42.1 | MIT | Chinese words; last release 2020-01, pure Python |
+| python-multipart | 0.0.37 | Apache-2.0 | uploads (was already installed through `mcp`) |
+| reportlab (tests only) | 5.2.0 | BSD | generated PDF files |
+
+- PyMuPDF was left out because of its AGPL licence.
+- PDFium reports a wrong or missing password as error 4 and a damaged file as error 3. A word divided at the end of a line comes back with U+FFFE in place of the hyphen.
+- python-pptx sets `resolve_entities=False`, so external entities are not read. It does not limit the size of what it unpacks; `rag/parsing.py` checks that first.
+- `jieba.initialize()` writes its dictionary to the shared temporary directory and later loads it from there with `marshal`. `rag/terms.py` builds the dictionary itself instead.
+
+**text-embedding-v4 (T2.1, checked 2026-12-25, never called for real yet)**
+- `POST {base}/embeddings` with `dimensions: 1024` and `encoding_format: "float"`. At most 10 texts per request.
+- 8,192 tokens at most. Alibaba's pages differ on whether that is per text or per request, so a request stays below 7,000 by an estimate that is rather too high.
+
 ## Decisions made in T0.1
 
 1. **psycopg 3 instead of asyncpg.** The LangGraph checkpointer requires psycopg 3. Using it for SQLAlchemy too (`postgresql+psycopg://`) means one PostgreSQL driver instead of two. Plan.md §3 listed asyncpg; this replaces it and adds no component.
@@ -95,3 +115,5 @@ Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.
 - https://reference.langchain.com/python/langgraph/types/Durability
 - https://api-docs.deepseek.com/
 - https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope
+- https://www.alibabacloud.com/help/en/model-studio/embedding
+- https://help.aliyun.com/en/model-studio/embedding-interfaces-compatible-with-openai

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -17,6 +18,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from polaris.core.journal import IdempotencyConflict, JournalError, RunNotFound
 from polaris.core.sessions import SessionBusy, SessionNotFound
+from polaris.rag.documents import DocumentNotFound
+from polaris.rag.parsing import MESSAGES, DocumentError, UnusableDocument
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +54,15 @@ def add_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(RunNotFound)
     async def no_run(request: Request, exc: RunNotFound) -> JSONResponse:
         return error_response(404, "not_found", "There is no such run.")
+
+    @app.exception_handler(DocumentNotFound)
+    async def no_document(request: Request, exc: DocumentNotFound) -> JSONResponse:
+        return error_response(404, "not_found", "There is no such document.")
+
+    @app.exception_handler(UnusableDocument)
+    async def unusable(request: Request, exc: UnusableDocument) -> JSONResponse:
+        unsupported = exc.reason is DocumentError.UNSUPPORTED
+        return error_response(415 if unsupported else 422, exc.reason, MESSAGES[exc.reason])
 
     @app.exception_handler(SessionBusy)
     async def busy(request: Request, exc: SessionBusy) -> JSONResponse:
@@ -102,15 +114,18 @@ def add_error_handlers(app: FastAPI) -> None:
 class BodyLimit:
     """Middleware that rejects large bodies. FastAPI's own always answers in plain text."""
 
-    def __init__(self, app: ASGIApp, max_bytes: int):
+    def __init__(self, app: ASGIApp, max_bytes: int, larger: Mapping[str, int]):
+        """``larger``: the limits of paths that take more."""
         self._app = app
         self._max_bytes = max_bytes
+        self._larger = larger
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             return await self._app(scope, receive, send)
+        max_bytes = self._larger.get(scope["path"], self._max_bytes)
         length = Headers(scope=scope).get("content-length", "0")
-        if length.isdigit() and int(length) > self._max_bytes:
+        if length.isdigit() and int(length) > max_bytes:
             response = error_response(413, "content_too_large", "The request body is too large.")
             return await response(scope, receive, send)
         received = 0
@@ -119,7 +134,7 @@ class BodyLimit:
             nonlocal received
             message = await receive()
             received += len(message.get("body", b""))
-            if received > self._max_bytes:  # sent in chunks, without its length
+            if received > max_bytes:  # sent in chunks, without its length
                 raise HTTPException(413)
             return message
 

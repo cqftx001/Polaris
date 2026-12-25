@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -19,6 +20,7 @@ from sqlalchemy import (
     Identity,
     Index,
     Integer,
+    LargeBinary,
     MetaData,
     Table,
     Text,
@@ -28,11 +30,13 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from polaris.core.events import InvocationStatus, RunStatus
+from polaris.rag.parsing import Format
+from polaris.rag.status import DocumentStatus
 from polaris.security.permissions import ApprovalStatus, AskReason, Permission
 
 metadata = MetaData(
@@ -47,7 +51,7 @@ metadata = MetaData(
 
 
 # The newest migration, which this code needs. A test compares it with migrations/.
-SCHEMA_REVISION = "0004"
+SCHEMA_REVISION = "0005"
 
 
 def create_engine(database_url: str) -> AsyncEngine:
@@ -233,4 +237,67 @@ permission_rules = Table(
     Column("permission", Text, nullable=False),
     _timestamp("updated_at"),
     _one_of("permission", Permission),
+)
+
+EMBEDDING_DIMENSIONS = 1024
+
+documents = Table(
+    "documents",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("user_id", Text, nullable=False),
+    Column("title", Text, nullable=False),
+    Column("format", Text, nullable=False),
+    Column("sha256", Text, nullable=False),
+    Column("size_bytes", Integer, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("error", Text),  # why it failed
+    # Times it was taken up. Also tells the current attempt from one that was overtaken.
+    Column("attempts", Integer, nullable=False, server_default=text("0")),
+    Column("next_attempt_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("pages", Integer),
+    Column("embedding_model", Text),  # vectors of different models cannot be compared
+    _timestamp("created_at"),
+    _timestamp("updated_at"),
+    _one_of("status", DocumentStatus),
+    _one_of("format", Format),
+    UniqueConstraint("user_id", "sha256"),
+    UniqueConstraint("id", "user_id"),  # for the foreign key of the chunks
+    Index("ix_documents_pending", "next_attempt_at", postgresql_where=text("status = 'pending'")),
+)
+
+# The uploaded file, until it has been processed.
+document_files = Table(
+    "document_files",
+    metadata,
+    Column("document_id", ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True),
+    Column("content", LargeBinary, nullable=False),
+)
+
+chunks = Table(
+    "chunks",
+    metadata,
+    Column("id", BigInteger, Identity(always=True), primary_key=True),
+    Column("document_id", Uuid, nullable=False),
+    Column("user_id", Text, nullable=False),  # so that a search can filter by it
+    Column("ord", Integer, nullable=False),  # from 0
+    Column("text", Text, nullable=False),
+    Column("headings", JSONB, nullable=False),  # from the top level down
+    Column("page", Integer),  # of a PDF, or slide of a PPTX, from 1
+    Column("tokens", Integer, nullable=False),  # an estimate
+    Column("tsv", TSVECTOR, nullable=False),  # from rag.terms, not to_tsvector
+    Column("embedding", Vector(EMBEDDING_DIMENSIONS), nullable=False),
+    # The user cannot be another one than that of the document.
+    ForeignKeyConstraint(
+        ["document_id", "user_id"], ["documents.id", "documents.user_id"], ondelete="CASCADE"
+    ),
+    UniqueConstraint("document_id", "ord"),
+    Index(None, "user_id"),
+    Index("ix_chunks_tsv", "tsv", postgresql_using="gin"),
+    Index(
+        "ix_chunks_embedding",
+        "embedding",
+        postgresql_using="hnsw",
+        postgresql_ops={"embedding": "vector_cosine_ops"},
+    ),
 )

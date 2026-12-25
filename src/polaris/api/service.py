@@ -19,6 +19,10 @@ from polaris.core.loop import AgentLoop
 from polaris.core.sessions import Sessions
 from polaris.core.worker import Worker
 from polaris.db import schema_problem
+from polaris.model.embedding import EmbeddingGateway
+from polaris.rag.documents import DocumentRecord, Documents
+from polaris.rag.ingest import Ingester
+from polaris.rag.parsing import detect
 from polaris.security.rules import Rules
 
 logger = logging.getLogger(__name__)
@@ -43,6 +47,7 @@ class Service:
         budget: Budget | None = None,
         stream_options: StreamOptions | None = None,
         approval_ttl: timedelta = timedelta(hours=24),
+        embeddings: EmbeddingGateway | None = None,
     ):
         self._engine = engine
         self.broadcaster = Broadcaster()
@@ -54,6 +59,9 @@ class Service:
         self.stream_options = stream_options or StreamOptions()
         self._budget = budget or Budget()
         self._task: asyncio.Task[None] | None = None
+        self.documents = Documents(engine)
+        self._ingester = Ingester(self.documents, embeddings) if embeddings else None
+        self._ingesting: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
         """Raises if this process cannot become the worker, so that it does not start."""
@@ -68,12 +76,15 @@ class Service:
         if self._task.done():
             self._task.result()
         self._task.add_done_callback(_log_end)
+        if self._ingester:
+            self._ingesting = asyncio.create_task(self._ingester.run())
 
     async def stop(self) -> None:
         self.broadcaster.close()
-        if self._task:
-            self._task.cancel()
-            await asyncio.wait({self._task})
+        if tasks := {task for task in (self._task, self._ingesting) if task}:
+            for task in tasks:
+                task.cancel()
+            await asyncio.wait(tasks)
 
     @property
     def worker_running(self) -> bool:
@@ -97,6 +108,22 @@ class Service:
         )
         self.worker.submit(run_id)  # also a run that exists already: see Sessions.start_run
         return run_id
+
+    def require_embeddings(self) -> None:
+        if self._ingester is None:
+            message = "This server has no embedding service, so it cannot take documents."
+            raise ApiError(503, "documents_unavailable", message)
+
+    async def add_document(
+        self, data: bytes, name: str, *, user_id: str
+    ) -> tuple[DocumentRecord, bool]:
+        """``name`` as the client gave it. The flag says if there is work to do."""
+        assert self._ingester
+        added = await self.documents.add(
+            data, user_id=user_id, title=name, format=detect(name, data)
+        )
+        self._ingester.wake()
+        return added
 
     async def decide(
         self,

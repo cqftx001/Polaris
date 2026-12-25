@@ -18,8 +18,8 @@
 | T1.6 | 单 Worker 启动恢复 | ✅ | claude/project-thread-pnkg1o / #8 |
 | T1.7 | FastAPI：会话、run、SSE、取消 | ✅ | claude/project-thread-pnkg1o / #9 |
 | T1.8 | 权限 + 审批 + Hooks | ✅ | claude/project-thread-pnkg1o / #10 |
-| T1.9 | 基础 OTel trace + 结构化日志 | 👀 | claude/project-thread-pnkg1o |
-| T2.1 | 文档入库 | ⬜ | |
+| T1.9 | 基础 OTel trace + 结构化日志 | ✅ | claude/project-thread-pnkg1o / #11 |
+| T2.1 | 文档入库 | 👀 | claude/project-thread-pnkg1o |
 | T2.2 | Hybrid 检索 + RRF | ⬜ | |
 | T2.3 | ContextBuilder + 压缩 + 任务账本 | ⬜ | |
 | T2.4 | Skills | ⬜ | |
@@ -427,7 +427,7 @@
 
 ---
 
-## T1.9 基础 OTel trace 和结构化日志 👀
+## T1.9 基础 OTel trace 和结构化日志 ✅
 
 **步骤**
 1. `observability/tracing.py`：所有 span、事件和属性都在这里定义，其他代码只能调用带类型的函数。
@@ -482,3 +482,46 @@
 **留给后续任务**
 - T2.5：MCP 的调用要不要把 trace 传给对方，默认不传。
 - T4：工作流的 span 要和它启动的 run 关联。
+
+## T2.1 文档入库 👀
+
+**步骤**
+1. 核实解析库的版本和许可证，核实 text-embedding-v4 的限制（`docs/dependencies.md`）。
+2. `rag/parsing.py`：Markdown、PDF、PPTX 转成带标题路径和页码的文本，检查各种上限。
+3. `rag/chunking.py`、`rag/terms.py`：分块，jieba 分词并生成 tsvector。
+4. `rag/extraction.py`：在独立进程里完成第 2、3 步。
+5. `model/embedding.py`：embedding 接口、分批、重试、Redis 缓存；`MockEmbedder` 用于测试。
+6. 迁移 0005，`rag/documents.py`（存储和去重），`rag/ingest.py`（后台处理）。
+7. API：上传、列表、查询状态、删除。
+8. 测试：格式、恶意文件、并发去重、用户隔离、重试、SIGKILL、隐私。
+
+**设计决策**
+- 上传返回 202，文件和 pending 状态在一个事务里存入 PostgreSQL，由服务进程内的后台任务逐个处理。不需要新组件，重启后继续。处理结束后删除文件，只留文本片段。
+- 去重靠 `UNIQUE(user_id, sha256)` 和一条 upsert 语句，同时上传也只有一份。已完成的返回 200；失败的重新上传就是重试，所以没有单独的重试接口。
+- 片段和 ready 状态在同一个事务里写入。每次领取都增加 `attempts`，写入时要核对，所以被取代的旧进程写不进去；处理过程中删除文档也一样。
+- embedding 服务暂时不可用时，过 30 秒、1、2、4 分钟再试，共 5 次；密钥错误等直接失败。连续 5 次没有跑完（例如进程总是崩溃）就放弃。
+- 解析放在独立进程里：不继承环境变量中的密钥，有总时间、CPU 时间和内存上限，出错或卡住只影响这一个文件。分块和分词也在里面，不占用事件循环。
+- PPTX 解压前检查条目数和大小；外部实体和链接都不读取。格式看文件内容，只有纯文本需要正确的扩展名。
+- 分块不跨标题，也不跨页，所以引用的位置是准确的。正文约 1000 字一块，按句子切，重叠最多 120 字；代码和表格 4000 字以内保持完整，更长的表格每块重复表头。
+- 建索引和算向量时在片段前加标题路径，`text` 只存原文，方便 T2.7 核对引用。
+- tsvector 由自己的分词函数生成，因为 PostgreSQL 的解析器会按自己的规则再拆代码标识符。标识符同时存整体和各部分（`putIfAbsent` → put、if、absent）。
+- 没有公开的分词器，token 数是偏高的估算，只用于分批和记录。
+- Redis 出错后 30 秒内不再尝试，直接调用接口。每批结果立即写缓存，重试时不重复付费。
+- 没有配置 DashScope 时服务照常启动，上传返回 503。
+- 上传接口先检查 token，再读取请求内容。
+- trace id 是 document id，每次处理是一个根 span，只有格式、大小、数量、状态和错误类型。
+
+**测试结果**：全部 423 个单测/合约测试和 228 个集成测试通过。8 个同时上传只留一份；另一个用户的同一个文件互不可见。在领取后、第二批 embedding 中、提交前和提交后各用 SIGKILL 杀一次进程，重启后都得到完整结果，已付费的向量不重复请求。压缩炸弹、外部实体、加密、损坏、空文件和没有文字的 PDF 都有测试。28 个变异全部被测试发现。检查时发现一个 bug：服务以最低优先级运行时，解析进程无法启动，已修复。
+
+**已知限制**
+- 还没有用真实密钥调用过 text-embedding-v4。
+- 扫描版 PDF 没有文字识别；PPTX 里的 SmartArt、图表和图片中的文字读不到。PDF 的表格按普通文本处理，标题只来自书签，页眉页脚没有去掉。
+- 跨页的句子会被分到两个片段。
+- 内存上限只在 Linux 上生效，macOS 不支持。
+- 一次只处理一个文档，embedding 请求逐个发送，大文件要几分钟。正常重启也算一次尝试。
+- 没有限制每个用户的文档总数。
+- 修改分词规则或换 embedding 模型后，已有文档需要删除并重新上传。
+
+**留给后续任务**
+- T2.2：查询用 `rag.terms.terms()`；停用词只需在查询时去掉。按用户过滤时要注意 HNSW 先找近邻再过滤，结果可能不够，考虑迭代扫描。
+- T2.7：引用用片段的 `headings` 和 `page`，原文核对用 `text`。文档内容是不可信内容，检索工具要保持 `untrusted_output=True`。

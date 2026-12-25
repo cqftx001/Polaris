@@ -25,6 +25,11 @@ dependencies = [
     "opentelemetry-api>=1.46,<2",
     "opentelemetry-sdk>=1.46,<2",
     "opentelemetry-exporter-otlp-proto-http>=1.46,<2",
+    "pypdfium2>=5.16,<6",
+    "python-pptx>=1.0.2,<2",
+    "markdown-it-py>=4.4,<5",
+    "jieba>=0.42.1,<0.43",
+    "python-multipart>=0.0.37,<0.1",
 ]
 
 [dependency-groups]
@@ -33,6 +38,7 @@ dev = [
     "pytest-asyncio>=1.5,<2",
     "ruff>=0.17,<0.18",
     "mypy>=2.5,<3",
+    "reportlab>=5.2,<6",
 ]
 
 [build-system]
@@ -60,10 +66,15 @@ select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
 "migrations/versions/*" = ["E501"]  # generated code
-"tests/*" = ["ASYNC110"]  # tests poll the database, which has no event to wait for
+"src/polaris/rag/*" = ["RUF001"]  # Chinese punctuation is meant
+"tests/*" = ["ASYNC110", "RUF001"]  # tests poll the database, which has no event to wait for
 
 [tool.mypy]
 python_version = "3.12"
 strict = true
 files = ["src", "tests"]
 mypy_path = "src"
+
+[[tool.mypy.overrides]]
+module = ["jieba", "pgvector.*", "pypdfium2.*", "reportlab.*"]
+ignore_missing_imports = true

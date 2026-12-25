@@ -10,6 +10,9 @@ restart or a crash. Each execution is a root span:
         execute_tool NAME
     decision, expiry, cancel_request    what happened while nobody was working on the run
 
+Processing an uploaded document leaves a trace of its own, with the document's id: an
+``ingest_document`` span for each attempt.
+
 A step or call that is only read back from the journal gets no span, but a ``replayed`` event
 in the execution that reads it. So the trace is complete even though a crash loses the spans
 that were open, or not exported yet. That execution also says how many crashes there were.
@@ -54,6 +57,7 @@ _NO_TRACER = trace.NoOpTracerProvider().get_tracer("polaris")
 _tracer: trace.Tracer = _NO_TRACER
 _current: ContextVar[Span] = ContextVar("span", default=trace.INVALID_SPAN)
 _trace_id: ContextVar[int] = ContextVar("trace_id", default=0)
+_run_id: ContextVar[UUID | None] = ContextVar("run_id", default=None)
 
 
 # --- setup ---
@@ -342,18 +346,77 @@ def _answered(
         pass
 
 
+# --- documents ---
+
+
+@contextmanager
+def ingestion(document_id: UUID, format: str, size_bytes: int, *, attempt: int) -> Iterator[None]:
+    """One attempt to process a document. All of them are in the trace with its id."""
+    attributes: dict[str, Attribute] = {
+        "polaris.document.id": str(document_id),
+        "polaris.document.format": format,
+        "polaris.document.size_bytes": size_bytes,
+        "polaris.document.attempt": attempt,
+    }
+    with _root(document_id, is_run=False), _span("ingest_document", attributes):
+        yield
+
+
+def ingested(status: str, error: str | None) -> None:
+    span = _current.get()
+    _set(span, {"polaris.document.status": status})
+    if error:
+        _fail(span, error)
+
+
+@contextmanager
+def extraction() -> Iterator[None]:
+    with _span("extract_text", {}):
+        yield
+
+
+def extracted(*, pages: int | None, chunks: int) -> None:
+    _set(_current.get(), {"polaris.document.pages": pages, "polaris.document.chunks": chunks})
+
+
+def embedding_cache(*, hits: int, misses: int) -> None:
+    attributes: dict[str, Attribute] = {
+        "polaris.embedding.cache_hits": hits,
+        "polaris.embedding.cache_misses": misses,
+    }
+    _set(_current.get(), attributes)
+
+
+@contextmanager
+def embedding_call(provider: str, model: str, texts: int) -> Iterator[None]:
+    attributes: dict[str, Attribute] = {
+        "gen_ai.operation.name": "embeddings",
+        "gen_ai.provider.name": provider,
+        "gen_ai.request.model": model,
+        "polaris.embedding.texts": texts,
+    }
+    with _span(f"embeddings {model}", attributes, SpanKind.CLIENT):
+        yield
+
+
+def embedded(tokens: int) -> None:
+    _set(_current.get(), {"gen_ai.usage.input_tokens": tokens})
+
+
 # --- the only code that touches spans ---
 
 
 @contextmanager
-def _root(run_id: UUID) -> Iterator[None]:
-    """Spans started in here directly are roots of the run's trace."""
+def _root(trace_id: UUID, *, is_run: bool = True) -> Iterator[None]:
+    """Spans started in here directly are roots of that trace."""
     parent = _current.set(trace.INVALID_SPAN)
-    trace_id = _trace_id.set(run_id.int)
+    trace_token = _trace_id.set(trace_id.int)
+    run_token = _run_id.set(trace_id if is_run else None)
     try:
         yield
     finally:
-        _trace_id.reset(trace_id)
+        _run_id.reset(run_token)
+        _trace_id.reset(trace_token)
         _current.reset(parent)
 
 
@@ -366,8 +429,8 @@ def _span(
         name, parent, kind, record_exception=False, set_status_on_exception=False
     )
     _set(span, attributes)
-    if trace_id := _trace_id.get():
-        _set(span, {"polaris.run.id": str(UUID(int=trace_id))})
+    if run_id := _run_id.get():
+        _set(span, {"polaris.run.id": str(run_id)})
     context = span.get_span_context()
     ids = {}
     if context.is_valid:

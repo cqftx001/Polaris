@@ -25,6 +25,7 @@ from polaris.core.budget import Budget
 from polaris.core.journal import JournalError
 from polaris.core.messages import UserMessage
 from polaris.core.worker import WorkerAlreadyRunning
+from polaris.rag.parsing import Format
 from tests.integration.api_server import (
     ALICE,
     Api,
@@ -336,7 +337,11 @@ async def test_cancelling_an_undecided_run_keeps_the_outcome_unknown(
 async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[str, str, Any]]:
     """Every route under /v1, with ids of Alice's resources. New routes are included."""
     run = await server.api.call("GET", f"/v1/runs/{run_id}")
+    document, _ = await server.service.documents.add(
+        b"text", user_id=ALICE, title="a.md", format=Format.MARKDOWN
+    )
     ids = {
+        "document_id": document.id,
         "session_id": run["session_id"],
         "run_id": run_id,
         "invocation_id": run["needs_decision"][0]["invocation_id"],
@@ -357,7 +362,7 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
                 url = re.sub(r"\{(\w+)\}", lambda match: str(ids[match[1]]), path)
                 body = bodies[path] if method in {"post", "put"} and path in bodies else None
                 found.append((method.upper(), url, body))
-    assert len(found) == 13
+    assert len(found) == 17
     return found
 
 
@@ -388,6 +393,9 @@ async def test_other_users_see_and_change_nothing(server: Running, api: Api) -> 
             if method == "GET":
                 assert run_id not in answer.text
                 assert before["session_id"] not in answer.text
+        elif url == "/v1/documents":  # this server takes none
+            assert (method, answer.status_code) in {("GET", 200), ("POST", 503)}
+            assert method == "POST" or answer.json() == {"documents": []}
         elif url.startswith("/v1/permissions"):  # Bob's own rules
             assert answer.is_success
         else:
@@ -398,6 +406,7 @@ async def test_other_users_see_and_change_nothing(server: Running, api: Api) -> 
             )
     assert await api.call("GET", f"/v1/runs/{run_id}") == before
     assert await api.call("GET", "/v1/permissions") == rules
+    assert len((await api.call("GET", "/v1/documents"))["documents"]) == 1
 
 
 # --- input and errors ---
