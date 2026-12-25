@@ -9,6 +9,7 @@ own retries are turned off (``max_retries=0``) to avoid retrying twice.
 from __future__ import annotations
 
 import json
+import math
 import os
 from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass, field
@@ -160,13 +161,20 @@ def _reject_constant(name: str) -> None:
     raise ValueError(f"{name} is not valid JSON")
 
 
+def _finite(text: str) -> float:
+    number = float(text)
+    if not math.isfinite(number):  # e.g. 1e999
+        raise ValueError(f"{text} is out of range")
+    return number
+
+
 def _finish_calls(partials: dict[int, _PartialCall]) -> list[ToolCallComplete]:
     done: list[ToolCallComplete] = []
     for index in sorted(partials):
         p = partials[index]
         raw = p.arguments.strip() or "{}"
         try:
-            parsed = json.loads(raw, parse_constant=_reject_constant)  # NaN, Infinity
+            parsed = json.loads(raw, parse_constant=_reject_constant, parse_float=_finite)
         except ValueError:
             parsed = None
         if isinstance(parsed, dict):

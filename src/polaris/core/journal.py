@@ -36,7 +36,7 @@ from polaris.core.events import (
     TextReset,
     ToolInvocationUpdated,
 )
-from polaris.core.loop import EventSink
+from polaris.core.loop import EventSink, invocation_id
 from polaris.core.messages import MESSAGE_LIST, Message, ToolCall, ToolResult
 from polaris.core.text import storable
 from polaris.db import run_events, runs, steps, tool_invocations
@@ -129,6 +129,19 @@ def content_hash(value: Any) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def run_input_hash(user_id: str, messages: Sequence[Message]) -> str:
+    """Identifies a run's input (§14.1).
+
+    Fields with their default value are left out, so adding a defaulted field to a
+    message model later does not change the hash of the same input.
+    """
+    content = [
+        {"role": message.role, **message.model_dump(mode="json", exclude_defaults=True)}
+        for message in messages
+    ]
+    return content_hash(storable({"user_id": user_id, "messages": content}))
+
+
 class Journal:
     def __init__(self, engine: AsyncEngine):
         self._engine = engine
@@ -142,15 +155,20 @@ class Journal:
         budget: Budget,
         session_id: UUID | None = None,
         parent_ref: str | None = None,
+        tainted: bool = False,
     ) -> tuple[RunRecord, bool]:
         """Create a QUEUED run, or return the existing one. The flag says which.
 
         Safe to call concurrently with the same ``run_id``: one call creates the run.
         The budget is not part of the input hash, because a workflow that replays a
         node may compute a different remaining budget for the same subtask.
+
+        Pass ``tainted`` if the parent is tainted (§14.4). An existing run becomes
+        tainted too, even a finished one: the caller will use its result in a tainted
+        context. Passing False never clears it.
         """
         stored = storable(MESSAGE_LIST.dump_python(list(messages), mode="json"))
-        input_hash = content_hash({"user_id": user_id, "messages": stored})
+        input_hash = run_input_hash(user_id, messages)
         async with self._engine.begin() as conn:
             inserted = await conn.execute(
                 pg_insert(runs)
@@ -164,6 +182,7 @@ class Journal:
                     status=RunStatus.QUEUED,
                     budget_json=_json(budget),
                     usage_json=_json(BudgetUsage()),
+                    tainted=tainted,
                 )
                 .on_conflict_do_nothing(index_elements=[runs.c.id])
                 .returning(runs.c.id)
@@ -179,8 +198,11 @@ class Journal:
                     ],
                 )
             record = await _load_run(conn, run_id)
-        if record.input_hash != input_hash:
-            raise IdempotencyConflict(f"run {run_id} already exists with a different input")
+            if record.input_hash != input_hash:
+                raise IdempotencyConflict(f"run {run_id} already exists with a different input")
+            if tainted and not record.tainted:
+                await _update_run(conn, run_id, tainted=True)
+                record = await _load_run(conn, run_id)
         return record, created
 
     async def set_status(self, run_id: UUID, to: RunStatus, reason: str | None = None) -> None:
@@ -190,7 +212,7 @@ class Journal:
         """
         async with self._engine.begin() as conn:
             current = await _lock_run(conn, run_id)
-            change = RunStatusChanged(from_status=current, to_status=to, reason=reason)
+            change = RunStatusChanged(from_status=current, to_status=to, reason=storable(reason))
             await _change_status(conn, run_id, current, change)
             await _write_events(conn, run_id, [change])
 
@@ -231,9 +253,11 @@ class Journal:
                         for index, call in enumerate(payload.tool_calls):
                             calls[payload.step_no, index] = call
                     case ToolInvocationUpdated(status=InvocationStatus.PENDING):
-                        call_or_none = calls.get((payload.step_no, payload.call_index))
+                        call_or_none = calls.pop((payload.step_no, payload.call_index), None)
                         if call_or_none is None:
-                            raise JournalError("record a tool call together with its response")
+                            raise JournalError(
+                                "a PENDING invocation needs a tool call recorded just before it"
+                            )
                         await _insert_invocation(conn, run_id, payload, call_or_none, registry)
                     case ToolInvocationUpdated():
                         await _update_invocation(conn, run_id, payload)
@@ -246,6 +270,8 @@ class Journal:
                         pass  # streamed text lives only in the event log
                 if not isinstance(payload, TextDelta | TextReset) and payload.run_usage:
                     await _update_run(conn, run_id, usage_json=_json(payload.run_usage))
+            if calls:
+                raise JournalError("every tool call needs a PENDING invocation in the same write")
             await _write_events(conn, run_id, payloads)
 
     async def request_cancel(self, run_id: UUID, *, user_id: str | None) -> bool:
@@ -420,8 +446,11 @@ async def _insert_invocation(
     call: ToolCall,
     registry: ToolRegistry,
 ) -> None:
+    expected = invocation_id(run_id, payload.step_no, payload.call_index)
+    if payload.invocation_id != expected or payload.tool_name != call.name:
+        raise JournalError(f"invocation {payload.invocation_id} does not match its tool call")
     tool = registry.get(call.name)
-    arguments = _json(call)["arguments"]
+    arguments = storable(_json(call)["arguments"])
     await conn.execute(
         insert(tool_invocations).values(
             id=payload.invocation_id,

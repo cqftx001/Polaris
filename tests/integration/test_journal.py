@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
@@ -25,9 +26,24 @@ from polaris.core.events import (
     TextReset,
     ToolInvocationUpdated,
 )
-from polaris.core.journal import IdempotencyConflict, Journal, JournalError, RunNotFound
+from polaris.core.journal import (
+    IdempotencyConflict,
+    Journal,
+    JournalError,
+    RunNotFound,
+    content_hash,
+)
 from polaris.core.loop import AgentLoop, RunOutcome, invocation_id
-from polaris.core.messages import Message, SystemMessage, ToolCall, ToolResult, UserMessage
+from polaris.core.messages import (
+    AssistantMessage,
+    Message,
+    SystemMessage,
+    ToolCall,
+    ToolMessage,
+    ToolResult,
+    UserMessage,
+)
+from polaris.core.text import storable
 from polaris.model.gateway import ModelGateway
 from polaris.model.mock import EmitUsage, Fail, MockProvider, Text, Turn
 from polaris.model.mock import ToolCall as ScriptedCall
@@ -162,6 +178,63 @@ async def test_input_with_nul_characters_can_be_stored(journal: Journal) -> None
     assert run.messages == (UserMessage(content="a\ufffdb"),)
 
 
+async def test_a_run_can_be_created_tainted(journal: Journal) -> None:
+    run, _ = await journal.create_run(
+        uuid4(), QUESTION, user_id=USER, budget=Budget(), tainted=True
+    )
+    assert (run.tainted, run.version) == (True, 1)  # part of the insert, not a later change
+
+
+@pytest.mark.parametrize("status", [RunStatus.QUEUED, RunStatus.SUCCEEDED])
+async def test_taint_is_added_to_an_existing_run_and_never_lost(
+    journal: Journal, status: RunStatus
+) -> None:
+    run_id = await new_run(journal, status)
+
+    async def create(tainted: bool) -> tuple[bool, bool]:
+        run, created = await journal.create_run(
+            run_id, QUESTION, user_id=USER, budget=Budget(), tainted=tainted
+        )
+        assert run == await journal.get_run(run_id, user_id=USER)
+        return run.tainted, created
+
+    assert [await create(t) for t in (False, True, False)] == [
+        (False, False),
+        (True, False),
+        (True, False),
+    ]
+
+
+async def test_a_conflicting_create_does_not_taint_the_run(journal: Journal) -> None:
+    run_id = await new_run(journal)
+    with pytest.raises(IdempotencyConflict):
+        await journal.create_run(
+            run_id, [UserMessage(content="other")], user_id=USER, budget=Budget(), tainted=True
+        )
+    assert not (await journal.get_run(run_id, user_id=USER)).tainted
+
+
+async def test_a_run_and_its_events_are_stored_together(
+    journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = await new_run(journal, RunStatus.QUEUED)
+    before = await stored(journal, run_id)
+
+    async def fail(*args: Any) -> None:
+        raise OSError("connection lost")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("polaris.core.journal._write_events", fail)
+        new = uuid4()
+        with pytest.raises(OSError):
+            await journal.create_run(new, QUESTION, user_id=USER, budget=Budget())
+        with pytest.raises(OSError):
+            await journal.set_status(run_id, RunStatus.RUNNING)
+    with pytest.raises(RunNotFound):
+        await journal.get_run(new, user_id=None)
+    assert await stored(journal, run_id) == before
+
+
 # --- appending ---
 
 
@@ -191,6 +264,37 @@ async def test_every_event_type_round_trips(journal: Journal) -> None:
     assert [e.seq for e in events] == list(range(4, 11))
     assert await journal.responses(run_id, user_id=USER) == [payloads[2]]
     assert (await journal.get_run(run_id, user_id=USER)).usage == usage
+
+
+async def test_a_response_needs_exactly_one_matching_invocation_per_call(
+    journal: Journal,
+) -> None:
+    run_id = await new_run(journal)
+    emit = journal.sink(run_id, NO_TOOLS)
+    before = await stored(journal, run_id)
+    second = ToolCall(id="c2", name="look")
+    pending = update(run_id, InvocationStatus.PENDING)
+    for payloads in (
+        [response(CALL)],
+        [response(CALL, second), pending],
+        [response(), pending],
+        [pending, response(CALL)],
+        [response(CALL), pending.model_copy(update={"invocation_id": uuid4()})],
+        [response(CALL), pending.model_copy(update={"tool_name": "other"})],
+    ):
+        with pytest.raises(JournalError):
+            await emit(*payloads)
+        assert await stored(journal, run_id) == before
+    await emit(response(CALL), pending)
+
+
+async def test_a_run_cannot_change_the_invocation_of_another(journal: Journal) -> None:
+    victim, other = await new_run(journal), await new_run(journal)
+    await journal.sink(victim, NO_TOOLS)(response(CALL), update(victim, InvocationStatus.PENDING))
+    before = await stored(journal, victim)
+    with pytest.raises(JournalError):
+        await journal.sink(other, NO_TOOLS)(update(victim, InvocationStatus.RUNNING))
+    assert await stored(journal, victim) == before
 
 
 @pytest.mark.parametrize("bad", ["duplicate", "orphan", "illegal"])
@@ -250,6 +354,74 @@ async def test_unusable_numbers_in_tool_data_do_not_break_the_write(journal: Jou
     assert invocation.result.data == {"x": None}
 
 
+# --- numbers and hashes ---
+
+NUMBERS: list[Any] = [
+    1e16,
+    -2.5e17,
+    1.5e300,
+    1.7976931348623157e308,
+    -0.0,
+    0.0,
+    1.0,
+    1e15,
+    0.1 + 0.2,
+    1e-7,
+    5e-324,
+    10**30,
+    True,
+    float("inf"),
+    float("nan"),
+]
+
+
+async def test_storable_predicts_what_the_database_returns(engine: AsyncEngine) -> None:
+    clean = storable(NUMBERS)
+    async with engine.connect() as conn:
+        query = text("SELECT CAST(:v AS jsonb)")
+        returned = (await conn.execute(query, {"v": json.dumps(clean)})).scalar_one()
+        # The raw finite numbers end up as the same values.
+        raw = (await conn.execute(query, {"v": json.dumps(NUMBERS[:-2])})).scalar_one()
+    assert repr(returned) == repr(clean)  # repr tells 1 from 1.0 and -0.0 from 0.0
+    assert repr(raw) == repr(clean[:-2])
+
+
+async def test_executed_stored_and_hashed_arguments_agree(journal: Journal) -> None:
+    executed: list[Any] = []
+
+    class Numbers(ToolArgs):
+        n: list[Any]
+
+    async def look(args: Numbers, ctx: ToolContext) -> ToolOutput:
+        executed.append(args.n)
+        return ToolOutput("ok", data=args.n)
+
+    tools = ToolRegistry([Tool("look", "Look.", Numbers, look, side_effect=SideEffect.NONE)])
+    run_id, _ = await run_agent(
+        journal, [[ScriptedCall("look", {"n": NUMBERS})], [Text("ok")]], tools
+    )
+    [invocation] = await journal.invocations(run_id, user_id=USER)
+    [response, _] = await journal.responses(run_id, user_id=USER)
+    assert repr(invocation.arguments["n"]) == repr(executed[0])
+    assert repr(response.tool_calls[0].arguments["n"]) == repr(executed[0])
+    assert invocation.args_hash == content_hash(invocation.arguments)
+    assert invocation.args_hash == content_hash({"n": executed[0]})
+
+
+async def test_a_run_can_be_created_again_from_its_stored_messages(journal: Journal) -> None:
+    call = ToolCall(id="c", name="look", arguments={"n": NUMBERS[:-2], "s": "a\x00"})
+    messages = [
+        *QUESTION,
+        AssistantMessage(tool_calls=(call,)),
+        ToolMessage(tool_call_id="c", name="look", content="ok"),
+    ]
+    run_id = uuid4()
+    run, _ = await journal.create_run(run_id, messages, user_id=USER, budget=Budget())
+    for again in (run.messages, messages):
+        found, created = await journal.create_run(run_id, again, user_id=USER, budget=Budget())
+        assert (found, created) == (run, False)
+
+
 # --- states ---
 
 
@@ -273,6 +445,15 @@ async def test_illegal_run_transitions_store_nothing(
     with pytest.raises(JournalError):
         await journal.set_status(run_id, to)
     assert await stored(journal, run_id) == before
+
+
+async def test_a_reason_with_unstorable_characters_does_not_block_the_change(
+    journal: Journal,
+) -> None:
+    run_id = await new_run(journal)
+    await journal.set_status(run_id, RunStatus.FAILED, "a\x00b\ud800")
+    run = await journal.get_run(run_id, user_id=USER)
+    assert (run.status, run.status_reason) == (RunStatus.FAILED, "a\ufffdb\ufffd")
 
 
 @pytest.mark.parametrize("waiting", [RunStatus.PAUSED, RunStatus.NEEDS_ATTENTION])
