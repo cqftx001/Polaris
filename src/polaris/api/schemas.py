@@ -143,4 +143,4 @@ class SearchHit(DomainModel):
 
 class SearchView(DomainModel):
     hits: list[SearchHit]
-    complete: bool  # False: only the words were searched, as there are no embeddings
+    complete: bool  # False: some or all documents were only searched by their words

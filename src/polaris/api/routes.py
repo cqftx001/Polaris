@@ -326,7 +326,7 @@ async def get_document(document_id: UUID, app: App, user: User) -> DocumentView:
 
 @router.delete("/documents/{document_id}", status_code=204)
 async def delete_document(document_id: UUID, app: App, user: User) -> None:
-    """With everything that was made from it."""
+    """With all its passages, except those that a conversation has already quoted."""
     await app.documents.delete(document_id, user_id=user)
 
 

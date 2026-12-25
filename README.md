@@ -85,12 +85,15 @@ existing document. If it `failed`, `problem` says why, and uploading it again st
 Scanned PDFs without text do not work.
 
 This needs a DashScope key (`DASHSCOPE_API_KEY`, `DASHSCOPE_BASE_URL`), whichever provider
-answers your questions: the text of the documents is sent there to be embedded. Vectors are kept
+answers your questions: the text of the documents and every search query, also those that the model
+writes, are sent there to be embedded. Vectors are kept
 in Redis for 30 days, so a repeated attempt does not cost again. Without Redis it only costs more.
 
 The search combines the exact words with the meaning; `"mode": "keyword"` or `"vector"` uses only
 one. If the embedding service does not answer, only the words are searched and `complete` is
-`false`. A run that has read passages from documents counts as having seen untrusted content: tools
+`false`. So it is after a change of the embedding model, until you have deleted the older documents
+and uploaded them again. Deleting a document does not remove passages that a conversation has
+already quoted. A run that has read passages from documents counts as having seen untrusted content: tools
 that change something outside or send data out then ask first, even if a rule allows them.
 
 ## Permissions

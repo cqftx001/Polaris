@@ -21,13 +21,19 @@ _MAX_POSITIONS = 256
 _MAX_QUERY_TERMS = 100
 
 # Only for queries, so that a change here does not affect stored documents.
-_STOP_WORDS = frozenset(
+_CHINESE_STOP_WORDS = frozenset(
     word
     for line in (
         "的 了 和 是 在 有 与 及 或 也 都 就 而 但 被 把 对 从 到 向 于 以 为 之 其 这 那",
         "这个 那个 这些 那些 我 你 他 她 它 我们 你们 他们 吗 呢 吧 啊 着 过 地 得 很 最",
         "请 请问 什么 怎么 怎样 如何 为什么 哪些 哪个 哪 谁 一个 一下 是否 有没有 没有 不",
-        "会 能 可以 要 介绍 解释 说明",
+        "会 能 可以 要 介绍 说明",
+    )
+    for word in line.split()
+)
+_ENGLISH_STOP_WORDS = frozenset(
+    word
+    for line in (
         "a an the and or of in on at to for from by with as is are was were be been do does did",
         "can could should would will how what why when where which who whom this that these those",
         "it its i me my we our you your he she they them their not no if than then there about",
@@ -41,35 +47,47 @@ _HAN = "\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff"
 _PIECE = re.compile(rf"[{_HAN}]+|[^\W\d{_HAN}]+\d+(?:\.\d+)+|\d+(?:\.\d+)+|[^\W{_HAN}]+[+#]*")
 _HAN_ONLY = re.compile(rf"[{_HAN}]+")
 _NAME_AND_VERSION = re.compile(r"((\D+)\d+)\.[\d.]+")
+_NAME_AND_NUMBER = re.compile(r"([A-Za-z]{2,})(\d+)")
+_IO = re.compile(r"(?<![A-Za-z0-9_/])I/O(?![A-Za-z0-9_/])", re.IGNORECASE)
 _WORD_PART = re.compile(r"[A-Z]+(?![a-z])\d*|[A-Z]?[a-z]+\d*|\d+")
 
 
 def terms(text: str) -> list[str]:
     """In order. A compound such as ``maxTokens`` is followed by its parts."""
     found: list[str] = []
-    for piece in _PIECE.findall(unicodedata.normalize("NFKC", text)):
+    for piece in _PIECE.findall(_IO.sub("IO", unicodedata.normalize("NFKC", text))):
         if _HAN_ONLY.fullmatch(piece):
-            found += _jieba().cut_for_search(piece)
+            words = list(_jieba().cut_for_search(piece))
+            found += words
+            # It guesses words that are not in its dictionary, such as 用行锁. Without the
+            # guess these are single characters, so 行锁 is found in there as well.
+            found += [w for w in _jieba().cut_for_search(piece, HMM=False) if w not in words]
             continue
         if named := _NAME_AND_VERSION.fullmatch(piece):  # Python3.12
             version = piece[len(named[2]) :]
-            found += [
-                term[:MAX_TERM_CHARS].lower() for term in (piece, named[1], named[2], version)
-            ]
+            major = version.split(".")[0]
+            both = (piece, named[1], named[2], major, version)
+            found += [term[:MAX_TERM_CHARS].lower() for term in both]
             continue
         word = piece[:MAX_TERM_CHARS]
         found.append(word.lower())
         if len(piece) <= MAX_TERM_CHARS and "." not in piece:
             parts = [part.lower() for part in _WORD_PART.findall(word)]
+            if numbered := _NAME_AND_NUMBER.fullmatch(word):  # Java8, also written Java 8
+                parts = [numbered[1].lower(), numbered[2]]
             if parts != [word.lower()] and word.isascii():
                 found += parts
     return found
 
 
 def query_terms(text: str) -> list[str]:
-    """Each term once, without words that are in every text, unless there are no others."""
+    """Each term once, without words that are in every text, unless there are no others.
+
+    In a Chinese question English words are what it is about: ``is 和 == 的区别``.
+    """
     found = list(dict.fromkeys(terms(text)))
-    telling = [term for term in found if term not in _STOP_WORDS]
+    common = _CHINESE_STOP_WORDS if re.search(f"[{_HAN}]", text) else _ENGLISH_STOP_WORDS
+    telling = [term for term in found if term not in common]
     return (telling or found)[:_MAX_QUERY_TERMS]
 
 

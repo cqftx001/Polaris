@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 
 import pytest
@@ -8,9 +9,15 @@ from polaris.security.untrusted import untrusted
 
 
 def test_the_block() -> None:
-    assert untrusted("a < b", "document", chunk=7, page=None) == (
-        '<untrusted source="document" chunk="7">\na < b\n</untrusted>'
+    block = untrusted("a < b", "document", chunk=7, page=None)
+    found = re.fullmatch(
+        r'<untrusted id="(\w{8})" source="document" chunk="7">\na < b\n</untrusted id="(\w{8})">',
+        block,
     )
+    assert found
+    assert found[1] == found[2]
+    # A text that gets around the escaping still cannot know the id.
+    assert untrusted("a < b", "document", chunk=7, page=None) != block
 
 
 @pytest.mark.parametrize(

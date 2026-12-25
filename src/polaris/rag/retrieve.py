@@ -7,13 +7,17 @@ Therefore:
 
 - Up to ``exact_limit`` chunks, all vectors of the user are compared. This is exact, and
   takes some milliseconds.
-- Above that, the index is used, and goes on until it has enough (``iterative_scan``).
-- It gives up after ``hnsw.max_scan_tuples``. If it found too few, all are compared after all.
+- Above that, the index is used, and goes on until it has enough (``iterative_scan``). Without
+  statistics about the tables, which small ones may never get, the planner would rather sort
+  all, so sorting is turned off for this query.
+- It gives up after ``hnsw.max_scan_tuples``, and some vectors cannot be reached through the
+  index at all. If it found too few, all are compared after all.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from array import array
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -34,6 +38,8 @@ from polaris.rag.chunking import estimate_tokens
 from polaris.rag.fusion import fuse
 from polaris.rag.status import DocumentStatus
 from polaris.rag.terms import query_terms, tsquery
+
+logger = logging.getLogger(__name__)
 
 MAX_QUERY_CHARS = 1000
 MAX_RESULTS = 20
@@ -69,7 +75,8 @@ class Hit:
 @dataclass(frozen=True)
 class SearchResult:
     hits: list[Hit]
-    # False: a hybrid search had to do with the words, because no vector could be made.
+    # False: some or all documents were only searched by their words. Either the query has no
+    # vector, or theirs are from another model.
     complete: bool = True
 
 
@@ -124,6 +131,7 @@ class Retriever:
                 exact = None
                 if vector is not None:
                     nearest, exact = await self._by_vector(conn, user_id, vector)
+                    complete = not await self._has_other_vectors(conn, user_id)
             hits = _merge(by_word, nearest)[:limit]
             tracing.searched(
                 keyword=len(by_word),
@@ -141,6 +149,9 @@ class Retriever:
             async with asyncio.timeout(self._embedding_timeout_s):
                 [vector] = await self._embeddings.embed([query], [estimate_tokens(query)])
         except (ModelProviderError, TimeoutError) as error:
+            # Only the kind: the text of the error may repeat the query.
+            kind = error.kind if isinstance(error, ModelProviderError) else "TimeoutError"
+            logger.warning("no vector for a search: %s", kind)
             raise VectorSearchUnavailable from error
         return vector
 
@@ -168,6 +179,7 @@ class Retriever:
                 select(
                     func.set_config("hnsw.iterative_scan", "strict_order", True),
                     func.set_config("hnsw.ef_search", _EF_SEARCH, True),
+                    func.set_config("enable_sort", "off", True),
                 )
             )
             distance = chunks.c.embedding.cosine_distance(list(vector))
@@ -188,9 +200,18 @@ class Retriever:
         found = await conn.execute(select(*columns).order_by(distance, mine.c.id).limit(CANDIDATES))
         return list(found), True
 
+    async def _has_other_vectors(self, conn: AsyncConnection, user_id: str) -> bool:
+        assert self._embeddings
+        others = select(documents.c.id).where(
+            documents.c.user_id == user_id,
+            documents.c.status == DocumentStatus.READY,
+            documents.c.embedding_model != self._embeddings.model,
+        )
+        return bool((await conn.execute(select(others.exists()))).scalar_one())
+
     def _comparable(self, user_id: str) -> Any:
-        """Vectors of another model mean something else. Their documents have to be uploaded
-        again; until then they are found by their words."""
+        """Vectors of another model mean something else. Their documents have to be deleted and
+        uploaded again; until then they are found by their words."""
         assert self._embeddings
         return _chunks_of(user_id).where(documents.c.embedding_model == self._embeddings.model)
 
@@ -215,12 +236,13 @@ def _merge(by_word: Sequence[Any], nearest: Sequence[Any]) -> list[Hit]:
     word_ranks = {row.id: rank for rank, row in enumerate(by_word, 1)}
     vector_ranks = {row.id: rank for rank, row in enumerate(nearest, 1)}
     hits: list[Hit] = []
-    texts: set[str] = set()
+    seen: set[tuple[str, ...]] = set()
     for chunk_id, score in fuse([list(word_ranks), list(vector_ranks)]):
         row = rows[chunk_id]
-        if row.text in texts:  # e.g. two versions of the same notes
+        same = (*row.headings, row.text)
+        if same in seen:  # e.g. two versions of the same notes
             continue
-        texts.add(row.text)
+        seen.add(same)
         hits.append(
             Hit(
                 chunk_id=chunk_id,
