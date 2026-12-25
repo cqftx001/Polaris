@@ -1,8 +1,10 @@
 """Run and invocation states, and the events written to the execution journal.
 
 The same events feed SSE (Plan.md §6.6): a client resumes with the last ``seq``
-it saw. Only the state *names* live here; allowed transitions are added with
-the store and recovery code (T1.5, T1.6).
+it saw. Only the state *names* live here; the journal enforces the transitions.
+
+``run_usage`` is what the whole run has used up to that event. It is stored with the
+run, so recovery (T1.6) continues with the budget that is really left.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, Field, PositiveInt, TypeAdapter
 
 from polaris.core._base import DomainModel
-from polaris.core.budget import TokenUsage
+from polaris.core.budget import BudgetUsage, TokenUsage
 from polaris.core.messages import ToolCall, ToolResult
 
 
@@ -52,6 +54,7 @@ class RunStatusChanged(DomainModel):
     from_status: RunStatus | None
     to_status: RunStatus
     reason: str | None = None
+    run_usage: BudgetUsage | None = None
 
 
 class TextDelta(DomainModel):
@@ -79,6 +82,7 @@ class ModelResponseRecorded(DomainModel):
     tool_calls: tuple[ToolCall, ...] = ()
     usage: TokenUsage = TokenUsage()
     finish_reason: str | None = None  # decides whether a text-only response is an answer
+    run_usage: BudgetUsage | None = None
 
 
 class ToolInvocationUpdated(DomainModel):
@@ -89,6 +93,7 @@ class ToolInvocationUpdated(DomainModel):
     tool_name: str
     status: InvocationStatus
     result: ToolResult | None = None
+    run_usage: BudgetUsage | None = None
 
 
 EventPayload = Annotated[

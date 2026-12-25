@@ -15,8 +15,13 @@ Requirements: [uv](https://docs.astral.sh/uv/) and Docker.
 make install          # create .venv from uv.lock
 make check            # ruff + mypy + unit/contract tests
 make up               # start PostgreSQL (pgvector) and Redis
+make migrate          # create or update the tables
 make test-integration # tests that need PostgreSQL and Redis
 make down
 ```
+
+If ports 5432 or 6379 are already in use, copy `.env.example` to `.env`, change the
+ports there, and run `set -a; source .env; set +a` before the commands above. The
+integration tests create their own temporary database and drop it afterwards.
 
 Verified dependency versions and APIs are recorded in [docs/dependencies.md](docs/dependencies.md).

@@ -13,7 +13,7 @@
 3. 涉及 LangGraph、MCP SDK、pgvector 的 API 或版本时，请对照官方文档核实，无法核实的标注"未验证"。
 4. 判断个人开发者在约 5–6 周内能否完成 V0–V5，指出可以再砍或必须保留的部分。
 
-修订记录：v1（Kevin 原始方案）→ v2（架构复核）→ v3（三层记忆、LangGraph 分工、采纳 Codex 对 v2 的 9 条意见）→ v3.1（Codex 复核有条件通过，冻结架构，补充 §14 七条工程约束；不新增核心模块）→ v3.1.1（T0.1 后：数据库驱动改为 psycopg 3，集成测试改用 compose / CI 服务容器；T1.2 后：HTTP 测试改用 httpx2.MockTransport）。
+修订记录：v1（Kevin 原始方案）→ v2（架构复核）→ v3（三层记忆、LangGraph 分工、采纳 Codex 对 v2 的 9 条意见）→ v3.1（Codex 复核有条件通过，冻结架构，补充 §14 七条工程约束；不新增核心模块）→ v3.1.1（T0.1 后：数据库驱动改为 psycopg 3，集成测试改用 compose / CI 服务容器；T1.2 后：HTTP 测试改用 httpx2.MockTransport；T1.5 后：§7 的表结构微调，见该节修订说明）。
 
 ---
 
@@ -262,13 +262,13 @@ SSE 事件带递增 id。服务端按 `Last-Event-ID` 从执行日志补发；�
 ```
 sessions(id, user_id, title, archived_upto_msg_id, last_active_at, closed_at, created_at)
 messages(id, session_id, role, content_json, created_at)
-runs(id UUID PK, session_id, user_id, parent_ref, input_hash, status, status_reason, version,
+runs(id UUID PK, session_id, user_id, parent_ref, input_hash, input_json, status, status_reason, version,
      cancel_requested, budget_json, usage_json, tainted, created_at, updated_at)
      -- parent_ref: LangGraph thread_id + node + subtask_id，用于 get_or_start_run
 run_events(run_id, seq, type, payload_json, created_at)       -- 执行日志，SSE 补发来源
-steps(run_id, step_no, model_response_json, usage_json, status)
+steps(run_id, step_no, model_response_json, usage_json, created_at)
 tool_invocations(id, run_id, step_no, call_index, tool_name, side_effect, data_egress, args_json, args_hash,
-                 status, attempts, result_ref, error_json, started_at, finished_at)
+                 status, attempts, result_json, started_at, finished_at)
 approvals(id, invocation_id, args_hash, status, expires_at, decided_at)
 documents(id, user_id, title, source_uri, sha256, created_at)
 chunks(id, document_id, user_id, ord, text, tsv, embedding vector(1024))
@@ -282,6 +282,8 @@ notes(id, user_id, idempotency_key UNIQUE, title, body, created_at)
 -- LangGraph checkpointer 自带的表，由其迁移脚本创建
 eval_runs(...)  eval_results(...)
 ```
+
+> 修订（T1.5，2026-12-24）：`runs` 增加 `input_json`，因为恢复需要原始输入，只有哈希不够；去掉 `steps.status`，它可以由该步的 invocation 状态推出；`tool_invocations` 用一个 `result_json` 存完整的 ToolResult（含错误），代替 `result_ref` 和 `error_json`，大结果卸载成文件句柄时（T2.3）再加引用列。
 
 ## 8. 评测（4 类）
 

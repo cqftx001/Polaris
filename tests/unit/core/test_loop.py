@@ -284,7 +284,10 @@ async def test_used_up_budget_fails_the_run_before_its_tools(budget: Budget, det
 
     assert ending(outcome) == (RunStatus.FAILED, StopReason.BUDGET, detail)
     assert h.timeline[-1] == RunStatusChanged(
-        from_status=RunStatus.RUNNING, to_status=RunStatus.FAILED, reason=f"budget:{detail}"
+        from_status=RunStatus.RUNNING,
+        to_status=RunStatus.FAILED,
+        reason=f"budget:{detail}",
+        run_usage=outcome.usage,
     )
     assert h.ran == []
     assert "Not executed" in tool_messages(outcome)[0].content
