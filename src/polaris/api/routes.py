@@ -5,11 +5,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
+from starlette.datastructures import UploadFile
 
 from polaris.api.errors import ApiError
 from polaris.api.schemas import (
     Approval,
     Decision,
+    DocumentList,
+    DocumentView,
     Health,
     MessageList,
     OpenCall,
@@ -26,6 +29,7 @@ from polaris.api.sse import EventStream, parse_event_id, run_events
 from polaris.core.events import InvocationStatus, RunStatus
 from polaris.core.messages import TOOL_NAME_PATTERN
 from polaris.core.sessions import SessionRecord
+from polaris.rag.parsing import MAX_FILE_BYTES, MESSAGES, DocumentError
 from polaris.security.rules import Rule
 
 
@@ -46,6 +50,23 @@ Limit = Annotated[int, Query(ge=1, le=200)]
 
 public = APIRouter()
 router = APIRouter(prefix="/v1", dependencies=[Depends(get_user)])
+DOCUMENTS_PATH = "/v1/documents"
+
+# Declared by hand: FastAPI would read the whole body before it checks the token.
+_UPLOAD_BODY = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "multipart/form-data": {
+                "schema": {
+                    "type": "object",
+                    "required": ["file"],
+                    "properties": {"file": {"type": "string", "format": "binary"}},
+                }
+            }
+        },
+    }
+}
 
 _DECISIONS = {
     "succeeded": InvocationStatus.SUCCEEDED,
@@ -259,3 +280,47 @@ async def _view(app: Service, run_id: UUID, user_id: str) -> RunView:
         created_at=run.created_at,
         updated_at=run.updated_at,
     )
+
+
+@router.post("/documents", status_code=202, openapi_extra=_UPLOAD_BODY)
+async def upload_document(
+    request: Request, response: Response, app: App, user: User
+) -> DocumentView:
+    """Takes one file: Markdown, PDF or PPTX. It is processed in the background.
+
+    200 instead of 202 means that you uploaded the same file before and it is ready. If it
+    failed, uploading it again starts over.
+    """
+    app.require_embeddings()
+    async with request.form(max_files=1, max_fields=0) as form:
+        file = form.get("file")
+        if not isinstance(file, UploadFile):
+            raise ApiError(422, "invalid_request", "Send the file as the form field 'file'.")
+        data = await file.read()
+        if len(data) > MAX_FILE_BYTES:
+            raise ApiError(413, "content_too_large", MESSAGES[DocumentError.TOO_LARGE])
+        name = (file.filename or "").replace("\\", "/").rpartition("/")[2] or "Untitled"
+    record, working = await app.add_document(data, name, user_id=user)
+    if not working:
+        response.status_code = 200
+    return DocumentView.of(record)
+
+
+@router.get("/documents")
+async def list_documents(
+    app: App, user: User, limit: Limit = 50, offset: Annotated[int, Query(ge=0, le=10**6)] = 0
+) -> DocumentList:
+    """Newest first."""
+    found = await app.documents.list_recent(user_id=user, limit=limit, offset=offset)
+    return DocumentList(documents=[DocumentView.of(record) for record in found])
+
+
+@router.get("/documents/{document_id}")
+async def get_document(document_id: UUID, app: App, user: User) -> DocumentView:
+    return DocumentView.of(await app.documents.get(document_id, user_id=user))
+
+
+@router.delete("/documents/{document_id}", status_code=204)
+async def delete_document(document_id: UUID, app: App, user: User) -> None:
+    """With everything that was made from it."""
+    await app.documents.delete(document_id, user_id=user)

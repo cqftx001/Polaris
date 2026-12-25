@@ -12,10 +12,15 @@ Running out of turns raises ``ScriptExhausted`` instead of inventing output.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import math
+import re
+from array import array
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from polaris.model.embedding import DIMENSIONS, Embedded
 from polaris.model.types import (
     Finish,
     ModelErrorKind,
@@ -117,3 +122,30 @@ class MockProvider:
 async def collect(stream: AsyncIterator[ModelEvent]) -> list[ModelEvent]:
     """Drain a stream into a list (test helper)."""
     return [event async for event in stream]
+
+
+class MockEmbedder:
+    """Deterministic vectors. Texts that share words, or Chinese characters, are close."""
+
+    name = "mock"
+    model = "mock-embedding"
+
+    def __init__(self, *errors: ModelProviderError | None) -> None:
+        """``errors``: what the first requests raise; None for one that works."""
+        self.requests: list[list[str]] = []
+        self._errors = list(errors)
+
+    async def embed(self, texts: Sequence[str]) -> Embedded:
+        self.requests.append(list(texts))
+        if self._errors and (error := self._errors.pop(0)):
+            raise error
+        return Embedded([self.vector(text) for text in texts], sum(map(len, texts)))
+
+    @staticmethod
+    def vector(text: str) -> array[float]:
+        values = [0.0] * DIMENSIONS
+        for word in re.findall(r"[a-z0-9]+|[^\W a-z0-9]", text.lower()) or [""]:
+            digest = hashlib.sha256(word.encode()).digest()
+            values[int.from_bytes(digest[:4]) % DIMENSIONS] += 1.0
+        length = math.sqrt(sum(value * value for value in values))
+        return array("f", (value / length for value in values))

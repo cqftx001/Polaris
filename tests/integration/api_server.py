@@ -20,6 +20,7 @@ from polaris.api.app import Server, create_app
 from polaris.api.service import Service
 from polaris.api.sse import StreamOptions
 from polaris.core.loop import AgentLoop
+from polaris.model.embedding import EmbeddingGateway
 from polaris.model.gateway import ModelGateway, RetryPolicy
 from polaris.model.mock import Delay, Fail, MockProvider, Text, ToolCall, Turn
 from polaris.model.types import ModelErrorKind, ModelEvent, ModelRequest
@@ -98,6 +99,7 @@ def build_app(
     provider: ScriptedProvider,
     options: StreamOptions,
     approval_ttl: timedelta = timedelta(hours=1),
+    embeddings: EmbeddingGateway | None = None,
 ) -> FastAPI:
     registry = ToolRegistry(
         [
@@ -123,6 +125,7 @@ def build_app(
         TOKENS,
         stream_options=options,
         approval_ttl=approval_ttl,
+        embeddings=embeddings,
         on_stop=provider.aclose,
     )
 
@@ -288,9 +291,10 @@ async def running_server(
     database_url: str,
     options: StreamOptions | None = None,
     approval_ttl: timedelta = timedelta(hours=1),
+    embeddings: EmbeddingGateway | None = None,
 ) -> AsyncIterator[Running]:
     provider = ScriptedProvider()
-    app = build_app(database_url, provider, options or StreamOptions(), approval_ttl)
+    app = build_app(database_url, provider, options or StreamOptions(), approval_ttl, embeddings)
     port = free_port()
     server = Server(app, "127.0.0.1", port)
     task = asyncio.create_task(server.serve())

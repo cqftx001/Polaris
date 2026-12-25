@@ -1,0 +1,78 @@
+"""Search terms of mixed Chinese and English text (Plan.md §3, T2.1).
+
+The index and the queries (T2.2) must use the same terms, so both call ``terms``. Documents
+have to be read in again after a change here.
+
+Not for the event loop: the first call loads jieba's dictionary, which takes about a second,
+and a long text also takes a while.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+import warnings
+from functools import cache
+from typing import Any
+
+MAX_TERM_CHARS = 64
+_MAX_POSITION = 16383  # of a tsvector; it keeps at most 256 per term
+_MAX_POSITIONS = 256
+
+_HAN = "\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff"
+# Chinese text, a name with a version, a version, or a word: also identifiers, C++ and C#.
+_PIECE = re.compile(rf"[{_HAN}]+|[^\W\d{_HAN}]+\d+(?:\.\d+)+|\d+(?:\.\d+)+|[^\W{_HAN}]+[+#]*")
+_HAN_ONLY = re.compile(rf"[{_HAN}]+")
+_NAME_AND_VERSION = re.compile(r"((\D+)\d+)\.[\d.]+")
+_WORD_PART = re.compile(r"[A-Z]+(?![a-z])\d*|[A-Z]?[a-z]+\d*|\d+")
+
+
+def terms(text: str) -> list[str]:
+    """In order. A compound such as ``maxTokens`` is followed by its parts."""
+    found: list[str] = []
+    for piece in _PIECE.findall(unicodedata.normalize("NFKC", text)):
+        if _HAN_ONLY.fullmatch(piece):
+            found += _jieba().cut_for_search(piece)
+            continue
+        if named := _NAME_AND_VERSION.fullmatch(piece):  # Python3.12
+            version = piece[len(named[2]) :]
+            found += [
+                term[:MAX_TERM_CHARS].lower() for term in (piece, named[1], named[2], version)
+            ]
+            continue
+        word = piece[:MAX_TERM_CHARS]
+        found.append(word.lower())
+        if len(piece) <= MAX_TERM_CHARS and "." not in piece:
+            parts = [part.lower() for part in _WORD_PART.findall(word)]
+            if parts != [word.lower()] and word.isascii():
+                found += parts
+    return found
+
+
+def tsvector(found: list[str]) -> str:
+    """The terms as PostgreSQL's text form of a tsvector.
+
+    Its own parser would split them again, by rules that do not suit code.
+    """
+    positions: dict[str, list[int]] = {}
+    for position, term in enumerate(found, 1):
+        at = positions.setdefault(term, [])
+        if len(at) < _MAX_POSITIONS and (not at or position <= _MAX_POSITION):
+            at.append(min(position, _MAX_POSITION))
+    return " ".join(
+        "'{}':{}".format(term.replace("\\", "\\\\").replace("'", "''"), ",".join(map(str, at)))
+        for term, at in positions.items()
+    )
+
+
+@cache
+def _jieba() -> Any:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # invalid escapes in its source
+        import jieba
+    tokenizer = jieba.Tokenizer()
+    # ``initialize`` would keep a copy of the dictionary in the shared temporary directory
+    # and load it with ``marshal``, whoever wrote it.
+    tokenizer.FREQ, tokenizer.total = tokenizer.gen_pfdict(tokenizer.get_dict_file())
+    tokenizer.initialized = True
+    return tokenizer

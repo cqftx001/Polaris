@@ -290,6 +290,8 @@ eval_runs(...)  eval_results(...)
 > 修订（T1.7，2026-12-25）：`messages` 增加 `run_id`，用来追溯每条消息由哪个 run 产生；`runs` 上加部分唯一索引，保证一个会话同时只有一个未结束的 run（带 `parent_ref` 的工作流子任务除外）。SSE 目前由进程内唤醒，单进程不需要 §3 里的 Redis 多连接转发，改为多进程时再加。§14.2 的 NEEDS_ATTENTION 除三种决定外，用户也可以直接取消，run 以 CANCELLED 结束，结果不明的调用仍记为 UNKNOWN。
 >
 > 修订（T1.8，2026-12-25）：`approvals` 以 `invocation_id` 为主键，每个调用最多一条，参数变化时覆盖；增加 `reason`（default / user_rule / taint / retry）和 `created_at`。状态有 pending / approved / denied / expired / cancelled。`expires_at` 在等待时是用户答复的期限，批准后改为开始执行的期限。新表 `permission_rules(user_id, tool_name, permission, updated_at)`，PK(user_id, tool_name)，存用户规则。`steps` 增加 `continue_message`，存 Stop Hook 要求继续的理由，恢复时据此计数。§14.2 中"批准后"的调用回到 PENDING，再由权限检查放行。
+>
+> 修订（T2.1，2026-12-25）：`documents` 去掉 `source_uri`（目前只有上传一种来源，文件名存为 `title`），增加 `format`、`size_bytes`、`status`（pending / ready / failed）、`error`、`attempts`、`next_attempt_at`、`pages`、`embedding_model` 和 `updated_at`；`UNIQUE(user_id, sha256)` 保证去重。新表 `document_files(document_id, content)` 暂存上传的文件，处理结束就删除，所以重启后可以继续。`chunks` 增加 `headings`（标题路径）、`page`（PDF 页码或 PPTX 页号）和 `tokens`（估算），供 T2.7 引用出处；`(document_id, user_id)` 是复合外键，片段不可能属于别的用户。`tsv` 由 `rag/terms.py` 生成，不用 `to_tsvector`，查询必须用同一个函数。
 
 ## 8. 评测（4 类）
 

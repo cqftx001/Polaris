@@ -17,17 +17,20 @@ from uvicorn.protocols.http.h11_impl import H11Protocol
 
 from polaris.api.auth import Authenticator
 from polaris.api.errors import BodyLimit, add_error_handlers
-from polaris.api.routes import public, router
+from polaris.api.routes import DOCUMENTS_PATH, public, router
 from polaris.api.schemas import MAX_MESSAGE_CHARS
 from polaris.api.service import CannotStart, Service
 from polaris.api.sse import StreamOptions
 from polaris.core.loop import AgentLoop
 from polaris.core.worker import WorkerAlreadyRunning
 from polaris.db import create_engine
+from polaris.model.embedding import EmbeddingGateway
+from polaris.rag.parsing import MAX_FILE_BYTES
 
 # A message of the allowed length fits, whatever its encoding: a character outside the
 # basic plane takes 12 bytes as JSON escapes.
 MAX_BODY_BYTES = 12 * MAX_MESSAGE_CHARS + 4096
+MAX_UPLOAD_BYTES = MAX_FILE_BYTES + 4096  # with the form around the file
 
 # Streams end by themselves on shutdown. This is for requests that do not.
 _SHUTDOWN_TIMEOUT_S = 5
@@ -43,9 +46,12 @@ def create_app(
     *,
     stream_options: StreamOptions | None = None,
     approval_ttl: timedelta = timedelta(hours=24),
+    embeddings: EmbeddingGateway | None = None,
     on_stop: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
-    """``tokens`` maps each API token to its user id. ``on_stop`` runs after the last run."""
+    """``tokens`` maps each API token to its user id. Without ``embeddings`` the server takes no
+    documents. ``on_stop`` runs after the last run.
+    """
     options = stream_options or StreamOptions()
 
     @asynccontextmanager
@@ -53,7 +59,13 @@ def create_app(
         # uvicorn only gets the traceback as text, of which the log keeps nothing.
         try:
             engine = create_engine(database_url)
-            service = Service(engine, loop, stream_options=options, approval_ttl=approval_ttl)
+            service = Service(
+                engine,
+                loop,
+                stream_options=options,
+                approval_ttl=approval_ttl,
+                embeddings=embeddings,
+            )
             app.state.service = service
             try:
                 await service.start()
@@ -77,7 +89,9 @@ def create_app(
     # would export the messages of exceptions.
     telemetry = TelemetryConfig(auto_configure=False, tracing=False, metrics=False, logs=False)
     app = FastAPI(title="Polaris", lifespan=lifespan, telemetry=telemetry)
-    app.add_middleware(BodyLimit, max_bytes=MAX_BODY_BYTES)
+    app.add_middleware(
+        BodyLimit, max_bytes=MAX_BODY_BYTES, larger={DOCUMENTS_PATH: MAX_UPLOAD_BYTES}
+    )
     app.state.stream_options = options
     app.state.authenticate = Authenticator(tokens)
     add_error_handlers(app)

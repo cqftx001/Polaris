@@ -68,6 +68,25 @@ What a client of the event stream has to do:
 A browser's `EventSource` cannot send the `Authorization` header; use `fetch` and read the
 stream. Run one server per database: a second one refuses to start.
 
+## Documents
+
+Upload lecture notes as Markdown (`.md`, `.txt`), PDF or PPTX, up to 20 MB and 1,000 pages.
+Nothing uses them yet: search comes with T2.2.
+
+```bash
+curl -s $API/documents -H "$AUTH" -F file=@notes.pdf   # 202, processed in the background
+curl -s $API/documents -H "$AUTH"                      # "status": pending, ready or failed
+curl -s -X DELETE $API/documents/$ID -H "$AUTH"
+```
+
+The same file is stored once per user, whatever its name: uploading it again gives a 200 and the
+existing document. If it `failed`, `problem` says why, and uploading it again starts over.
+Scanned PDFs without text do not work.
+
+This needs a DashScope key (`DASHSCOPE_API_KEY`, `DASHSCOPE_BASE_URL`), whichever provider
+answers your questions: the text of the documents is sent there to be embedded. Vectors are kept
+in Redis for 30 days, so a repeated attempt does not cost again. Without Redis it only costs more.
+
 ## Permissions
 
 Tools that only read, or write locally, run without asking. Tools that change something
@@ -108,10 +127,11 @@ Open http://127.0.0.1:16686 and paste the run id, without its dashes, into the s
 the top. The trace has one `invoke_agent` span for each time a worker took up the run: at the
 start, after an approval, after a restart. In it are the steps, with the model calls (attempts,
 tokens, finish reason) and tool calls (permission, status, whether the tool really ran).
-`decision`, `expiry` and `cancel_request` show what happened from outside. What a later
+`decision`, `expiry` and `cancel_request` show what happened from outside. A document has a
+trace too, with its own id. What a later
 execution only read back from the database appears as `polaris.replayed.*` events, not as spans.
 
-Neither logs nor traces contain messages, prompts, tool arguments, results, notes or keys. Of
+Neither logs nor traces contain messages, prompts, documents, file names, tool arguments, results, notes or keys. Of
 an exception they have the type, and the logs also the lines of code it passed through, but
 never its text. Texts that other libraries put into their messages are replaced by `...`. Names
 of tools, hooks and models do appear.

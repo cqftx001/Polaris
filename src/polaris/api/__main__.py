@@ -5,6 +5,12 @@ import sys
 from polaris.api.app import Server, create_app
 from polaris.config import load_api_settings, load_log_settings, load_settings
 from polaris.core.loop import AgentLoop
+from polaris.model.embedding import (
+    EmbeddingGateway,
+    OpenAICompatEmbedder,
+    connect_cache,
+    load_embedding_config,
+)
 from polaris.model.gateway import ModelGateway
 from polaris.model.openai_compat import OpenAICompatProvider, load_provider_config
 from polaris.observability import export, logs
@@ -16,6 +22,7 @@ def main() -> int:
     try:
         settings = load_api_settings()
         provider = OpenAICompatProvider(load_provider_config(settings.provider))
+        embedding_config = load_embedding_config()
         log_settings = load_log_settings()
         export_traces = export.configured()
     except ValueError as error:
@@ -24,9 +31,18 @@ def main() -> int:
     logs.configure(log_settings.format, log_settings.level)
     stop_export = export.start() if export_traces else None
 
+    embedder = cache = embeddings = None
+    if embedding_config:
+        embedder = OpenAICompatEmbedder(embedding_config)
+        cache = connect_cache(load_settings().redis_url)
+        embeddings = EmbeddingGateway(embedder, cache)
+
     async def stop() -> None:
         try:
             await provider.aclose()
+            if embedder and cache:
+                await embedder.aclose()
+                await cache.aclose()
         finally:
             if stop_export:
                 await stop_export()
@@ -38,6 +54,7 @@ def main() -> int:
         loop,
         settings.tokens,
         approval_ttl=settings.approval_ttl,
+        embeddings=embeddings,
         on_stop=stop,
     )
     Server(app, settings.host, settings.port).run()  # exits with 3 if the app cannot start

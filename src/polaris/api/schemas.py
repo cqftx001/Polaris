@@ -12,6 +12,8 @@ from polaris.core.budget import BudgetUsage
 from polaris.core.events import RunStatus
 from polaris.core.journal import PendingApproval
 from polaris.core.sessions import SessionRecord, StoredMessage
+from polaris.rag.documents import DocumentRecord
+from polaris.rag.parsing import MESSAGES
 from polaris.security.permissions import Permission
 
 MAX_MESSAGE_CHARS = 32_000
@@ -89,3 +91,32 @@ class Decision(DomainModel):
 
 class Health(DomainModel):
     status: Literal["ok", "recovering", "worker_stopped"]
+
+
+class DocumentProblem(DomainModel):
+    code: str
+    message: str
+
+
+class DocumentView(DomainModel):
+    id: UUID
+    title: str
+    format: str
+    sha256: str
+    size_bytes: int
+    status: str
+    problem: DocumentProblem | None  # why it failed
+    pages: int | None  # or slides
+    chunks: int
+    created_at: AwareDatetime
+
+    @classmethod
+    def of(cls, record: DocumentRecord) -> DocumentView:
+        problem = None
+        if record.error:
+            problem = DocumentProblem(code=record.error, message=MESSAGES[record.error])
+        return cls(**record.model_dump(exclude={"error"}), problem=problem)
+
+
+class DocumentList(DomainModel):
+    documents: list[DocumentView]
