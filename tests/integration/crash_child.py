@@ -16,15 +16,18 @@ A file "untrusted" in the work directory makes the output of ``look`` untrusted.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import signal
 import traceback
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 import psycopg
+from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, SpanExportResult
 from sqlalchemy import event as sa_event
 
 from polaris.core.events import InvocationStatus
@@ -36,8 +39,10 @@ from polaris.ext.hooks import Continue, Hooks, Stopping
 from polaris.model.gateway import ModelGateway
 from polaris.model.mock import EmitUsage, MockProvider, Text, ToolCall, Turn
 from polaris.model.types import ModelEvent, ModelRequest
+from polaris.observability import tracing
 from polaris.tools.executor import ToolExecutor
 from polaris.tools.registry import SideEffect, Tool, ToolArgs, ToolContext, ToolRegistry
+from tests.integration.traces import dump
 
 TURNS: list[Turn] = [
     [Text("先查一下", chunk_size=2), ToolCall("look"), ToolCall("save"), EmitUsage(100, 10)],
@@ -123,6 +128,18 @@ def tools(work_dir: Path, kill_at: str) -> ToolRegistry:
     )
 
 
+class SpanFile(SpanExporter):
+    """Written at once, so that a kill loses only the spans that are still open."""
+
+    def __init__(self, path: Path):
+        self._path = path
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        for span in spans:
+            log(self._path, json.dumps(dump(span)))
+        return SpanExportResult.SUCCESS
+
+
 async def act(journal: Journal, run_id: UUID, action: str) -> None:
     if action == "cancel":
         await journal.request_cancel(run_id, user_id=None)
@@ -187,6 +204,9 @@ async def main(url: str, work_dir: Path, run_id: UUID, kill_at: str, when: str, 
         if statement.startswith("UPDATE worker_state"):
             after_commit()
 
+    provider = tracing.create_provider()
+    provider.add_span_processor(SimpleSpanProcessor(SpanFile(work_dir / "spans")))
+    tracing.use(provider)
     await act(Journal(engine), run_id, action)
     loop = AgentLoop(
         ModelGateway(ScriptedProvider(work_dir, kill_at)),

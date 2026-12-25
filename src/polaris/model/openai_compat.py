@@ -227,6 +227,8 @@ def classify(exc: BaseException, *, started: bool) -> ModelProviderError:
 class OpenAICompatProvider:
     def __init__(self, config: ProviderConfig, *, http_client: httpx2.AsyncClient | None = None):
         self.config = config
+        self.name = config.name
+        self.model = config.model
         self._client = AsyncOpenAI(
             api_key=config.api_key,
             base_url=config.base_url,

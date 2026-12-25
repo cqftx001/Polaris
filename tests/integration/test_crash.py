@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import multiprocessing
 import os
 import shutil
@@ -29,6 +30,7 @@ from polaris.security.permissions import AskReason, Permission
 from polaris.security.rules import Rules
 from tests.integration import crash_child
 from tests.integration.crash_child import TURNS
+from tests.integration.traces import Trace
 
 pytestmark = pytest.mark.integration
 
@@ -195,7 +197,31 @@ class Case:
         for call in after.invocations:  # nothing that was started is reported as not executed
             assert call.result
             assert not (call.attempts and call.result.error_code == "not_executed")
+        self.check_trace(before, after, abandoned=action == "abandon")
         return after
+
+    def check_trace(self, before: Stored, after: Stored, *, abandoned: bool) -> None:
+        """Spans that a kill has lost must not leave a gap, nor work that is repeated look new."""
+        trace = Trace(RUN_ID, [json.loads(line) for line in self.lines("spans")])
+        steps = {
+            r.step_no: (r.usage.input_tokens, r.usage.output_tokens, r.finish_reason)
+            for r in after.responses
+        }
+        calls = {str(i.id): (i.status.value, i.attempts) for i in after.invocations}
+        if abandoned:  # reads nothing back, so what the kill has lost stays lost
+            assert trace.steps.items() <= steps.items()
+            assert {k: v[0] for k, v in trace.calls.items()}.items() <= {
+                k: v[0] for k, v in calls.items()
+            }.items()
+            closed = {str(i.id) for i in before.invocations if i.result is None}
+            assert closed <= trace.calls.keys()
+        else:
+            assert (trace.steps, trace.calls) == (steps, calls)
+        if before.run.status != after.run.status:  # otherwise the kill came after the end
+            assert trace.status == (after.run.status.value, after.run.status_reason)
+        assert len(trace.named("chat")) <= len(self.lines("model_calls"))
+        assert trace.executed("send") <= len(self.lines("sent"))
+        assert trace.executed("save") <= len(self.lines("save_calls"))
 
 
 class Pool:

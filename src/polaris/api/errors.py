@@ -64,7 +64,7 @@ def add_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(JournalError)
     async def conflict(request: Request, exc: JournalError) -> JSONResponse:
-        logger.info("rejected: %s", exc)
+        logger.info("rejected: %s", str(exc))  # the text is our own
         return error_response(409, "conflict", "The run's current state does not allow this.")
 
     @app.exception_handler(RequestValidationError)

@@ -85,4 +85,34 @@ may be what caused the call. An approval counts for one call with exactly the ar
 Without an answer within `POLARIS_APPROVAL_HOURS` (24 by default) the call is denied and the
 run goes on.
 
+## Logs and traces
+
+The server logs to stderr, one JSON object per line. Lines about a run have its `run_id`, and
+where known `step`, `invocation_id`, `trace_id` and `span_id`:
+
+```bash
+make run 2>&1 | jq -R 'fromjson? | select(.run_id == "...")'
+```
+
+`POLARIS_LOG_FORMAT=plain` is easier to read in a terminal.
+
+With `OTEL_EXPORTER_OTLP_ENDPOINT` set, each run also leaves an OpenTelemetry trace. To look
+at one:
+
+```bash
+make jaeger                                              # a local trace viewer
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 make run
+```
+
+Open http://127.0.0.1:16686 and paste the run id, without its dashes, into the search field at
+the top. The trace has one `invoke_agent` span for each time a worker took up the run: at the
+start, after an approval, after a restart. In it are the steps, with the model calls (attempts,
+tokens, finish reason) and tool calls (permission, status, whether the tool really ran).
+`decision`, `expiry` and `cancel_request` show what happened from outside. What a later
+execution only read back from the database appears as `polaris.replayed.*` events, not as spans.
+
+Neither logs nor traces contain messages, prompts, tool arguments, results, notes or keys. Of
+an exception they have the type, and the logs also the lines of code it passed through, but
+never its text. Names of tools, hooks and models do appear.
+
 Verified dependency versions and APIs are recorded in [docs/dependencies.md](docs/dependencies.md).

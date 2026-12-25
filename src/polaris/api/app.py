@@ -11,15 +11,18 @@ from datetime import timedelta
 
 import uvicorn
 from fastapi import FastAPI
+from fastapi.telemetry import TelemetryConfig
+from sqlalchemy.exc import SQLAlchemyError
 from uvicorn.protocols.http.h11_impl import H11Protocol
 
 from polaris.api.auth import Authenticator
 from polaris.api.errors import BodyLimit, add_error_handlers
 from polaris.api.routes import public, router
 from polaris.api.schemas import MAX_MESSAGE_CHARS
-from polaris.api.service import Service
+from polaris.api.service import CannotStart, Service
 from polaris.api.sse import StreamOptions
 from polaris.core.loop import AgentLoop
+from polaris.core.worker import WorkerAlreadyRunning
 from polaris.db import create_engine
 
 # A message of the allowed length fits, whatever its encoding: a character outside the
@@ -51,7 +54,14 @@ def create_app(
         service = Service(engine, loop, stream_options=options, approval_ttl=approval_ttl)
         app.state.service = service
         try:
-            await service.start()
+            try:
+                await service.start()
+            except (CannotStart, WorkerAlreadyRunning) as error:
+                logger.critical("cannot start: %s", str(error))  # the text is our own
+                raise
+            except (SQLAlchemyError, OSError) as error:
+                logger.critical("cannot start: the database does not answer (%s)", error)
+                raise
             yield
         finally:
             await service.stop()
@@ -59,7 +69,10 @@ def create_app(
             if on_stop:
                 await on_stop()
 
-    app = FastAPI(title="Polaris", lifespan=lifespan)
+    # FastAPI has telemetry of its own, which an environment variable can switch on. It
+    # would export the messages of exceptions.
+    telemetry = TelemetryConfig(auto_configure=False, tracing=False, metrics=False, logs=False)
+    app = FastAPI(title="Polaris", lifespan=lifespan, telemetry=telemetry)
     app.add_middleware(BodyLimit, max_bytes=MAX_BODY_BYTES)
     app.state.stream_options = options
     app.state.authenticate = Authenticator(tokens)
@@ -127,6 +140,7 @@ class Server(uvicorn.Server):
                 port=port,
                 http=type("Connection", (Connection,), {"write_timeout_s": timeout}),
                 timeout_graceful_shutdown=_SHUTDOWN_TIMEOUT_S,
+                log_config=None,  # see observability.logs
             )
         )
         self._app = app

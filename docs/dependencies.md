@@ -22,6 +22,8 @@ Checked on 2026-12-24. `uv.lock` pins the exact versions; `pyproject.toml` allow
 | fastapi / uvicorn | 0.168.4 / 0.58.0 | — |
 | httpx2 | 2.18.2 (openai 3.x's HTTP client) | installed package metadata; T1.2 tests |
 | alembic | 1.20.1 | — |
+| opentelemetry-api / -sdk / -exporter-otlp-proto-http | 1.46.2 (checked 2026-12-25) | PyPI; SDK and exporter source read; tests |
+| Jaeger (optional) | 2.23.0, image `jaegertracing/jaeger:2.23.0` | Docker Hub, GitHub releases |
 
 Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.32.
 
@@ -65,6 +67,12 @@ Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.
 - DeepSeek: base URL `https://api.deepseek.com`, key in `DEEPSEEK_API_KEY` (api-docs.deepseek.com).
 - DashScope (Qwen): OpenAI-compatible base URLs are now workspace- and region-specific (`https://{WorkspaceId}.{region}.maas.aliyuncs.com/compatible-mode/v1`), key in `DASHSCOPE_API_KEY`, and each key works only in its own region. Polaris therefore requires `DASHSCOPE_BASE_URL` to be set.
 - Model names are not defaulted for either provider (`POLARIS_QWEN_MODEL`, `POLARIS_DEEPSEEK_MODEL`).
+
+**OpenTelemetry 1.46.2 (T1.9, checked 2026-12-25)**
+- The GenAI conventions moved to their own repository, `open-telemetry/semantic-conventions-genai` (v0.1.0). Every `gen_ai.*` attribute there is still "Development"; only `error.type` is stable. Polaris uses the basic ones (`gen_ai.operation.name`, `.provider.name`, `.request.model`, `.request.stream`, `.usage.*`, `.response.finish_reasons`, `.tool.name`, `.agent.name`) and `polaris.*` for the rest. They are all in `observability/tracing.py`.
+- `BatchSpanProcessor.shutdown()` waits up to 30 seconds and takes no limit, so `observability/export.py` waits for it in a thread of its own.
+- `start_as_current_span` records the text of exceptions by default. Polaris switches that off.
+- FastAPI 0.168 has telemetry of its own. With `FASTAPI_OTEL_AUTO_CONFIGURE=true` it exports request spans, metrics and logs with exception messages. `create_app` switches it off.
 
 ## Decisions made in T0.1
 

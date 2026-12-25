@@ -27,5 +27,15 @@ services:
       timeout: 3s
       retries: 30
 
+  # Shows the traces. Only started by `make jaeger`. It keeps them in memory.
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    profiles: ["tracing"]
+    environment:
+      JAEGER_LISTEN_HOST: 0.0.0.0 # inside the container
+    ports:
+      - "127.0.0.1:${POLARIS_JAEGER_PORT:-16686}:16686"
+      - "127.0.0.1:${POLARIS_OTLP_PORT:-4318}:4318"
+
 volumes:
   pgdata:

@@ -32,8 +32,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from polaris.core.events import RunStatus
 from polaris.core.journal import Journal, JournalError, RunNotFound, StaleWorker
-from polaris.core.loop import AgentLoop, StopReason
+from polaris.core.loop import AgentLoop, Progress, StopReason, invocation_id
 from polaris.db import worker_state
+from polaris.observability import logs, tracing
 
 logger = logging.getLogger(__name__)
 
@@ -172,7 +173,8 @@ class Worker:
     async def _consume(self, tasks: asyncio.TaskGroup) -> None:
         while True:
             run_id = await self._queue.get()
-            await self._process(run_id, self._queue, tasks)
+            with logs.bind(run_id=run_id):
+                await self._process(run_id, self._queue, tasks)
             self._update_idle()
 
     async def _housekeeping(self) -> None:
@@ -204,7 +206,8 @@ class Worker:
         while True:
             run_id = await self._suspects.get()
             await self._idle.wait()
-            await self._process(run_id, self._suspects, tasks)
+            with logs.bind(run_id=run_id):
+                await self._process(run_id, self._suspects, tasks)
             self._update_idle()
 
     def _update_idle(self) -> None:
@@ -227,7 +230,7 @@ class Worker:
         try:
             await self._execute(run_id, cancel)
         except (RunNotFound, StaleWorker) as error:
-            logger.warning("skipped: %s", error)
+            logger.warning("skipped: %s", str(error))  # the text is our own
         except (Exception, asyncio.CancelledError) as error:
             task = asyncio.current_task()
             if isinstance(error, asyncio.CancelledError) and task and task.cancelling():
@@ -250,22 +253,49 @@ class Worker:
         crashes = await self.journal.claim_run(run_id, epoch=epoch, crashed=crashed)
         if crashes is None:
             return  # already finished, or waiting for the user
-        if crashes > self._max_resumes:
-            reason = StopReason.RECOVERY_FAILED
-            status = await self.journal.abandon_run(run_id, reason, epoch=epoch)
-            logger.error("run %s kept failing and is now %s", run_id, status)
-            return
+        with tracing.execution(run_id, epoch=epoch, crashes=crashes):
+            if crashes > self._max_resumes:
+                reason = StopReason.RECOVERY_FAILED
+                status = await self.journal.abandon_run(run_id, reason, epoch=epoch)
+                tracing.stopped(status, reason, None)
+                logger.error("run %s kept failing and is now %s", run_id, status)
+                return
+            await self._work_on(run_id, cancel, epoch=epoch, crashes=crashes)
+
+    async def _work_on(
+        self, run_id: UUID, cancel: asyncio.Event, *, epoch: int, crashes: int
+    ) -> None:
         run = await self.journal.get_run(run_id, user_id=None)
         if run.cancel_requested:
             cancel.set()
-        await self._loop.run(
+        progress = await self.journal.progress(run_id)
+        resumed = crashes > 0 or bool(progress.responses) or progress.partial_text
+        tracing.loaded(resumed=resumed, replayed_steps=len(progress.responses), tainted=run.tainted)
+        self._trace_replay(run_id, progress)
+        logger.info("run %s", "resumed" if resumed else "started")
+        outcome = await self._loop.run(
             run_id,
             run.messages,
             budget=run.budget,
             emit=self.journal.sink(run_id, self._loop.registry, epoch=epoch),
             cancel=cancel,
-            progress=await self.journal.progress(run_id),
+            progress=progress,
         )
+        logger.info("run stopped: %s", outcome.status)
+
+    def _trace_replay(self, run_id: UUID, progress: Progress) -> None:
+        for response in progress.responses:
+            tracing.replayed_step(response.step_no, response.usage, response.finish_reason)
+            for index, call in enumerate(response.tool_calls):
+                known = progress.calls[response.step_no, index]
+                tool = self._loop.registry.get(call.name)
+                tracing.replayed_call(
+                    tool.name if tool else None,
+                    response.step_no,
+                    invocation_id(run_id, response.step_no, index),
+                    known.status,
+                    starts=known.attempts,
+                )
 
     async def _retry_later(self, run_id: UUID, queue: asyncio.Queue[UUID]) -> None:
         try:
