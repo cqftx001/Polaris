@@ -233,7 +233,10 @@ class AgentLoop:
         )
         await emit(
             RunStatusChanged(
-                from_status=RunStatus.RUNNING, to_status=outcome.status, reason=_describe(stop)
+                from_status=RunStatus.RUNNING,
+                to_status=outcome.status,
+                reason=_describe(stop),
+                run_usage=outcome.usage,
             )
         )
         return outcome
@@ -259,6 +262,7 @@ class AgentLoop:
                     tool_calls=calls,
                     usage=response.usage,
                     finish_reason=storable(response.finish_reason),
+                    run_usage=run.current_usage(),
                 ),
                 *(
                     _update(run, step_no, index, call, InvocationStatus.PENDING)
@@ -338,8 +342,8 @@ class AgentLoop:
                     "results, try different arguments or another tool, or answer now.",
                 )
             else:
-                await run.emit(_update(run, step_no, index, call, InvocationStatus.RUNNING))
                 run.usage = run.usage.add(tool_calls=1)
+                await run.emit(_update(run, step_no, index, call, InvocationStatus.RUNNING))
                 ctx = ToolContext(run.run_id, invocation_id(run.run_id, step_no, index))
                 result = await self._executor.execute(call, ctx)
                 if result.error_code == ToolErrorCode.OUTCOME_UNKNOWN:
@@ -445,6 +449,7 @@ def _update(
         tool_name=call.name,
         status=status,
         result=result,
+        run_usage=run.current_usage(),
     )
 
 

@@ -1,4 +1,4 @@
-.PHONY: install lint format typecheck test test-integration check up down
+.PHONY: install lint format typecheck test test-integration check up down migrate
 
 install:
 	uv sync --locked
@@ -26,6 +26,10 @@ check: lint typecheck test
 
 up:
 	docker compose up -d --wait
+
+# Creates or updates the tables in POLARIS_DATABASE_URL.
+migrate:
+	uv run alembic upgrade head
 
 down:
 	docker compose down

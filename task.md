@@ -13,8 +13,8 @@
 | T1.1 | 领域模型：Message、ToolCall、ToolResult、Event、Budget | ✅ | t1.1-domain-models / #3 |
 | T1.2 | Model Gateway：通义、DeepSeek，流式、usage、错误分类、退避重试 | ✅ | t1.2-model-gateway / #4 |
 | T1.3 | Tool Registry + Tool Executor | ✅ | claude/project-thread-pnkg1o / #5 |
-| T1.4 | Agent Loop：预算、取消、重复调用检测 | 👀 | claude/project-thread-pnkg1o |
-| T1.5 | 执行日志与存储 | ⬜ | |
+| T1.4 | Agent Loop：预算、取消、重复调用检测 | ✅ | claude/project-thread-pnkg1o / #6 |
+| T1.5 | 执行日志与存储 | 👀 | claude/project-thread-pnkg1o |
 | T1.6 | 单 Worker 启动恢复 | ⬜ | |
 | T1.7 | FastAPI：会话、run、SSE、取消 | ⬜ | |
 | T1.8 | 权限 + 审批 + Hooks | ⬜ | |
@@ -157,7 +157,7 @@
 - 模型返回空的或重复的 tool call id 时会抛校验错误，由 T1.4 的循环处理。
 - 参数按 Pydantic 宽松模式转换，例如 `true` 会被当成整数 1。
 
-## T1.4 Agent Loop 👀
+## T1.4 Agent Loop ✅
 
 **步骤**
 1. `AgentLoop.run()`：检查取消和预算 → 流式调用模型 → 记录完整响应 → 按顺序执行工具 → 结果回给模型，直到模型给出回答或被停止。
@@ -199,3 +199,45 @@
 - 同一个 run_id 只能调用一次 `run()`，再次调用会重复使用 invocation_id 并重置预算。T1.6 要加入恢复状态：下一步步号、已用预算和时长、重复计数、未完成的调用。
 - 不能在一批工具调用中途暂停，T1.8 做审批时需要加。
 - 出现 `outcome_unknown` 后，同一批剩余的调用直接关闭，人工处理后也不能接着执行。
+
+## T1.5 执行日志与存储 👀
+
+**步骤**
+1. compose 的主机端口改为可用环境变量配置，默认仍是 5432 / 6379；`make migrate` 建表。
+2. 表定义 `polaris/db.py` 和 Alembic 迁移 0001：`runs`、`steps`、`run_events`、`tool_invocations`。
+3. `Journal`：创建 run、改状态、给 Agent Loop 用的 `sink()`、取消标记、污点标记、各种读取。
+4. 事件增加 `run_usage`（到该事件为止整个 run 的累计用量），由循环填写。
+5. 真实 PostgreSQL 集成测试，并用变异检查确认测试有效。
+
+**设计决策**
+- 一次 sink 调用就是一个事务，同时写事件和对应的表，所以模型响应和它的 PENDING invocation 一起提交，中途失败则什么都不留。
+- 每次写入先锁 `runs` 的那一行，再取下一个 seq。这样 seq 连续，而且按顺序可见：读到 n 的客户端不会漏掉更小的、后提交的事件。
+- run 和 invocation 的状态转换都有允许表，非法或过期的转换直接报错。只有 RUNNING 的 run 能写入循环事件，两个 worker 也不能同时启动同一个 run。
+- `input_hash` 包含 user_id 和消息，不包含预算：工作流重放节点时剩余预算可能不同，不应算成冲突。
+- `side_effect`、`data_egress` 由 sink 从工具注册表读取，不放进事件，SSE 不需要它们。未注册的工具存 NULL。
+- 面向用户的读取必须传 `user_id`，别人的 run 和不存在的 run 报同样的错；内部调用要显式传 `None`。
+- `version` 在 `runs` 行每次变化时加 1。污点只有置真的方法，没有清除的方法。
+- 工具数据里的 NaN 和无穷大存为 null，因为 PostgreSQL 的 JSONB 不接受；模型参数里出现（包括 `1e999`）则算非法参数，回给模型修正。
+- 数字先转成 JSONB 读回来的样子再使用（如 `1e16` 读回来是整数，`-0.0` 变成 `0.0`），所以执行、存储和哈希用的是同一个值。
+- `input_hash` 不含取默认值的字段（保留 `role`），以后给消息模型加带默认值的字段不会让旧输入变成冲突。单测固定了包含每种角色的一组消息的哈希。
+- 创建 run 时可以直接带污点。run 已存在但没有污点时补上，已结束的也一样；传 False 不会清除。
+- 带工具调用的响应必须和每个调用的 PENDING invocation 一起写入，id 和工具名都要对得上，否则整次写入失败。
+- 集成测试自己创建临时数据库，结束后删除，不使用配置里的那个库。
+- 与 Plan.md §7 的差异（`input_json`、`result_json`、去掉 `steps.status`）已写进 §7 的修订说明。
+
+**测试结果**：新增 7 个单测和 52 个集成测试，全部 199 个单测/合约测试和 55 个集成测试通过。本机容器里写入一条文本事件的耗时中位数约 0.9 毫秒，同一个 run 写到 3000 条后没有变慢。
+
+**交叉校验**：Sonnet 5.6（high）没有发现 P0 / P1。已修复：创建 run 时污点可能丢失、`input_hash` 受默认字段影响、数字存取后变化导致哈希不一致、`reason` 含 NUL 时状态改不了、响应和 invocation 的配对没有强制检查，以及两处测试缺口。推迟的内容见下方。
+
+**已知限制**
+- 每个文本片段一次事务。远程数据库的往返更慢，如果影响流式速度，可以在 T1.7 合并相邻片段。
+- `session_id` 暂时没有外键，T1.7 建 `sessions` 表时补上。
+- `request_cancel` 只写标记，由谁通知正在运行的循环留到 T1.7。
+- `run_usage` 在模型响应、工具状态变化和结束时更新；进程在一次模型调用中途退出时，那段时间不计入总时长。
+- 恢复时重跑 RUNNING 的 invocation（RUNNING → RUNNING）还不允许，T1.6 按工具分类加上。
+
+**留给后续任务**
+- T1.6 / T1.8：一个方法，对 PAUSED / NEEDS_ATTENTION 的 run 原子地更新 invocation、事件和 run 状态（审批被拒或过期、结果不明的调用有了结论），包括 UNKNOWN → SUCCEEDED / FAILED / RUNNING。
+- T1.8：污点要和引起它的工具结果在同一个事务里写入。
+- T1.6 / T1.7 的 worker：连接池开启 `pool_pre_ping`，设置锁超时和语句超时；处理 sink 报错；领取 run 后检查 `cancel_requested`；`create_run` 返回 created=False 时也要入队；重新流式输出被中断的步骤前先发 TextReset。
+- SSE 必须按 seq 排序，不能按 created_at。

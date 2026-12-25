@@ -303,13 +303,15 @@ def test_load_provider_config() -> None:
         load_provider_config("other", {})
 
 
-async def test_nan_arguments_are_flagged_as_invalid_json() -> None:
+@pytest.mark.parametrize("number", ["NaN", "-Infinity", "1e999", "-1e999"])
+async def test_arguments_with_unusable_numbers_are_flagged_as_invalid(number: str) -> None:
+    raw = f'{{"x": [{number}]}}'
     call = {
         "index": 0,
         "id": "a",
         "type": "function",
-        "function": {"name": "s", "arguments": '{"x": NaN}'},
+        "function": {"name": "s", "arguments": raw},
     }
     chunks = [chunk(tool_calls=[call]), chunk(finish_reason="tool_calls")]
     events = await drain(provider(lambda r: sse_response(chunks)))
-    assert events[0] == ToolCallComplete("a", "s", {}, invalid_arguments='{"x": NaN}')
+    assert events[0] == ToolCallComplete("a", "s", {}, invalid_arguments=raw)
