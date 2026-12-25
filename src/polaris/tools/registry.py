@@ -1,0 +1,119 @@
+"""Tool declarations and the registry (Plan.md §6.2, §14.4, T1.3).
+
+A tool declares what it can do to the outside world. The defaults are the
+cautious ones, so a tool that forgets to declare itself is treated as an
+external, data-leaking, non-retryable call instead of a harmless one.
+Permissions (T1.8) and crash recovery (T1.6) read these attributes.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, JsonValue
+
+from polaris.core.messages import TOOL_NAME_PATTERN
+
+
+class SideEffect(StrEnum):
+    NONE = "none"
+    LOCAL = "local"  # writes to Polaris's own database
+    EXTERNAL = "external"  # changes state in another system
+
+
+class ToolArgs(BaseModel):
+    """Base for tool arguments. Unknown arguments are rejected, not ignored."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+@dataclass(frozen=True)
+class ToolContext:
+    """What a handler may know about the call it serves."""
+
+    run_id: UUID
+    invocation_id: UUID  # stable across recovery: use it as the idempotency key
+
+
+@dataclass(frozen=True)
+class ToolOutput:
+    content: str  # text shown to the model
+    data: JsonValue = None  # structured output for programs
+
+
+@dataclass(frozen=True)
+class Tool[A: ToolArgs]:
+    name: str
+    description: str
+    args_model: type[A]
+    handler: Callable[[A, ToolContext], Awaitable[str | ToolOutput]]
+    side_effect: SideEffect = SideEffect.EXTERNAL
+    data_egress: bool = True
+    retry_safe: bool = False
+    timeout_s: float = 30.0
+    max_output_chars: int = 20_000
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(TOOL_NAME_PATTERN, self.name):
+            raise ValueError(f"invalid tool name {self.name!r}")
+        if not self.description.strip():
+            raise ValueError(f"tool {self.name!r} needs a description")
+        if self.timeout_s <= 0:
+            raise ValueError("timeout_s must be > 0")
+        if self.max_output_chars < 200:
+            raise ValueError("max_output_chars must be >= 200")
+
+    @property
+    def failure_is_ambiguous(self) -> bool:
+        """True if an interrupted call may have taken effect and must not be repeated."""
+        return self.side_effect is not SideEffect.NONE and not self.retry_safe
+
+    def definition(self) -> dict[str, Any]:
+        """The OpenAI-compatible function definition sent to the model."""
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.args_model.model_json_schema(),
+            },
+        }
+
+
+class ToolRegistry:
+    def __init__(self, tools: Iterable[Tool[Any]] = ()):
+        self._tools: dict[str, Tool[Any]] = {}
+        for tool in tools:
+            self.register(tool)
+
+    def register(self, tool: Tool[Any]) -> None:
+        if tool.name in self._tools:
+            raise ValueError(f"tool {tool.name!r} is already registered")
+        self._tools[tool.name] = tool
+
+    def get(self, name: str) -> Tool[Any] | None:
+        return self._tools.get(name)
+
+    @property
+    def names(self) -> list[str]:
+        return sorted(self._tools)
+
+    def subset(self, names: Iterable[str]) -> ToolRegistry:
+        """A registry limited to ``names``, e.g. a researcher's read-only tools (§4.3).
+
+        An executor built on the subset cannot run the other tools, even if the
+        model guesses their names.
+        """
+        wanted = set(names)
+        if missing := wanted - self._tools.keys():
+            raise KeyError(f"unknown tools: {sorted(missing)}")
+        return ToolRegistry(self._tools[name] for name in sorted(wanted))
+
+    def definitions(self) -> list[dict[str, Any]]:
+        """Definitions sorted by name, so the prompt prefix is stable (§6.4)."""
+        return [self._tools[name].definition() for name in self.names]

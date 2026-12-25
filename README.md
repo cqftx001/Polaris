@@ -4,7 +4,8 @@ A personal learning agent: a self-built single-agent runtime (loop, tool calling
 context engineering, permissions), three-layer memory, and LangGraph workflows for
 lecture study and topic research. See [Plan.md](Plan.md) for the full plan.
 
-Status: V0 (repository skeleton). Nothing user-facing yet.
+Status: V1 in progress (agent runtime core). Nothing user-facing yet. See
+[task.md](task.md) for per-task progress.
 
 ## Development
 

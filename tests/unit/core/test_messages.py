@@ -88,3 +88,10 @@ def test_error_result_needs_error_code_and_only_errors_have_one() -> None:
         ToolResult(call_id="c", name="t", status="ok", content="fine", error_code="X")
     err = ToolResult(call_id="c", name="t", status="error", content="timeout", error_code="TIMEOUT")
     assert ToolResult.model_validate_json(err.model_dump_json()) == err
+
+
+def test_invalid_arguments_round_trip_and_exclude_parsed_arguments() -> None:
+    call = ToolCall(id="c1", name="search", invalid_arguments="{oops")
+    assert ToolCall.model_validate_json(call.model_dump_json()) == call
+    with pytest.raises(ValidationError):
+        ToolCall(id="c1", name="search", arguments={"q": 1}, invalid_arguments="{oops")

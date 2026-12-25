@@ -22,6 +22,15 @@ class ToolCall(DomainModel):
     id: str = Field(min_length=1)
     name: str = Field(pattern=TOOL_NAME_PATTERN)
     arguments: dict[str, JsonValue] = Field(default_factory=dict)
+    # Raw argument text when it was not a JSON object. The executor rejects such
+    # a call and tells the model why; ``arguments`` is then empty.
+    invalid_arguments: str | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> ToolCall:
+        if self.invalid_arguments is not None and self.arguments:
+            raise ValueError("a call with invalid_arguments cannot also have arguments")
+        return self
 
 
 class SystemMessage(DomainModel):
