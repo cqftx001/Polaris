@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from polaris.context.compaction import MAX_CONTEXT_TOKENS, MIN_CONTEXT_TOKENS
+from polaris.context.compaction import MAX_CONTEXT_TOKENS
 from polaris.observability import logs
 
 DEFAULT_DATABASE_URL = "postgresql+psycopg://polaris:polaris@localhost:5432/polaris"
@@ -96,8 +96,12 @@ def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
     )
 
 
+# One tool result can take 20,000 of them, and it must fit beside the rest.
+_MIN_CONTEXT_TOKENS = 32_000
+
+
 def _context_tokens(value: str) -> int:
-    low, high = MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS
+    low, high = _MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS
     if not (value.isascii() and value.isdigit() and low <= int(value) <= high):
         raise ValueError(f"POLARIS_CONTEXT_TOKENS must be a number from {low} to {high}")
     return int(value)

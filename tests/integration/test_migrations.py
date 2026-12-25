@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+from uuid import UUID
+
 import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
@@ -9,7 +12,9 @@ from sqlalchemy import CheckConstraint, Connection, create_engine, inspect, text
 from sqlalchemy.engine import make_url
 
 from polaris.config import Settings
+from polaris.core.journal import Journal
 from polaris.db import SCHEMA_REVISION, metadata
+from polaris.db import create_engine as create_async
 from tests.integration.conftest import alembic_config
 
 pytestmark = pytest.mark.integration
@@ -60,3 +65,72 @@ def test_upgrade_matches_the_models_and_downgrade_removes_everything(settings: S
 def test_the_code_knows_the_newest_migration() -> None:
     scripts = ScriptDirectory.from_config(alembic_config("unused"))
     assert scripts.get_current_head() == SCHEMA_REVISION
+
+
+def test_old_runs_keep_their_input(settings: Settings) -> None:
+    """0006 replaces the copies of the history, and the way back makes them again."""
+    server = create_engine(settings.database_url, isolation_level="AUTOCOMMIT")
+    name = make_url(settings.database_url).database + "_old_data"  # type: ignore[operator]
+    url = make_url(settings.database_url).set(database=name)
+    config = alembic_config(url.render_as_string(hide_password=False))
+    inputs = "SELECT id::text, input_json FROM runs ORDER BY id"
+    with server.connect() as admin:
+        admin.execute(text(f'CREATE DATABASE "{name}"'))
+        try:
+            command.upgrade(config, "0005")
+            engine = create_engine(url)
+            with engine.begin() as conn:
+                conn.execute(text(OLD_DATA.replace(":", "\\:")))
+                before = conn.execute(text(inputs)).all()
+            command.upgrade(config, "head")
+            with engine.connect() as conn:
+                rows = conn.execute(
+                    text("SELECT input_msg_id, input_json IS NULL FROM runs ORDER BY id")
+                ).all()
+            #   ended, unfinished, without a session, a subtask, one with another history
+            assert rows == [(1, True), (3, True), (None, False), (None, False), (None, False)]
+
+            async def load() -> list[list[str]]:
+                database = create_async(url.render_as_string(hide_password=False))
+                journal = Journal(database)
+                found = [await journal.run_input(UUID(int=n)) for n in range(1, 6)]
+                await database.dispose()
+                return [[e.message.content for e in given.entries] for given in found]
+
+            assert asyncio.run(load()) == [
+                ["one"],
+                ["one", "first", "two"],
+                ["alone"],
+                ["sub"],
+                ["changed", "three"],
+            ]
+            command.downgrade(config, "0005")
+            with engine.connect() as conn:
+                assert conn.execute(text(inputs)).all() == before
+            engine.dispose()
+        finally:
+            admin.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
+    server.dispose()
+
+
+_ID = "00000000-0000-0000-0000-00000000000"
+_USER = '{{"role": "user", "content": "{}"}}'
+_FIRST = '{"role": "assistant", "content": "first", "tool_calls": []}'
+OLD_DATA = f"""
+INSERT INTO sessions (id, user_id) VALUES ('{_ID}8', 'u'), ('{_ID}9', 'u');
+INSERT INTO runs (id, session_id, parent_ref, user_id, status, input_hash, input_json,
+                  budget_json, usage_json) VALUES
+    ('{_ID}1', '{_ID}8', NULL, 'u', 'succeeded', 'h',
+     '[{_USER.format("one")}]', '{{}}', '{{}}'),
+    ('{_ID}2', '{_ID}8', NULL, 'u', 'running', 'h',
+     '[{_USER.format("one")}, {_FIRST}, {_USER.format("two")}]', '{{}}', '{{}}'),
+    ('{_ID}3', NULL, NULL, 'u', 'queued', 'h', '[{_USER.format("alone")}]', '{{}}', '{{}}'),
+    ('{_ID}4', '{_ID}8', 't:n:s', 'u', 'queued', 'h', '[{_USER.format("sub")}]', '{{}}', '{{}}'),
+    ('{_ID}5', '{_ID}9', NULL, 'u', 'succeeded', 'h',
+     '[{_USER.format("changed")}, {_USER.format("three")}]', '{{}}', '{{}}');
+INSERT INTO messages (session_id, run_id, role, content_json) VALUES
+    ('{_ID}8', '{_ID}1', 'user', '{_USER.format("one")}'),
+    ('{_ID}8', '{_ID}1', 'assistant', '{_FIRST}'),
+    ('{_ID}8', '{_ID}2', 'user', '{_USER.format("two")}'),
+    ('{_ID}9', '{_ID}5', 'user', '{_USER.format("three")}');
+"""

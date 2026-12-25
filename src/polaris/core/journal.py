@@ -973,7 +973,12 @@ def _renamed(row: RowMapping, **names: str) -> dict[str, Any]:
 
 
 def _run_record(row: RowMapping) -> RunRecord:
-    return RunRecord.model_validate(_renamed(row, budget_json="budget", usage_json="usage"))
+    # What the run starts with is not part of it: see ``run_input``.
+    known = {name: value for name, value in row.items() if not name.startswith("input_")}
+    known["input_hash"] = row["input_hash"]
+    known["budget"] = known.pop("budget_json")
+    known["usage"] = known.pop("usage_json")
+    return RunRecord.model_validate(known)
 
 
 def _visible(run_id: UUID, user_id: str | None) -> ColumnElement[bool]:

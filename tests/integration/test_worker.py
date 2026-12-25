@@ -53,7 +53,7 @@ class Provider:
         self.on_call: Callable[[str], Awaitable[None]] | None = None
 
     async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
-        question = request.messages[0].content
+        question = request.messages[1].content
         self.questions.append(question)
         self.requests.append(request)
         if self.on_call:
