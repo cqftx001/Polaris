@@ -182,3 +182,26 @@ def test_a_new_compaction_needs_some_growth() -> None:
     assert estimate_tokens("数数") == 2
     with pytest.raises(ValueError):
         ContextLimits(100)
+
+
+def test_the_ledger_says_why_a_call_failed() -> None:
+    """A call that may have had its effect must not look like one that never ran."""
+    warning = "It may already have taken effect. Check before calling it again."
+    unknown = f"send failed: {'x' * 500} {warning}"  # as the executor writes it
+    asked = AssistantMessage(
+        tool_calls=tuple(ToolCall(id=i, name="send", arguments={}) for i in "ab")
+    )
+    entries = [
+        Entry(asked, None, RUN, 1),
+        Entry(ToolMessage(tool_call_id="a", name="send", content=unknown, is_error=True)),
+        Entry(
+            ToolMessage(
+                tool_call_id="b", name="send", content="The user\ndenied it.", is_error=True
+            )
+        ),
+    ]
+    first, second = Ledger().extended(entries).lines
+    assert "failed: send failed: xxx" in first
+    assert first.endswith(warning)
+    assert len(first) < 300
+    assert second.endswith("failed: The user denied it.")

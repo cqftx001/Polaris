@@ -16,6 +16,7 @@ from polaris.core.messages import AssistantMessage, ToolCall, ToolMessage, UserM
 MAX_LINES = 60
 _QUESTION_CHARS = 200
 _ARGUMENTS_CHARS = 120
+_ERROR_CHARS = 120  # of the start, and as many of the end
 
 
 class Ledger(DomainModel):
@@ -44,13 +45,23 @@ def _lines(entries: Iterable[Entry]) -> list[str]:
             case ToolMessage() as result:
                 call = calls.get(result.tool_call_id)
                 arguments = json.dumps(call.arguments, ensure_ascii=False) if call else ""
-                outcome = "failed" if result.is_error else "ok"
-                known = f", result id {entry.handle}" if entry.handle else ""
+                outcome = "ok"
+                if result.is_error:  # it may have run, or not: only the text says so
+                    outcome = f"failed: {_ends(result.content)}"
+                known = f" (result id {entry.handle})" if entry.handle else ""
                 shown = _short(arguments, _ARGUMENTS_CHARS)
-                lines.append(f"- Tool {result.name} {shown}: {outcome}{known}")
+                lines.append(f"- Tool {result.name} {shown}{known}: {outcome}")
     return lines
 
 
 def _short(text: str, limit: int) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _ends(text: str) -> str:
+    """An error begins with what went wrong and ends with whether it may have had an effect."""
+    text = " ".join(text.split())
+    if len(text) <= 2 * _ERROR_CHARS:
+        return text
+    return f"{text[:_ERROR_CHARS]} [...] {text[-_ERROR_CHARS:]}"
