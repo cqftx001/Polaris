@@ -12,6 +12,7 @@ from __future__ import annotations
 import operator
 from typing import Annotated, Any, TypedDict
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, Send, interrupt
@@ -64,7 +65,7 @@ def test_interrupt_resume_reruns_node_from_the_top() -> None:
     builder.add_edge(START, "gate")
     builder.add_edge("gate", END)
     graph = builder.compile(checkpointer=InMemorySaver())
-    config = {"configurable": {"thread_id": "t-1"}}
+    config: RunnableConfig = {"configurable": {"thread_id": "t-1"}}
 
     first = graph.invoke({"plan": "p1", "approved_plan": ""}, config, durability="sync")
     assert "__interrupt__" in first
