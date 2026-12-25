@@ -403,6 +403,28 @@ def embedded(tokens: int) -> None:
     _set(_current.get(), {"gen_ai.usage.input_tokens": tokens})
 
 
+@contextmanager
+def search(mode: str) -> Iterator[None]:
+    with _span("search_documents", {"polaris.search.mode": mode}):
+        yield
+
+
+def searched(
+    *, keyword: int, vector: int, results: int, complete: bool, exact: bool | None
+) -> None:
+    """``exact``: all vectors of the user were compared, without the index."""
+    _set(
+        _current.get(),
+        {
+            "polaris.search.keyword_hits": keyword,
+            "polaris.search.vector_hits": vector,
+            "polaris.search.results": results,
+            "polaris.search.complete": complete,
+            "polaris.search.exact": exact,
+        },
+    )
+
+
 # --- the only code that touches spans ---
 
 

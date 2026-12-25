@@ -19,8 +19,8 @@
 | T1.7 | FastAPI：会话、run、SSE、取消 | ✅ | claude/project-thread-pnkg1o / #9 |
 | T1.8 | 权限 + 审批 + Hooks | ✅ | claude/project-thread-pnkg1o / #10 |
 | T1.9 | 基础 OTel trace + 结构化日志 | ✅ | claude/project-thread-pnkg1o / #11 |
-| T2.1 | 文档入库 | 👀 | claude/project-thread-pnkg1o |
-| T2.2 | Hybrid 检索 + RRF | ⬜ | |
+| T2.1 | 文档入库 | ✅ | claude/project-thread-pnkg1o / #12 |
+| T2.2 | Hybrid 检索 + RRF | 👀 | claude/project-thread-pnkg1o |
 | T2.3 | ContextBuilder + 压缩 + 任务账本 | ⬜ | |
 | T2.4 | Skills | ⬜ | |
 | T2.5 | MCP 客户端 | ⬜ | |
@@ -483,7 +483,7 @@
 - T2.5：MCP 的调用要不要把 trace 传给对方，默认不传。
 - T4：工作流的 span 要和它启动的 run 关联。
 
-## T2.1 文档入库 👀
+## T2.1 文档入库 ✅
 
 **步骤**
 1. 核实解析库的版本和许可证，核实 text-embedding-v4 的限制（`docs/dependencies.md`）。
@@ -536,3 +536,41 @@
 **留给后续任务**
 - T2.2：查询用 `rag.terms.terms()`；停用词只需在查询时去掉。按用户过滤时要注意 HNSW 先找近邻再过滤，结果可能不够，考虑迭代扫描。
 - T2.7：引用用片段的 `headings` 和 `page`，原文核对用 `text`。文档内容是不可信内容，检索工具要保持 `untrusted_output=True`。
+
+## T2.2 Hybrid 检索 + RRF 👀
+
+**步骤**
+1. 实测 pgvector 0.8.7 的迭代扫描，以及 OR 查询下 `ts_rank` 和 `ts_rank_cd` 的差别。
+2. `rag/fusion.py`：RRF 融合。
+3. `rag/terms.py`：查询侧的停用词和 tsquery。
+4. `rag/retrieve.py`：两路召回、用户过滤、关键词回退。
+5. `security/untrusted.py`、`tools/search.py`：`search_documents` 工具；`ToolContext` 增加 `user_id`。
+6. API：`POST /v1/search`。
+7. 测试：召回、隔离、大小用户并存、检索中删除、回退、恶意文本、污点。
+
+**设计决策**
+- 关键词和向量各取前 20，用 RRF（k=60）融合。同分时关键词那一路的在前。结果带各路名次，`mode` 可选 hybrid / keyword / vector，供 E1 对比。
+- 关键词排序用 `ts_rank`，不用计划里的 `ts_rank_cd`，原因见 Plan.md §7 的修订。
+- 用户过滤写在两条 SQL 里，`user_id` 是必填参数。HNSW 先找近邻再过滤，小用户的结果会被大用户挤掉（实测 3000 对 5 时返回 0 条）。所以 5000 个片段以内直接比较该用户的全部向量；更多时用索引加迭代扫描，凑不满 20 条就再全部比较一次。
+- 只查 ready 的文档，只比较当前 embedding 模型的向量。换模型后，旧文档仍能按关键词找到，重新上传后恢复向量检索。
+- 两路查询在同一个 REPEATABLE READ 事务里，检索时删除文档不会让两路看到不同的数据。
+- 查询去掉停用词；如果全是停用词就保留。词都加引号转义，不会被当成运算符。查询最多 1000 字符、100 个词。
+- embedding 服务没有配置、出错或 5 秒内没有返回时，只按关键词搜索，结果里 `complete=false`。指定 vector 模式时返回 503，不悄悄换方式。
+- 文字完全相同的片段只返回一次。没有限制每个文档的条数，也没有合并相邻片段：是否有好处由 E1 判断。
+- 没有做 rerank，由 E1（T2.7）的结果决定。
+- `search_documents` 的 `data_egress=False`：查询只发给运营者配置的 embedding 服务，文档本身也发给它；模型和文档都不能决定发到哪里，也读不到那边的内容，不是 §14.4 要防的外传。设为 True 的话，一个 run 里第二次搜索就要审批。
+- `user_id` 来自 run 本身，工具参数里没有这个字段，多传会被拒绝。
+- 片段包在 `<untrusted>` 里，正文、标题和文件名中的同名标签会被转义。真正的保护是污点：搜到文档后，外部工具即使有允许规则也要审批。
+- 服务用自己的一份 loop 注册工具，不改动传入的对象。
+- span 只有模式、各路数量、是否回退、是否全部比较，没有查询内容。
+
+**测试结果**：全部 449 个单测/合约测试和 264 个集成测试通过。其他用户的片段在三种模式、两种向量扫描方式、工具和接口里都搜不到。一个用户有 2000 个更近的片段时，另一个用户的 5 个片段仍全部找到，同时用 EXPLAIN 确认大用户走 HNSW 索引。27 个变异全部被测试发现；最初有 3 个漏掉，补了两处测试，删掉了一条不起作用的同分规则。
+
+**已知限制**
+- 没有用真实 embedding 验证过检索质量。测试用的是模拟向量，只说明逻辑正确，不能当作效果数据；效果由 E1 评测。
+- 迭代扫描最多看 20,000 个片段（pgvector 默认值）。片段很多、又被更大的用户盖过时，会退回全部比较，变慢但不会漏。
+- 停用词是一个手写的小表。
+
+**留给后续任务**
+- T2.7：引用用 `chunk_id`，工具的结构化结果里有。E1 要比较三种模式，并决定 rerank、每个文档的条数上限和邻近片段合并。
+- T3.4：记忆召回可以直接用 `rag/fusion.py`。

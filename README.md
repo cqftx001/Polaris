@@ -71,12 +71,13 @@ stream. Run one server per database: a second one refuses to start.
 ## Documents
 
 Upload lecture notes as Markdown (`.md`, `.txt`), PDF or PPTX, up to 20 MB and 1,000 pages.
-Nothing uses them yet: search comes with T2.2.
+Polaris searches them when it answers (the `search_documents` tool), and so can you:
 
 ```bash
 curl -s $API/documents -H "$AUTH" -F file=@notes.pdf   # 202, processed in the background
 curl -s $API/documents -H "$AUTH"                      # "status": pending, ready or failed
 curl -s -X DELETE $API/documents/$ID -H "$AUTH"
+curl -s $API/search -H "$AUTH" --json '{"query": "isolation levels", "limit": 5}'
 ```
 
 The same file is stored once per user, whatever its name: uploading it again gives a 200 and the
@@ -86,6 +87,11 @@ Scanned PDFs without text do not work.
 This needs a DashScope key (`DASHSCOPE_API_KEY`, `DASHSCOPE_BASE_URL`), whichever provider
 answers your questions: the text of the documents is sent there to be embedded. Vectors are kept
 in Redis for 30 days, so a repeated attempt does not cost again. Without Redis it only costs more.
+
+The search combines the exact words with the meaning; `"mode": "keyword"` or `"vector"` uses only
+one. If the embedding service does not answer, only the words are searched and `complete` is
+`false`. A run that has read passages from documents counts as having seen untrusted content: tools
+that change something outside or send data out then ask first, even if a rule allows them.
 
 ## Permissions
 

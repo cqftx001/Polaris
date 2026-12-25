@@ -54,7 +54,7 @@ from polaris.model.types import (
 from polaris.model.types import TextDelta as ModelTextDelta
 from polaris.observability import tracing
 from polaris.tools.executor import ToolErrorCode, ToolExecutor
-from polaris.tools.registry import SideEffect, ToolContext, ToolRegistry
+from polaris.tools.registry import SideEffect, Tool, ToolContext, ToolRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -209,6 +209,7 @@ class _Run:
     """Mutable state of one run."""
 
     run_id: UUID
+    user_id: str
     budget: Budget
     cancel: asyncio.Event
     emit: EventSink
@@ -283,17 +284,31 @@ class AgentLoop:
     def registry(self) -> ToolRegistry:
         return self._executor.registry
 
+    def with_tools(self, *tools: Tool[Any]) -> AgentLoop:
+        """The same loop with more tools. This one stays as it is."""
+        return AgentLoop(
+            self._gateway,
+            ToolExecutor(self.registry.extended(tools)),
+            pricing=self._pricing,
+            repeats=self._repeats,
+            hooks=self._hooks,
+            clock=self._clock,
+        )
+
     async def run(
         self,
         run_id: UUID,
         messages: Sequence[Message],
         *,
+        user_id: str,
         budget: Budget,
         emit: EventSink,
         cancel: asyncio.Event | None = None,
         progress: Progress | None = None,
     ) -> RunOutcome:
         """Run until the model answers or something stops it.
+
+        ``user_id`` is the owner of the run. Tools get it, and only see that user's data.
 
         Setting ``cancel`` is the user's request: a model call is interrupted, a
         running tool finishes, and the run ends CANCELLED. Cancelling the asyncio
@@ -313,6 +328,7 @@ class AgentLoop:
         """
         run = _Run(
             run_id=run_id,
+            user_id=user_id,
             budget=budget,
             cancel=cancel or asyncio.Event(),
             emit=emit,
@@ -618,7 +634,7 @@ class AgentLoop:
 
     async def _execute(self, run: _Run, step_no: int, index: int, call: ToolCall) -> ToolResult:
         run.tool_ran = True
-        ctx = ToolContext(run.run_id, invocation_id(run.run_id, step_no, index))
+        ctx = ToolContext(run.user_id, run.run_id, invocation_id(run.run_id, step_no, index))
         return await self._executor.execute(call, ctx)
 
     async def _run_again(

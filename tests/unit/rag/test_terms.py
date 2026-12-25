@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from polaris.rag.terms import MAX_TERM_CHARS, terms, tsvector
+from polaris.rag.terms import MAX_TERM_CHARS, query_terms, terms, tsquery, tsvector
 
 
 def test_chinese_and_english() -> None:
@@ -41,3 +41,19 @@ def test_tsvector() -> None:
     many = tsvector(["a"] * 20_000 + ["b"])
     assert many.count(",") == 255
     assert many.endswith("'b':16383")
+
+
+def test_query_terms() -> None:
+    assert query_terms("什么是事务的隔离级别？") == [
+        term for term in dict.fromkeys(terms("事务隔离级别")) if term != "是"
+    ]
+    assert query_terms("How does the HashMap resize?") == ["hashmap", "hash", "map", "resize"]
+    assert query_terms("putIfAbsent put") == ["putifabsent", "put", "absent"]
+    # Nothing but stop words is better than nothing.
+    assert query_terms("what is it") == ["what", "is", "it"]
+    assert query_terms("？！") == []
+    assert len(query_terms(" ".join(f"w{i}" for i in range(900)))) == 100
+
+
+def test_tsquery_has_no_operators() -> None:
+    assert tsquery(["a", "b' | !c", "d\\"]) == "'a' | 'b'' | !c' | 'd\\\\'"

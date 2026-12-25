@@ -18,6 +18,23 @@ from typing import Any
 MAX_TERM_CHARS = 64
 _MAX_POSITION = 16383  # of a tsvector; it keeps at most 256 per term
 _MAX_POSITIONS = 256
+_MAX_QUERY_TERMS = 100
+
+# Only for queries, so that a change here does not affect stored documents.
+_STOP_WORDS = frozenset(
+    word
+    for line in (
+        "的 了 和 是 在 有 与 及 或 也 都 就 而 但 被 把 对 从 到 向 于 以 为 之 其 这 那",
+        "这个 那个 这些 那些 我 你 他 她 它 我们 你们 他们 吗 呢 吧 啊 着 过 地 得 很 最",
+        "请 请问 什么 怎么 怎样 如何 为什么 哪些 哪个 哪 谁 一个 一下 是否 有没有 没有 不",
+        "会 能 可以 要 介绍 解释 说明",
+        "a an the and or of in on at to for from by with as is are was were be been do does did",
+        "can could should would will how what why when where which who whom this that these those",
+        "it its i me my we our you your he she they them their not no if than then there about",
+        "into s t",
+    )
+    for word in line.split()
+)
 
 _HAN = "\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff"
 # Chinese text, a name with a version, a version, or a word: also identifiers, C++ and C#.
@@ -49,6 +66,18 @@ def terms(text: str) -> list[str]:
     return found
 
 
+def query_terms(text: str) -> list[str]:
+    """Each term once, without words that are in every text, unless there are no others."""
+    found = list(dict.fromkeys(terms(text)))
+    telling = [term for term in found if term not in _STOP_WORDS]
+    return (telling or found)[:_MAX_QUERY_TERMS]
+
+
+def tsquery(found: list[str]) -> str:
+    """Any of the terms, as PostgreSQL's text form of a tsquery. Not for an empty list."""
+    return " | ".join(map(_quote, found))
+
+
 def tsvector(found: list[str]) -> str:
     """The terms as PostgreSQL's text form of a tsvector.
 
@@ -59,10 +88,12 @@ def tsvector(found: list[str]) -> str:
         at = positions.setdefault(term, [])
         if len(at) < _MAX_POSITIONS and (not at or position <= _MAX_POSITION):
             at.append(min(position, _MAX_POSITION))
-    return " ".join(
-        "'{}':{}".format(term.replace("\\", "\\\\").replace("'", "''"), ",".join(map(str, at)))
-        for term, at in positions.items()
-    )
+    return " ".join(f"{_quote(term)}:{','.join(map(str, at))}" for term, at in positions.items())
+
+
+def _quote(term: str) -> str:
+    """Within quotes nothing is an operator."""
+    return "'{}'".format(term.replace("\\", "\\\\").replace("'", "''"))
 
 
 @cache

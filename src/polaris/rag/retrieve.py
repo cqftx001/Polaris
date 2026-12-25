@@ -1,0 +1,237 @@
+"""Search in a user's documents by words and by meaning (Plan.md §5.3, T2.2).
+
+Both searches filter by ``user_id`` in SQL. For the words that is all there is to it. An
+HNSW index, however, first finds the nearest vectors of all users and filters them
+afterwards, so a user with few documents beside one with many would get little or nothing.
+Therefore:
+
+- Up to ``exact_limit`` chunks, all vectors of the user are compared. This is exact, and
+  takes some milliseconds.
+- Above that, the index is used, and goes on until it has enough (``iterative_scan``).
+- It gives up after ``hnsw.max_scan_tuples``. If it found too few, all are compared after all.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from array import array
+from collections.abc import Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import cast, func, literal, select
+from sqlalchemy.dialects.postgresql import TSQUERY
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from polaris.core.text import storable
+from polaris.db import chunks, documents
+from polaris.model.embedding import EmbeddingGateway
+from polaris.model.types import ModelProviderError
+from polaris.observability import tracing
+from polaris.rag.chunking import estimate_tokens
+from polaris.rag.fusion import fuse
+from polaris.rag.status import DocumentStatus
+from polaris.rag.terms import query_terms, tsquery
+
+MAX_QUERY_CHARS = 1000
+MAX_RESULTS = 20
+CANDIDATES = 20  # of each search
+EXACT_LIMIT = 5000
+_EF_SEARCH = "100"  # how thoroughly the index searches; pgvector's default is 40
+_EMBEDDING_TIMEOUT_S = 5.0  # with retries. Someone is waiting for the answer.
+
+
+class SearchMode(StrEnum):
+    HYBRID = "hybrid"
+    KEYWORD = "keyword"
+    VECTOR = "vector"
+
+
+class VectorSearchUnavailable(Exception):
+    """There is no embedding service, or it does not answer."""
+
+
+@dataclass(frozen=True)
+class Hit:
+    chunk_id: int
+    document_id: UUID
+    title: str
+    headings: tuple[str, ...]
+    page: int | None  # of a PDF, or slide of a PPTX, from 1
+    text: str
+    score: float
+    keyword_rank: int | None = None  # from 1; None if that search did not find it
+    vector_rank: int | None = None
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    hits: list[Hit]
+    # False: a hybrid search had to do with the words, because no vector could be made.
+    complete: bool = True
+
+
+class Retriever:
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        embeddings: EmbeddingGateway | None,
+        *,
+        exact_limit: int = EXACT_LIMIT,
+        embedding_timeout_s: float = _EMBEDDING_TIMEOUT_S,
+    ):
+        self._engine = engine
+        self._embeddings = embeddings
+        self._exact_limit = exact_limit
+        self._embedding_timeout_s = embedding_timeout_s
+
+    async def search(
+        self,
+        query: str,
+        *,
+        user_id: str,
+        limit: int = 5,
+        mode: SearchMode = SearchMode.HYBRID,
+    ) -> SearchResult:
+        """The best chunks of this user's documents.
+
+        A HYBRID search without embeddings falls back to the words. A VECTOR search raises
+        VectorSearchUnavailable: who asks for it wants to measure it.
+        """
+        if not 0 < len(query) <= MAX_QUERY_CHARS or not 0 < limit <= MAX_RESULTS:
+            raise ValueError("the query or the limit is out of range")
+        query = storable(query)
+        with tracing.search(mode):
+            words: list[str] = []
+            if mode is not SearchMode.VECTOR:
+                words = await asyncio.to_thread(query_terms, query)
+            vector = None
+            complete = True
+            if mode is not SearchMode.KEYWORD:
+                try:
+                    vector = await self._embed(query)
+                except VectorSearchUnavailable:
+                    if mode is SearchMode.VECTOR:
+                        raise
+                    complete = False
+            async with self._engine.connect() as conn:
+                # Both searches see the same documents, also if one is deleted meanwhile.
+                await conn.execution_options(isolation_level="REPEATABLE READ")
+                by_word = await self._by_word(conn, user_id, words) if words else []
+                nearest: list[Any] = []
+                exact = None
+                if vector is not None:
+                    nearest, exact = await self._by_vector(conn, user_id, vector)
+            hits = _merge(by_word, nearest)[:limit]
+            tracing.searched(
+                keyword=len(by_word),
+                vector=len(nearest),
+                results=len(hits),
+                complete=complete,
+                exact=exact,
+            )
+        return SearchResult(hits, complete)
+
+    async def _embed(self, query: str) -> array[float]:
+        if self._embeddings is None:
+            raise VectorSearchUnavailable
+        try:
+            async with asyncio.timeout(self._embedding_timeout_s):
+                [vector] = await self._embeddings.embed([query], [estimate_tokens(query)])
+        except (ModelProviderError, TimeoutError) as error:
+            raise VectorSearchUnavailable from error
+        return vector
+
+    async def _by_word(self, conn: AsyncConnection, user_id: str, words: list[str]) -> list[Any]:
+        query = cast(tsquery(words), TSQUERY)
+        # Not ts_rank_cd: for terms joined by OR it only counts how often any of them occurs,
+        # so one term five times would beat all the terms once.
+        rank = func.ts_rank(chunks.c.tsv, query)
+        found = await conn.execute(
+            _chunks_of(user_id)
+            .where(chunks.c.tsv.op("@@")(query))
+            .order_by(rank.desc(), chunks.c.id)
+            .limit(CANDIDATES)
+        )
+        return list(found)
+
+    async def _by_vector(
+        self, conn: AsyncConnection, user_id: str, vector: array[float]
+    ) -> tuple[list[Any], bool]:
+        """The flag says if all vectors were compared."""
+        own = select(literal(1)).where(chunks.c.user_id == user_id).limit(self._exact_limit + 1)
+        size = await conn.execute(select(func.count()).select_from(own.subquery()))
+        if size.scalar_one() > self._exact_limit:
+            await conn.execute(
+                select(
+                    func.set_config("hnsw.iterative_scan", "strict_order", True),
+                    func.set_config("hnsw.ef_search", _EF_SEARCH, True),
+                )
+            )
+            distance = chunks.c.embedding.cosine_distance(list(vector))
+            found = await conn.execute(
+                self._comparable(user_id).order_by(distance).limit(CANDIDATES)
+            )
+            if len(rows := list(found)) == CANDIDATES:
+                return rows, False
+        # MATERIALIZED keeps the planner from using the index.
+        mine = (
+            self._comparable(user_id)
+            .add_columns(chunks.c.embedding)
+            .cte("mine")
+            .prefix_with("MATERIALIZED", dialect="postgresql")
+        )
+        distance = mine.c.embedding.cosine_distance(list(vector))
+        columns = [column for column in mine.c if column.name != "embedding"]
+        found = await conn.execute(select(*columns).order_by(distance, mine.c.id).limit(CANDIDATES))
+        return list(found), True
+
+    def _comparable(self, user_id: str) -> Any:
+        """Vectors of another model mean something else. Their documents have to be uploaded
+        again; until then they are found by their words."""
+        assert self._embeddings
+        return _chunks_of(user_id).where(documents.c.embedding_model == self._embeddings.model)
+
+
+def _chunks_of(user_id: str) -> Any:
+    return (
+        select(
+            chunks.c.id,
+            chunks.c.document_id,
+            documents.c.title,
+            chunks.c.headings,
+            chunks.c.page,
+            chunks.c.text,
+        )
+        .join(documents, documents.c.id == chunks.c.document_id)
+        .where(chunks.c.user_id == user_id, documents.c.status == DocumentStatus.READY)
+    )
+
+
+def _merge(by_word: Sequence[Any], nearest: Sequence[Any]) -> list[Hit]:
+    rows = {row.id: row for row in (*by_word, *nearest)}
+    word_ranks = {row.id: rank for rank, row in enumerate(by_word, 1)}
+    vector_ranks = {row.id: rank for rank, row in enumerate(nearest, 1)}
+    hits: list[Hit] = []
+    texts: set[str] = set()
+    for chunk_id, score in fuse([list(word_ranks), list(vector_ranks)]):
+        row = rows[chunk_id]
+        if row.text in texts:  # e.g. two versions of the same notes
+            continue
+        texts.add(row.text)
+        hits.append(
+            Hit(
+                chunk_id=chunk_id,
+                document_id=row.document_id,
+                title=row.title,
+                headings=tuple(row.headings),
+                page=row.page,
+                text=row.text,
+                score=score,
+                keyword_rank=word_ranks.get(chunk_id),
+                vector_rank=vector_ranks.get(chunk_id),
+            )
+        )
+    return hits
