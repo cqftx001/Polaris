@@ -9,7 +9,7 @@ from uuid import UUID
 
 import pytest
 
-from polaris.core.budget import Budget, Pricing, TokenUsage
+from polaris.core.budget import Budget, BudgetUsage, Pricing, TokenUsage
 from polaris.core.events import (
     EventPayload,
     InvocationStatus,
@@ -20,7 +20,15 @@ from polaris.core.events import (
     TextReset,
     ToolInvocationUpdated,
 )
-from polaris.core.loop import AgentLoop, RepeatPolicy, RunOutcome, StopReason, invocation_id
+from polaris.core.loop import (
+    AgentLoop,
+    Progress,
+    RecordedCall,
+    RepeatPolicy,
+    RunOutcome,
+    StopReason,
+    invocation_id,
+)
 from polaris.core.messages import AssistantMessage, Message, ToolMessage, ToolResult, UserMessage
 from polaris.core.messages import ToolCall as DomainCall
 from polaris.model.gateway import ModelGateway
@@ -94,6 +102,7 @@ class Harness:
         repeats: RepeatPolicy | None = None,
         history: Sequence[Message] = (QUESTION,),
         run_id: UUID = RUN_ID,
+        progress: Progress | None = None,
     ) -> RunOutcome:
         async def no_sleep(seconds: float) -> None:
             pass
@@ -113,7 +122,12 @@ class Harness:
             clock=lambda: self.now,
         )
         outcome = await loop.run(
-            run_id, history, budget=budget or Budget(), emit=self.emit, cancel=self.cancel
+            run_id,
+            history,
+            budget=budget or Budget(),
+            emit=self.emit,
+            cancel=self.cancel,
+            progress=progress,
         )
         self.check_invariants(outcome, history)
         return outcome
@@ -715,3 +729,191 @@ async def test_a_later_cancel_does_not_hide_an_unknown_side_effect() -> None:
     outcome = await h.run([[ToolCall("send"), look()]])
     assert h.cancel.is_set()
     assert outcome.status is RunStatus.NEEDS_ATTENTION
+
+
+# --- continuing an interrupted run (T1.6) ---
+
+
+def recorded(*calls: DomainCall, step_no: int = 1, content: str = "") -> ModelResponseRecorded:
+    return ModelResponseRecorded(
+        step_no=step_no,
+        content=content,
+        tool_calls=calls,
+        finish_reason="tool_calls" if calls else "stop",
+    )
+
+
+def domain_call(call_id: str = "a", name: str = "tool") -> DomainCall:
+    return DomainCall(id=call_id, name=name, arguments={"q": "x"})
+
+
+NONE, LOCAL, EXTERNAL = SideEffect.NONE, SideEffect.LOCAL, SideEffect.EXTERNAL
+
+
+@pytest.mark.parametrize(
+    ("stored", "current", "expected"),
+    [
+        # stored and current declaration: (side effect, retry safe); None: no such tool
+        ((NONE, False), (NONE, False), "rerun"),
+        ((LOCAL, True), (LOCAL, True), "rerun"),
+        ((EXTERNAL, False), (EXTERNAL, False), "unknown"),
+        # The declaration changed: the more cautious one counts.
+        ((EXTERNAL, False), (EXTERNAL, True), "unknown"),
+        ((EXTERNAL, False), (NONE, False), "unknown"),
+        ((NONE, False), (EXTERNAL, False), "unknown"),
+        ((LOCAL, True), (LOCAL, False), "unknown"),
+        ((LOCAL, True), (NONE, False), "rerun"),
+        # The tool is gone: it cannot run again, so only its first attempt matters.
+        ((NONE, False), None, "error"),
+        ((LOCAL, True), None, "unknown"),
+        ((None, None), None, "error"),
+    ],
+)
+async def test_an_interrupted_call_is_repeated_only_if_that_is_safe(
+    stored: tuple[SideEffect | None, bool | None],
+    current: tuple[SideEffect, bool] | None,
+    expected: str,
+) -> None:
+    h = Harness()
+    tools = ToolRegistry()
+    if current:
+        effect, retry_safe = current
+        tools.register(Tool("tool", "T.", Args, h.look, side_effect=effect, retry_safe=retry_safe))
+    known = RecordedCall(InvocationStatus.RUNNING, 1, stored[0], stored[1])
+    loop = AgentLoop(ModelGateway(MockProvider([[Text("done")]])), ToolExecutor(tools))
+    outcome = await loop.run(
+        RUN_ID,
+        [QUESTION],
+        budget=Budget(),
+        emit=h.emit,
+        progress=Progress((recorded(domain_call()),), {(1, 0): known}, BudgetUsage(steps=1)),
+    )
+    h.check_invariants(outcome, [QUESTION])
+    status = h.updates()[-1].status
+    if expected == "unknown":
+        assert outcome.status is RunStatus.NEEDS_ATTENTION
+        assert (h.ran, status) == ([], InvocationStatus.UNKNOWN)
+    else:
+        assert outcome.status is RunStatus.SUCCEEDED
+        assert h.ran == (["ran x"] if expected == "rerun" else [])
+        assert [ctx.invocation_id for ctx in h.contexts] == [invocation_id(RUN_ID, 1, 0)] * len(
+            h.ran
+        )
+
+
+@pytest.mark.parametrize(("attempts", "ran"), [(2, 1), (3, 0)])
+async def test_reruns_are_limited(attempts: int, ran: int) -> None:
+    h = Harness()
+    known = RecordedCall(InvocationStatus.RUNNING, attempts, NONE, False)
+    progress = Progress(
+        (recorded(domain_call(name="look")),),
+        {(1, 0): known},
+        BudgetUsage(steps=1, tool_calls=1),
+    )
+    # The interrupted call has been counted: the used-up limit does not stop its rerun.
+    outcome = await h.run([[Text("done")]], progress=progress, budget=Budget(max_tool_calls=1))
+    assert outcome.status is RunStatus.SUCCEEDED
+    assert len(h.ran) == ran
+    assert outcome.usage.tool_calls == 1
+    assert tool_messages(outcome)[0].is_error == (ran == 0)
+
+
+def finished(content: str) -> RecordedCall:
+    result = ToolResult(call_id="a", name="look", status="ok", content=content)
+    return RecordedCall(InvocationStatus.SUCCEEDED, 1, NONE, False, result)
+
+
+async def test_stored_work_is_reused_and_usage_goes_on() -> None:
+    h = Harness()
+    provider = MockProvider([[Text("done"), EmitUsage(1, 1)]])
+    usage = BudgetUsage(steps=1, tokens=TokenUsage(input_tokens=5), wall_seconds=7, tool_calls=1)
+    h.now = 100.0
+    outcome = await h.run(
+        provider,
+        progress=Progress(
+            (recorded(domain_call(name="look")),), {(1, 0): finished("stored")}, usage
+        ),
+    )
+    assert (outcome.status, outcome.text, h.ran) == (RunStatus.SUCCEEDED, "done", [])
+    assert [m.content for m in tool_messages(outcome)] == ["stored"]
+    assert (outcome.usage.steps, outcome.usage.tokens.total) == (2, 7)
+    assert (outcome.usage.wall_seconds, outcome.usage.tool_calls) == (7, 1)
+    responses = [e for e in h.timeline if isinstance(e, ModelResponseRecorded)]
+    assert [e.step_no for e in responses] == [2]
+
+
+@pytest.mark.parametrize(
+    ("response", "end"),
+    [
+        (recorded(content="done"), (RunStatus.SUCCEEDED, None, None)),
+        (
+            recorded(content="d").model_copy(update={"finish_reason": "length"}),
+            (RunStatus.FAILED, StopReason.OUTPUT_TRUNCATED, None),
+        ),
+        (
+            recorded(domain_call(name="look")).model_copy(update={"finish_reason": "length"}),
+            (RunStatus.FAILED, StopReason.OUTPUT_TRUNCATED, None),
+        ),
+    ],
+)
+async def test_a_stored_last_response_only_needs_its_final_status(
+    response: ModelResponseRecorded, end: tuple[Any, ...]
+) -> None:
+    provider = MockProvider([])
+    h = Harness()
+    outcome = await h.run(provider, progress=Progress((response,), {}, BudgetUsage(steps=1)))
+    assert ending(outcome) == end
+    assert (provider.requests, h.ran) == ([], [])
+
+
+async def test_an_unknown_outcome_without_its_status_change_still_needs_attention() -> None:
+    result = ToolResult(
+        call_id="a", name="send", status="error", content="?", error_code="outcome_unknown"
+    )
+    known = RecordedCall(InvocationStatus.UNKNOWN, 1, EXTERNAL, False, result)
+    h = Harness()
+    response = recorded(domain_call(name="send"), domain_call("b", "look"))
+    outcome = await h.run([], progress=Progress((response,), {(1, 0): known}, BudgetUsage(steps=1)))
+    assert ending(outcome) == (RunStatus.NEEDS_ATTENTION, StopReason.OUTCOME_UNKNOWN, "send")
+    assert h.ran == []
+
+
+async def test_repeats_are_counted_across_the_interruption() -> None:
+    calls = [domain_call(str(n), "look") for n in range(4)]
+    h = Harness()
+    done = {
+        (1, n): RecordedCall(
+            InvocationStatus.SUCCEEDED,
+            1,
+            NONE,
+            False,
+            ToolResult(call_id=str(n), name="look", status="ok", content=""),
+        )
+        for n in range(3)
+    }
+    await h.run([[Text("ok")]], progress=Progress((recorded(*calls),), done, BudgetUsage(steps=1)))
+    [refused] = [e.result for e in h.updates() if e.result]
+    assert refused.error_code == "repeated_call"
+    assert h.ran == []
+
+
+@pytest.mark.parametrize("partial", [True, False])
+async def test_partial_text_is_reset_before_the_step_streams_again(partial: bool) -> None:
+    h = Harness()
+    await h.run([[Text("a")]], progress=Progress(partial_text=partial))
+    resets = [e for e in h.timeline if isinstance(e, TextReset)]
+    assert resets == [TextReset(step_no=1, attempt=2)] * partial
+    if partial:
+        assert h.timeline[0] == resets[0]
+
+
+async def test_closing_calls_and_the_final_status_reach_the_sink_together() -> None:
+    batches: list[list[str]] = []
+
+    class Recording(Harness):
+        async def emit(self, *payloads: EventPayload) -> None:
+            batches.append([p.type for p in payloads])
+            await super().emit(*payloads)
+
+    await Recording().run([[ToolCall("send"), look(), look("b")]])
+    assert batches[-1] == ["tool_invocation"] * 3 + ["run_status_changed"]

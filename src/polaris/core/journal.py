@@ -14,11 +14,12 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, JsonValue
-from sqlalchemy import ColumnElement, RowMapping, and_, func, insert, select, update
+from sqlalchemy import ColumnElement, RowMapping, and_, exists, func, insert, null, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -36,10 +37,11 @@ from polaris.core.events import (
     TextReset,
     ToolInvocationUpdated,
 )
-from polaris.core.loop import EventSink, invocation_id
+from polaris.core.loop import EventSink, Progress, RecordedCall, invocation_id
 from polaris.core.messages import MESSAGE_LIST, Message, ToolCall, ToolResult
 from polaris.core.text import storable
 from polaris.db import run_events, runs, steps, tool_invocations
+from polaris.tools.executor import ToolErrorCode
 from polaris.tools.registry import SideEffect, ToolRegistry
 
 _RUN_MOVES: Mapping[RunStatus, frozenset[RunStatus]] = {
@@ -61,8 +63,9 @@ _RUN_MOVES: Mapping[RunStatus, frozenset[RunStatus]] = {
 # For each new invocation status, the statuses it may follow.
 _INVOCATION_SOURCES: Mapping[InvocationStatus, frozenset[InvocationStatus]] = {
     InvocationStatus.AWAITING_APPROVAL: frozenset({InvocationStatus.PENDING}),
+    # RUNNING again: recovery repeats a call that was interrupted (§6.2).
     InvocationStatus.RUNNING: frozenset(
-        {InvocationStatus.PENDING, InvocationStatus.AWAITING_APPROVAL}
+        {InvocationStatus.PENDING, InvocationStatus.AWAITING_APPROVAL, InvocationStatus.RUNNING}
     ),
     InvocationStatus.SUCCEEDED: frozenset({InvocationStatus.RUNNING}),
     InvocationStatus.UNKNOWN: frozenset({InvocationStatus.RUNNING}),
@@ -102,6 +105,7 @@ class RunRecord(DomainModel):
     budget: Budget
     usage: BudgetUsage
     tainted: bool
+    resume_count: int
     created_at: AwareDatetime
     updated_at: AwareDatetime
 
@@ -114,6 +118,7 @@ class InvocationRecord(DomainModel):
     tool_name: str
     side_effect: SideEffect | None
     data_egress: bool | None
+    retry_safe: bool | None
     arguments: dict[str, JsonValue]
     args_hash: str
     status: InvocationStatus
@@ -121,6 +126,27 @@ class InvocationRecord(DomainModel):
     result: ToolResult | None
     started_at: AwareDatetime | None
     finished_at: AwareDatetime | None
+
+
+@dataclass(frozen=True)
+class _Waiting:
+    """What a waiting run waits for, and the user's options with their default note."""
+
+    on: InvocationStatus
+    options: Mapping[InvocationStatus, str]
+
+
+# Approvals (T1.8) add PAUSED runs with AWAITING_APPROVAL calls here.
+_DECISIONS: Mapping[RunStatus, _Waiting] = {
+    RunStatus.NEEDS_ATTENTION: _Waiting(
+        InvocationStatus.UNKNOWN,
+        {
+            InvocationStatus.SUCCEEDED: "The user confirmed that the call took effect.",
+            InvocationStatus.FAILED: "The user confirmed that the call did not take effect.",
+            InvocationStatus.PENDING: "",
+        },
+    )
+}
 
 
 def content_hash(value: Any) -> str:
@@ -216,6 +242,139 @@ class Journal:
             await _change_status(conn, run_id, current, change)
             await _write_events(conn, run_id, [change])
 
+    async def claim_run(self, run_id: UUID) -> int | None:
+        """Take a run for execution, if it is QUEUED or was interrupted while RUNNING.
+
+        Only the one worker may call this (§14.2): it takes every RUNNING run for an
+        interrupted one. Returns how often the run has been picked up again since it
+        last got further (0 for a queued run), or None if there is nothing to do.
+        """
+        async with self._engine.begin() as conn:
+            current = await _lock_run(conn, run_id)
+            if current is RunStatus.QUEUED:
+                change = RunStatusChanged(from_status=current, to_status=RunStatus.RUNNING)
+                await _change_status(conn, run_id, current, change)
+                await _write_events(conn, run_id, [change])
+                return 0
+            if current is not RunStatus.RUNNING:
+                return None
+            await _update_run(conn, run_id, resume_count=runs.c.resume_count + 1)
+            query = select(runs.c.resume_count).where(runs.c.id == run_id)
+            return int((await conn.execute(query)).scalar_one())
+
+    async def abandon_run(self, run_id: UUID, reason: str) -> RunStatus:
+        """End a RUNNING run without the agent loop, answering its open tool calls.
+
+        For runs that cannot be continued. FAILED, or NEEDS_ATTENTION if a call that
+        was running may have had a side effect.
+        """
+        async with self._engine.begin() as conn:
+            current = await _lock_run(conn, run_id)
+            open_calls = await conn.execute(
+                select(tool_invocations, steps.c.model_response_json)
+                .join_from(tool_invocations, steps)
+                .where(
+                    tool_invocations.c.run_id == run_id,
+                    tool_invocations.c.finished_at.is_(None),
+                )
+                .order_by(tool_invocations.c.step_no, tool_invocations.c.call_index)
+            )
+            events: list[EventPayload] = []
+            final = RunStatus.FAILED
+            for row in open_calls.mappings().all():
+                status, code = InvocationStatus.FAILED, ToolErrorCode.NOT_EXECUTED
+                message = "Not executed: the run could not be continued."
+                if row["status"] == InvocationStatus.RUNNING:
+                    code, message = ToolErrorCode.INTERRUPTED, "The tool was interrupted."
+                    if row["side_effect"] not in {None, SideEffect.NONE}:
+                        status, code = InvocationStatus.UNKNOWN, ToolErrorCode.OUTCOME_UNKNOWN
+                        message += " It may already have taken effect."
+                        final = RunStatus.NEEDS_ATTENTION
+                call = row["model_response_json"]["tool_calls"][row["call_index"]]
+                update = _invocation_event(
+                    row,
+                    status,
+                    ToolResult(
+                        call_id=call["id"],
+                        name=row["tool_name"],
+                        status="error",
+                        content=message,
+                        error_code=code,
+                    ),
+                )
+                await _update_invocation(conn, run_id, update)
+                events.append(update)
+            change = RunStatusChanged(from_status=current, to_status=final, reason=storable(reason))
+            await _change_status(conn, run_id, current, change)
+            await _write_events(conn, run_id, [*events, change])
+            return final
+
+    async def decide(
+        self,
+        run_id: UUID,
+        invocation: UUID,
+        decision: InvocationStatus,
+        *,
+        user_id: str,
+        note: str = "",
+    ) -> RunStatus:
+        """Store the user's decision about a call the run is waiting for (§14.2).
+
+        For a call with an unknown outcome: SUCCEEDED (it took effect), FAILED (it did
+        not), or PENDING (run it again). ``note`` is shown to the model as the result.
+        The run goes back to QUEUED, unless another call still needs a decision. The
+        caller then gives it to the worker.
+        """
+        async with self._engine.begin() as conn:
+            current = await _lock_run(conn, run_id, user_id)
+            waiting = _DECISIONS.get(current)
+            if waiting is None or decision not in waiting.options:
+                raise JournalError(f"run {run_id} is {current} and cannot take {decision}")
+            table = tool_invocations.c
+            open_calls = (
+                (
+                    await conn.execute(
+                        select(tool_invocations).where(
+                            table.run_id == run_id, table.status == waiting.on
+                        )
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            row = next((row for row in open_calls if row["id"] == invocation), None)
+            if row is None:
+                raise JournalError(f"invocation {invocation} is not waiting for a decision")
+            result = None
+            if decision is not InvocationStatus.PENDING:
+                ok = decision is InvocationStatus.SUCCEEDED
+                text = storable(note) or waiting.options[decision]
+                result = ToolResult(
+                    call_id=row["result_json"]["call_id"],
+                    name=row["tool_name"],
+                    status="ok" if ok else "error",
+                    content=text,
+                    error_code=None if ok else ToolErrorCode.TOOL_FAILED,
+                )
+            await conn.execute(
+                update(tool_invocations)
+                .where(table.id == invocation)
+                .values(
+                    status=decision,
+                    result_json=_json(result) if result else null(),
+                    finished_at=func.now() if result else None,
+                )
+            )
+            events: list[EventPayload] = [_invocation_event(row, decision, result)]
+            if len(open_calls) == 1:
+                change = RunStatusChanged(from_status=current, to_status=RunStatus.QUEUED)
+                await _change_status(conn, run_id, current, change)
+                await _update_run(conn, run_id, resume_count=0)
+                events.append(change)
+                current = RunStatus.QUEUED
+            await _write_events(conn, run_id, events)
+            return current
+
     def sink(self, run_id: UUID, registry: ToolRegistry) -> EventSink:
         """The sink to pass to ``AgentLoop.run``. The run must be RUNNING.
 
@@ -250,6 +409,7 @@ class Journal:
                                 usage_json=_json(payload.usage),
                             )
                         )
+                        await _update_run(conn, run_id, resume_count=0)  # it got further
                         for index, call in enumerate(payload.tool_calls):
                             calls[payload.step_no, index] = call
                     case ToolInvocationUpdated(status=InvocationStatus.PENDING):
@@ -304,6 +464,50 @@ class Journal:
         query = select(runs).where(runs.c.status == status).order_by(runs.c.created_at, runs.c.id)
         async with self._engine.connect() as conn:
             return [_run_record(row) for row in (await conn.execute(query)).mappings()]
+
+    async def unfinished_runs(self) -> list[tuple[UUID, RunStatus]]:
+        """QUEUED and RUNNING runs of all users, oldest first, for the worker's start.
+
+        Only ids and states, so that one unreadable run cannot block the others.
+        """
+        query = (
+            select(runs.c.id, runs.c.status)
+            .where(runs.c.status.in_([RunStatus.QUEUED, RunStatus.RUNNING]))
+            .order_by(runs.c.created_at, runs.c.id)
+        )
+        async with self._engine.connect() as conn:
+            return [(row.id, RunStatus(row.status)) for row in await conn.execute(query)]
+
+    async def progress(self, run_id: UUID) -> Progress:
+        """What the agent loop needs to continue the run (§6.1)."""
+        event = run_events.c
+        after_reset = (
+            select(func.coalesce(func.max(event.seq), 0))
+            .where(event.run_id == run_id, event.type.in_(["model_response", "text_reset"]))
+            .scalar_subquery()
+        )
+        partial_text = select(
+            exists().where(
+                event.run_id == run_id, event.type == "text_delta", event.seq > after_reset
+            )
+        )
+        async with self._engine.connect() as conn:
+            partial = (await conn.execute(partial_text)).scalar_one()
+        return Progress(
+            responses=tuple(await self.responses(run_id, user_id=None)),
+            calls={
+                (i.step_no, i.call_index): RecordedCall(
+                    status=i.status,
+                    attempts=i.attempts,
+                    side_effect=i.side_effect,
+                    retry_safe=i.retry_safe,
+                    result=i.result,
+                )
+                for i in await self.invocations(run_id, user_id=None)
+            },
+            usage=(await self.get_run(run_id, user_id=None)).usage,
+            partial_text=partial,
+        )
 
     async def events_after(
         self, run_id: UUID, seq: int = 0, *, user_id: str | None, limit: int = 1000
@@ -460,10 +664,24 @@ async def _insert_invocation(
             tool_name=payload.tool_name,
             side_effect=tool.side_effect if tool else None,
             data_egress=tool.data_egress if tool else None,
+            retry_safe=tool.retry_safe if tool else None,
             args_json=arguments,
             args_hash=content_hash(arguments),
             status=payload.status,
         )
+    )
+
+
+def _invocation_event(
+    row: RowMapping, status: InvocationStatus, result: ToolResult | None
+) -> ToolInvocationUpdated:
+    return ToolInvocationUpdated(
+        invocation_id=row["id"],
+        step_no=row["step_no"],
+        call_index=row["call_index"],
+        tool_name=row["tool_name"],
+        status=status,
+        result=result,
     )
 
 
