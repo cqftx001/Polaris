@@ -232,10 +232,9 @@ async def test_shutdown_leaves_the_run_for_the_next_start(setup: Setup) -> None:
 
 
 async def test_only_one_worker_may_run(setup: Setup) -> None:
-    async with setup.running():
+    async with setup.running() as worker:
         async with asyncio.timeout(5):
-            while not await holds_lock(setup):
-                await asyncio.sleep(0.01)
+            await worker.ready.wait()
             with pytest.raises(WorkerAlreadyRunning):
                 await setup.worker(lock_wait_s=0.2).run()
     run_id = await setup.new_run()
@@ -245,7 +244,7 @@ async def test_only_one_worker_may_run(setup: Setup) -> None:
 
 LOCK_HOLDERS = """
     SELECT pid FROM pg_locks JOIN pg_database d ON d.oid = database
-    WHERE locktype = 'advisory' AND d.datname = current_database()
+    WHERE locktype = 'advisory' AND granted AND d.datname = current_database()
 """
 
 
@@ -255,20 +254,50 @@ async def holds_lock(setup: Setup) -> int | None:
         return pid
 
 
-async def kill_lock_holder(setup: Setup) -> int:
-    while not (pid := await holds_lock(setup)):
-        await asyncio.sleep(0.01)
+async def waits_for_lock(setup: Setup) -> bool:
+    query = LOCK_HOLDERS.replace("AND granted", "AND NOT granted")
+    async with setup.engine.connect() as conn:
+        return (await conn.execute(text(query))).first() is not None
+
+
+async def kill_lock_holder(setup: Setup, worker: Worker) -> int:
+    """Only once ``worker`` is running: PostgreSQL shows the lock a little earlier, and an
+    error at the first start ends the worker, as it should."""
+    await worker.ready.wait()
+    pid = await holds_lock(setup)
+    assert pid
     async with setup.engine.connect() as conn:
         await conn.execute(text("SELECT pg_terminate_backend(:pid)"), {"pid": pid})
     return pid
 
 
+@asynccontextmanager
+async def taken_over(setup: Setup, old: Worker) -> AsyncIterator[Worker]:
+    """``old`` loses its lock to the worker that this yields.
+
+    Without the wait, ``old`` may get the lock back before its successor has asked for it.
+    """
+    successor = setup.worker(lock_check_s=0.2, lock_wait_s=10.0, takeover_delay_s=None)
+    acquire = old._acquire_lock
+
+    async def after_the_successor() -> Any:
+        await successor.ready.wait()
+        return await acquire()
+
+    await old.ready.wait()
+    old._acquire_lock = after_the_successor  # type: ignore[method-assign]
+    await kill_lock_holder(setup, old)
+    task = asyncio.create_task(successor.run())
+    try:
+        yield successor
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 async def test_a_broken_lock_connection_is_replaced(setup: Setup) -> None:
     async with setup.running(lock_check_s=0.2) as worker:
-        while not (pid := await holds_lock(setup)):
-            await asyncio.sleep(0.01)
-        async with setup.engine.connect() as conn:
-            await conn.execute(text("SELECT pg_terminate_backend(:pid)"), {"pid": pid})
+        pid = await kill_lock_holder(setup, worker)
         while (await holds_lock(setup)) in {None, pid}:
             await asyncio.sleep(0.01)
         run_id = await setup.new_run()
@@ -548,12 +577,12 @@ async def test_an_unsafe_tool_runs_once_although_the_lock_was_lost(
         return progress
 
     monkeypatch.setattr(Journal, "progress", load_and_wait)
-    old = asyncio.create_task(setup.worker(lock_check_s=0.2, lock_wait_s=0.1).run())
-    async with asyncio.timeout(10):
+    old_worker = setup.worker(lock_check_s=0.2, lock_wait_s=0.1)
+    old = asyncio.create_task(old_worker.run())
+    async with asyncio.timeout(15):
         while not loaded:
             await asyncio.sleep(0.01)
-        await kill_lock_holder(setup)
-        async with setup.running(lock_check_s=0.2, takeover_delay_s=None):
+        async with taken_over(setup, old_worker):
             await setup.wait(run_id, RunStatus.SUCCEEDED)
             with pytest.raises(WorkerAlreadyRunning):
                 await old
@@ -645,16 +674,20 @@ async def test_a_tool_result_counts_as_getting_further(setup: Setup) -> None:
 
 
 async def test_losing_the_lock_for_good_is_reported_as_such(setup: Setup) -> None:
-    old = asyncio.create_task(setup.worker(lock_check_s=0.1, lock_wait_s=0.1).run())
-    async with asyncio.timeout(10):
-        await kill_lock_holder(setup)
-        async with setup.engine.connect() as conn:
-            await conn.execute(
-                text("SELECT pg_advisory_lock(:k)"), {"k": worker_module._WORKER_LOCK}
-            )
-            with pytest.raises(WorkerAlreadyRunning):
-                await old
-            await conn.invalidate()
+    worker = setup.worker(lock_check_s=0.1, lock_wait_s=0.1)
+    old = asyncio.create_task(worker.run())
+    async with asyncio.timeout(10), setup.engine.connect() as conn:
+        await worker.ready.wait()
+        # First in the queue, so that the worker cannot get the lock back.
+        query = text("SELECT pg_advisory_lock(:k)")
+        other = asyncio.create_task(conn.execute(query, {"k": worker_module._WORKER_LOCK}))
+        while not await waits_for_lock(setup):
+            await asyncio.sleep(0.01)
+        await kill_lock_holder(setup, worker)
+        await other
+        with pytest.raises(WorkerAlreadyRunning):
+            await old
+        await conn.invalidate()
 
 
 async def test_a_decision_works_for_a_call_without_a_result(
@@ -689,14 +722,14 @@ async def test_a_worker_stops_its_runs_before_a_successor_starts_them(setup: Set
             times["stopped"] = asyncio.get_running_loop().time()
 
     setup.provider.on_call = hang
-    old = asyncio.create_task(setup.worker(lock_check_s=0.2, lock_wait_s=0.1).run())
-    async with asyncio.timeout(10):
+    old_worker = setup.worker(lock_check_s=0.2, lock_wait_s=0.1)
+    old = asyncio.create_task(old_worker.run())
+    async with asyncio.timeout(15):
         await started.wait()
-        await kill_lock_holder(setup)
-        async with setup.running(lock_check_s=0.2, takeover_delay_s=None):
+        async with taken_over(setup, old_worker):
             await setup.wait(run_id, RunStatus.SUCCEEDED)
-        with pytest.raises(WorkerAlreadyRunning):
-            await old
+            with pytest.raises(WorkerAlreadyRunning):
+                await old
     assert times["stopped"] < times["successor started"]
 
 
@@ -766,10 +799,10 @@ async def test_a_worker_that_gets_its_own_lock_back_need_not_wait(setup: Setup) 
             await asyncio.sleep(60)
 
     setup.provider.on_call = hang_once
-    async with setup.running(lock_check_s=0.2, takeover_delay_s=60.0):
+    async with setup.running(lock_check_s=0.2, takeover_delay_s=60.0) as worker:
         while not calls:
             await asyncio.sleep(0.01)
-        await kill_lock_holder(setup)
+        await kill_lock_holder(setup, worker)
         run = await setup.wait(run_id, RunStatus.SUCCEEDED)
     assert run.worker_epoch == 2
 
