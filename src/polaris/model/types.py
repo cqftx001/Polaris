@@ -38,6 +38,9 @@ class ToolCallComplete:
     call_id: str
     name: str
     arguments: dict[str, Any]
+    # Raw argument text when it was not valid JSON (arguments is then {}).
+    # The tool executor turns this into an error result for the model (T1.3).
+    invalid_arguments: str | None = None
 
 
 @dataclass(frozen=True)
@@ -48,10 +51,25 @@ class Usage:
 
 @dataclass(frozen=True)
 class Finish:
-    reason: str  # "stop" or "tool_calls"
+    reason: str  # provider finish reason, e.g. "stop", "tool_calls", "length"
 
 
 ModelEvent = TextDelta | ToolCallComplete | Usage | Finish
+
+
+@dataclass(frozen=True)
+class StreamReset:
+    """Emitted by the gateway before retrying a call that already streamed output.
+
+    Consumers must discard every event received since the call (or the last
+    reset) started: the retry streams the whole response again.
+    """
+
+    attempt: int  # the attempt that is about to start (2 = first retry)
+    reason: ModelErrorKind
+
+
+GatewayEvent = ModelEvent | StreamReset
 
 
 class ModelErrorKind(StrEnum):

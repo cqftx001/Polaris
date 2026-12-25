@@ -1,0 +1,267 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx2
+import pytest
+
+from polaris.core.messages import (
+    AssistantMessage,
+    SystemMessage,
+    ToolCall,
+    ToolMessage,
+    UserMessage,
+)
+from polaris.model.mock import collect
+from polaris.model.openai_compat import (
+    DEEPSEEK_BASE_URL,
+    OpenAICompatProvider,
+    ProviderConfig,
+    classify,
+    load_provider_config,
+)
+from polaris.model.types import (
+    Finish,
+    ModelErrorKind,
+    ModelEvent,
+    ModelProviderError,
+    ModelRequest,
+    TextDelta,
+    ToolCallComplete,
+    Usage,
+)
+from tests.unit.model.sse import (
+    Handler,
+    broken_response,
+    chunk,
+    client_for,
+    sse_response,
+    usage_chunk,
+)
+
+CONFIG = ProviderConfig(name="test", base_url="http://llm.test/v1", api_key="sk-test", model="m-1")
+REQ = ModelRequest(messages=[UserMessage(content="讲讲 B+ 树")])
+
+
+def provider(handler: Handler) -> OpenAICompatProvider:
+    return OpenAICompatProvider(CONFIG, http_client=client_for(handler))
+
+
+async def drain(p: OpenAICompatProvider, req: ModelRequest = REQ) -> list[ModelEvent]:
+    return await collect(p.stream(req))
+
+
+async def test_text_stream_with_usage_and_request_shape() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(json.loads(request.content))
+        return sse_response(
+            [
+                chunk(content="B+ "),
+                chunk(content="树"),
+                chunk(finish_reason="stop"),
+                usage_chunk(9, 2),
+            ]
+        )
+
+    tool_def = {"type": "function", "function": {"name": "search", "parameters": {}}}
+    req = ModelRequest(
+        messages=[
+            SystemMessage(content="sys"),
+            UserMessage(content="q"),
+            AssistantMessage(tool_calls=(ToolCall(id="c1", name="search", arguments={"q": "树"}),)),
+            ToolMessage(tool_call_id="c1", name="search", content="hit"),
+        ],
+        tools=[tool_def],
+        max_output_tokens=256,
+    )
+
+    events = await drain(provider(handler), req)
+
+    assert events == [TextDelta("B+ "), TextDelta("树"), Usage(9, 2), Finish("stop")]
+    body = seen[0]
+    assert body["model"] == "m-1"
+    assert body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}
+    assert body["max_tokens"] == 256
+    assert body["tools"] == [tool_def]
+    assert body["messages"] == [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "q"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "search", "arguments": '{"q": "树"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "hit"},
+    ]
+
+
+async def test_interleaved_tool_call_fragments_are_assembled_in_index_order() -> None:
+    def tc(index: int, **fields: Any) -> dict[str, Any]:
+        item: dict[str, Any] = {"index": index}
+        if "id" in fields:
+            item["id"] = fields["id"]
+            item["type"] = "function"
+        item["function"] = {k: v for k, v in fields.items() if k in ("name", "arguments")}
+        return item
+
+    chunks = [
+        chunk(tool_calls=[tc(0, id="a", name="search", arguments='{"q": "B')]),
+        chunk(tool_calls=[tc(1, id="b", name="read_file", arguments='{"pa')]),
+        chunk(tool_calls=[tc(0, arguments='+ 树"}')]),
+        chunk(tool_calls=[tc(1, arguments='th": "x.md"}')]),
+        chunk(finish_reason="tool_calls"),
+        usage_chunk(20, 8),
+    ]
+
+    events = await drain(provider(lambda r: sse_response(chunks)))
+
+    assert events == [
+        ToolCallComplete("a", "search", {"q": "B+ 树"}),
+        ToolCallComplete("b", "read_file", {"path": "x.md"}),
+        Usage(20, 8),
+        Finish("tool_calls"),
+    ]
+
+
+async def test_invalid_json_arguments_are_flagged_not_raised() -> None:
+    chunks = [
+        chunk(
+            tool_calls=[
+                {
+                    "index": 0,
+                    "id": "a",
+                    "type": "function",
+                    "function": {"name": "s", "arguments": '{"q": '},
+                }
+            ]
+        ),
+        chunk(finish_reason="length"),
+    ]
+
+    events = await drain(provider(lambda r: sse_response(chunks)))
+
+    assert events[0] == ToolCallComplete("a", "s", {}, invalid_arguments='{"q": ')
+    assert events[-1] == Finish("length")
+
+
+async def test_non_object_json_arguments_are_flagged() -> None:
+    chunks = [
+        chunk(
+            tool_calls=[
+                {
+                    "index": 0,
+                    "id": "a",
+                    "type": "function",
+                    "function": {"name": "s", "arguments": "[1]"},
+                }
+            ]
+        ),
+        chunk(finish_reason="tool_calls"),
+    ]
+    events = await drain(provider(lambda r: sse_response(chunks)))
+    assert events[0] == ToolCallComplete("a", "s", {}, invalid_arguments="[1]")
+
+
+async def _error_kind(handler: Handler) -> ModelProviderError:
+    with pytest.raises(ModelProviderError) as info:
+        await drain(provider(handler))
+    return info.value
+
+
+async def test_429_is_rate_limit_with_retry_after() -> None:
+    err = await _error_kind(
+        lambda r: httpx2.Response(
+            429, headers={"retry-after": "2"}, json={"error": {"message": "slow down"}}
+        )
+    )
+    assert err.kind is ModelErrorKind.RATE_LIMIT
+    assert err.retry_after == 2.0
+
+
+async def test_429_with_http_date_retry_after_falls_back_to_backoff() -> None:
+    err = await _error_kind(
+        lambda r: httpx2.Response(
+            429, headers={"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"}, json={"error": {}}
+        )
+    )
+    assert err.kind is ModelErrorKind.RATE_LIMIT
+    assert err.retry_after is None
+
+
+@pytest.mark.parametrize(
+    ("status", "kind"),
+    [
+        (500, ModelErrorKind.RETRYABLE),
+        (503, ModelErrorKind.RETRYABLE),
+        (400, ModelErrorKind.FATAL),
+        (401, ModelErrorKind.FATAL),
+    ],
+)
+async def test_status_codes_are_classified(status: int, kind: ModelErrorKind) -> None:
+    err = await _error_kind(lambda r: httpx2.Response(status, json={"error": {"message": "x"}}))
+    assert err.kind is kind
+
+
+async def test_timeout_before_any_output_is_retryable() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ReadTimeout("timed out", request=request)
+
+    err = await _error_kind(handler)
+    assert err.kind is ModelErrorKind.RETRYABLE
+
+
+async def test_connection_drop_mid_stream_is_stream_interrupted() -> None:
+    p = provider(lambda r: broken_response([chunk(content="部分")]))
+    seen: list[ModelEvent] = []
+
+    with pytest.raises(ModelProviderError) as info:
+        async for event in p.stream(REQ):
+            seen.append(event)
+
+    assert seen == [TextDelta("部分")]
+    assert info.value.kind is ModelErrorKind.STREAM_INTERRUPTED
+
+
+async def test_stream_without_finish_reason_is_stream_interrupted() -> None:
+    err = await _error_kind(lambda r: sse_response([chunk(content="half")]))
+    assert err.kind is ModelErrorKind.STREAM_INTERRUPTED
+
+
+def test_unknown_exceptions_are_not_swallowed() -> None:
+    with pytest.raises(TypeError):
+        classify(KeyError("bug"), started=False)
+
+
+def test_load_provider_config() -> None:
+    ds = load_provider_config(
+        "deepseek", {"DEEPSEEK_API_KEY": "sk-secret-123", "POLARIS_DEEPSEEK_MODEL": "m"}
+    )
+    assert ds.base_url == DEEPSEEK_BASE_URL
+    assert "sk-secret-123" not in repr(ds)
+
+    qwen = load_provider_config(
+        "qwen",
+        {
+            "DASHSCOPE_BASE_URL": "https://ws.example/compatible-mode/v1",
+            "DASHSCOPE_API_KEY": "k",
+            "POLARIS_QWEN_MODEL": "q",
+        },
+    )
+    assert qwen.model == "q"
+
+    with pytest.raises(ValueError, match="DASHSCOPE_BASE_URL"):
+        load_provider_config("qwen", {"DASHSCOPE_API_KEY": "k", "POLARIS_QWEN_MODEL": "q"})
+    with pytest.raises(ValueError, match="POLARIS_DEEPSEEK_MODEL"):
+        load_provider_config("deepseek", {"DEEPSEEK_API_KEY": "k"})
+    with pytest.raises(ValueError, match="unknown provider"):
+        load_provider_config("other", {})

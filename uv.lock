@@ -956,6 +956,7 @@ source = { editable = "." }
 dependencies = [
     { name = "alembic" },
     { name = "fastapi" },
+    { name = "httpx2" },
     { name = "langgraph" },
     { name = "langgraph-checkpoint-postgres" },
     { name = "mcp" },
@@ -981,6 +982,7 @@ dev = [
 requires-dist = [
     { name = "alembic", specifier = ">=1.20,<2" },
     { name = "fastapi", specifier = ">=0.168,<0.169" },
+    { name = "httpx2", specifier = ">=2.18,<3" },
     { name = "langgraph", specifier = ">=1.3.6,<1.4" },
     { name = "langgraph-checkpoint-postgres", specifier = ">=3.3,<4" },
     { name = "mcp", specifier = ">=2.4.1,<3" },
