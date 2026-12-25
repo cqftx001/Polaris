@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 import httpx2
 import openai
 from openai import AsyncOpenAI
+from pydantic import BaseModel, ConfigDict, InstanceOf, NonNegativeInt, ValidationError
 
 from polaris.core.messages import (
     AssistantMessage,
@@ -113,6 +114,48 @@ class _PartialCall:
     arguments: str = ""
 
 
+class _Wire(BaseModel):
+    """The parts of a stream chunk this provider reads.
+
+    The SDK does not validate chunks, so malformed ones are caught here instead of
+    failing somewhere later. ``InstanceOf[str]`` checks the type but accepts lone
+    surrogates, which the agent loop cleans up.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class _Function(_Wire):
+    name: InstanceOf[str] | None = None
+    arguments: InstanceOf[str] | None = None
+
+
+class _CallPart(_Wire):
+    index: NonNegativeInt | None = None
+    id: InstanceOf[str] | None = None
+    function: _Function | None = None
+
+
+class _Delta(_Wire):
+    content: InstanceOf[str] | None = None
+    tool_calls: list[_CallPart] | None = None
+
+
+class _Choice(_Wire):
+    delta: _Delta | None = None
+    finish_reason: InstanceOf[str] | None = None
+
+
+class _ChunkUsage(_Wire):
+    prompt_tokens: NonNegativeInt
+    completion_tokens: NonNegativeInt
+
+
+class _Chunk(_Wire):
+    choices: list[_Choice] | None = None
+    usage: _ChunkUsage | None = None
+
+
 def _reject_constant(name: str) -> None:
     raise ValueError(f"{name} is not valid JSON")
 
@@ -146,6 +189,12 @@ def classify(exc: BaseException, *, started: bool) -> ModelProviderError:
 
     ``started`` is True once any event was yielded; a connection failure after
     that point is a broken stream, which the gateway handles by redoing the call.
+
+    Unreadable response data is treated the same way: like a dropped connection it
+    is a fault of this one response, and a new call usually gets a clean one.
+
+    Anything else is a bug in our code, not a provider failure. It is raised as
+    ``TypeError`` and leaves the agent loop without a final run status.
     """
     if isinstance(exc, ModelProviderError):
         return exc
@@ -160,6 +209,10 @@ def classify(exc: BaseException, *, started: bool) -> ModelProviderError:
     if isinstance(exc, openai.APIError):
         kind = ModelErrorKind.STREAM_INTERRUPTED if started else ModelErrorKind.RETRYABLE
         return ModelProviderError(kind, f"{type(exc).__name__}: {exc}")
+    if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError, ValidationError)):
+        kind = ModelErrorKind.STREAM_INTERRUPTED if started else ModelErrorKind.RETRYABLE
+        # Only the type: these messages quote the response.
+        return ModelProviderError(kind, f"malformed response data ({type(exc).__name__})")
     raise TypeError(f"unexpected exception from provider: {exc!r}") from exc
 
 
@@ -174,7 +227,7 @@ class OpenAICompatProvider:
             http_client=http_client,
         )
 
-    async def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]:
+    async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
         started = False
         try:
             kwargs: dict[str, Any] = {
@@ -192,32 +245,34 @@ class OpenAICompatProvider:
             partials: dict[int, _PartialCall] = {}
             finish_reason: str | None = None
 
-            async for chunk in response:
-                if chunk.usage is not None:
-                    started = True
-                    yield Usage(chunk.usage.prompt_tokens, chunk.usage.completion_tokens)
-                if not chunk.choices:
-                    continue
-                choice = chunk.choices[0]
-                delta = choice.delta
-                if delta.content:
-                    started = True
-                    yield TextDelta(delta.content)
-                for tc in delta.tool_calls or []:
-                    started = True
-                    p = partials.setdefault(tc.index, _PartialCall())
-                    if tc.id:
-                        p.call_id = tc.id
-                    if tc.function is not None:
-                        if tc.function.name:
-                            p.name = tc.function.name
-                        if tc.function.arguments:
-                            p.arguments += tc.function.arguments
-                if choice.finish_reason is not None:
-                    finish_reason = choice.finish_reason
-                    for call in _finish_calls(partials):
-                        yield call
-                    partials.clear()
+            async with response:
+                async for raw in response:
+                    chunk = _Chunk.model_validate(raw)
+                    if chunk.usage is not None:
+                        started = True
+                        yield Usage(chunk.usage.prompt_tokens, chunk.usage.completion_tokens)
+                    if not chunk.choices:
+                        continue
+                    choice = chunk.choices[0]
+                    delta = choice.delta or _Delta()
+                    if delta.content:
+                        started = True
+                        yield TextDelta(delta.content)
+                    for tc in delta.tool_calls or []:
+                        started = True
+                        p = partials.setdefault(tc.index or 0, _PartialCall())
+                        if tc.id:
+                            p.call_id = tc.id
+                        if tc.function is not None:
+                            if tc.function.name:
+                                p.name = tc.function.name
+                            if tc.function.arguments:
+                                p.arguments += tc.function.arguments
+                    if choice.finish_reason is not None:
+                        finish_reason = choice.finish_reason
+                        for call in _finish_calls(partials):
+                            yield call
+                        partials.clear()
 
             if finish_reason is None:
                 raise ModelProviderError(

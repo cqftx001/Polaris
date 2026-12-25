@@ -12,20 +12,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from enum import StrEnum
 from typing import Any
 
 from pydantic import ValidationError
 
 from polaris.core.messages import ToolCall, ToolResult
+from polaris.core.text import storable
 from polaris.tools.registry import SideEffect, Tool, ToolContext, ToolOutput, ToolRegistry
 
 logger = logging.getLogger(__name__)
 
 _MAX_ERROR_CHARS = 2_000
 _RAW_ARGUMENTS_PREVIEW = 200
-_UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
 
 
 class ToolErrorCode(StrEnum):
@@ -111,13 +110,13 @@ class ToolExecutor:
 def _succeeded(tool: Tool[Any], call: ToolCall, ctx: ToolContext, raw: Any) -> ToolResult:
     try:
         output = ToolOutput(raw) if isinstance(raw, str) else raw
-        content, truncated = truncate(_storable(output.content), tool.max_output_chars)
+        content, truncated = truncate(storable(output.content), tool.max_output_chars)
         return ToolResult(
             call_id=call.id,
             name=call.name,
             status="ok",
             content=content,
-            data=_storable(output.data),
+            data=storable(output.data),
             truncated=truncated,
         )
     except Exception:
@@ -155,17 +154,6 @@ def _failed(
     return _error(call, code, message)
 
 
-def _storable(value: Any) -> Any:
-    """Replace characters that JSON or PostgreSQL cannot store: NUL and lone surrogates."""
-    if isinstance(value, str):
-        return _UNSTORABLE.sub("\ufffd", value)
-    if isinstance(value, list):
-        return [_storable(item) for item in value]
-    if isinstance(value, dict):
-        return {_storable(key): _storable(item) for key, item in value.items()}
-    return value
-
-
 def truncate(text: str, limit: int) -> tuple[str, bool]:
     """Keep the start and end of ``text`` within ``limit`` characters in total."""
     if len(text) <= limit:
@@ -185,7 +173,7 @@ def _describe(exc: ValidationError) -> str:
 
 
 def _error(call: ToolCall, code: ToolErrorCode, message: str) -> ToolResult:
-    content, truncated = truncate(_storable(message), _MAX_ERROR_CHARS)
+    content, truncated = truncate(storable(message), _MAX_ERROR_CHARS)
     return ToolResult(
         call_id=call.id,
         name=call.name,

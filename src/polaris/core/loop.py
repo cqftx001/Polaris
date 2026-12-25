@@ -15,11 +15,11 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from enum import StrEnum
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import UUID, uuid5
 
 from polaris.core.budget import (
@@ -40,6 +40,7 @@ from polaris.core.events import (
     ToolInvocationUpdated,
 )
 from polaris.core.messages import AssistantMessage, Message, ToolCall, ToolResult
+from polaris.core.text import storable
 from polaris.model.gateway import IncompleteResponse, ModelGateway, ModelResponse
 from polaris.model.types import (
     GatewayEvent,
@@ -67,8 +68,10 @@ class EventSink(Protocol):
     async def __call__(self, *payloads: EventPayload) -> None:
         """Record the payloads in order. Payloads passed together belong in one transaction.
 
-        An exception stops the run. Text events may be cancelled mid-write when a
-        model call is interrupted; all other events are not interrupted by the loop.
+        An exception stops the run. The user's cancel and the deadline never interrupt
+        a write: the loop waits for it to finish first. Only cancelling the asyncio
+        task (worker shutdown) can, and only for events other than streamed text.
+        Payloads hold no characters that JSON or PostgreSQL cannot store.
         """
         ...
 
@@ -82,7 +85,7 @@ class StopReason(StrEnum):
     OUTCOME_UNKNOWN = "outcome_unknown"  # detail: the tool name
     MODEL_ERROR = "model_error"  # detail: the ModelErrorKind
     EMPTY_RESPONSE = "empty_response"
-    OUTPUT_TRUNCATED = "output_truncated"  # the answer hit the output token limit
+    OUTPUT_TRUNCATED = "output_truncated"  # the response hit the output token limit
     CONTENT_FILTERED = "content_filtered"
     UNEXPECTED_FINISH = "unexpected_finish"  # detail: the provider's finish reason
 
@@ -204,7 +207,12 @@ class AgentLoop:
         task instead (worker shutdown) propagates and emits nothing, so the run
         stays RUNNING in the journal and recovery can pick it up (T1.6).
 
-        The caller moves the run to RUNNING; the loop emits the final status.
+        The caller moves the run to RUNNING; the loop emits the final status. An
+        exception from the sink, or a bug, propagates without a final status.
+
+        Pass a ``run_id`` to ``run()`` only once. Every call starts at step 1 with an
+        unused budget, so a second one would reuse the invocation ids of the first.
+        Resuming a run is added with recovery (T1.6).
         """
         run = _Run(
             run_id=run_id,
@@ -242,35 +250,38 @@ class AgentLoop:
 
             cost = self._pricing.cost(response.usage) if self._pricing else Decimal(0)
             run.usage = run.usage.add(steps=1, tokens=response.usage, cost_usd=cost)
-            calls = _with_unique_ids(response.tool_calls, step_no)
+            content = storable(response.content)
+            calls = _domain_calls(response.tool_calls, run.run_id, step_no)
             await run.emit(
                 ModelResponseRecorded(
                     step_no=step_no,
-                    content=response.content,
+                    content=content,
                     tool_calls=calls,
                     usage=response.usage,
-                    finish_reason=response.finish_reason,
+                    finish_reason=storable(response.finish_reason),
                 ),
                 *(
                     _update(run, step_no, index, call, InvocationStatus.PENDING)
                     for index, call in enumerate(calls)
                 ),
             )
-            if response.content or calls:
-                run.messages.append(AssistantMessage(content=response.content, tool_calls=calls))
-            if not calls:
-                run.text = response.content
-                return _check_answer(response)
-            if stop := await self._run_tools(run, step_no, calls):
+            if content or calls:
+                run.messages.append(AssistantMessage(content=content, tool_calls=calls))
+            stop = _check_complete(response)
+            if stop or not calls:
+                run.text = content
+            if calls:
+                stop = await self._run_tools(run, step_no, calls, stop)
+            if stop or not calls:
                 return stop
 
     async def _call_model(self, run: _Run, step_no: int) -> ModelResponse | _Stop:
         async def forward(event: GatewayEvent) -> None:
             match event:
                 case ModelTextDelta(text=text):
-                    await run.emit(TextDelta(step_no=step_no, text=text))
+                    await _finish_write(run.emit(TextDelta(step_no=step_no, text=storable(text))))
                 case StreamReset(attempt=attempt):
-                    await run.emit(TextReset(step_no=step_no, attempt=attempt))
+                    await _finish_write(run.emit(TextReset(step_no=step_no, attempt=attempt)))
 
         # The request gets its own list: run.messages keeps growing.
         request = ModelRequest(list(run.messages), self._executor.registry.definitions())
@@ -283,8 +294,18 @@ class AgentLoop:
                 timeout=max(0.0, remaining),
                 return_when=asyncio.FIRST_COMPLETED,
             )
-            if not call.done():
-                return _CANCELLED if run.cancel.is_set() else _over_budget(BudgetLimit.WALL_TIME)
+        finally:
+            interrupted = not call.done()
+            call.cancel()
+            cancelled.cancel()
+            await asyncio.wait({call, cancelled})
+        # Being interrupted explains any model error that arrives while shutting down.
+        if interrupted and (
+            call.cancelled()
+            or isinstance(call.exception(), (ModelProviderError, IncompleteResponse))
+        ):
+            return _CANCELLED if run.cancel.is_set() else _over_budget(BudgetLimit.WALL_TIME)
+        try:
             return call.result()
         except ModelProviderError as error:
             # Provider messages can quote request details, so only the kind is reported.
@@ -292,15 +313,11 @@ class AgentLoop:
             return _Stop(RunStatus.FAILED, StopReason.MODEL_ERROR, error.kind.value)
         except IncompleteResponse:
             return _Stop(RunStatus.FAILED, StopReason.MODEL_ERROR, "incomplete_response")
-        finally:
-            call.cancel()
-            cancelled.cancel()
-            await asyncio.gather(call, cancelled, return_exceptions=True)
 
     async def _run_tools(
-        self, run: _Run, step_no: int, calls: tuple[ToolCall, ...]
+        self, run: _Run, step_no: int, calls: tuple[ToolCall, ...], stop: _Stop | None
     ) -> _Stop | None:
-        stop: _Stop | None = None
+        """Answer every call. With ``stop`` already set, none of them is executed."""
         for index, call in enumerate(calls):
             stop = stop or run.stop_before_tool()
             if stop is None:
@@ -332,15 +349,42 @@ class AgentLoop:
         return stop
 
 
-def _with_unique_ids(calls: tuple[ToolCallComplete, ...], step_no: int) -> tuple[ToolCall, ...]:
-    """Replace empty and duplicate call ids, which providers and the history reject."""
-    taken = {call.call_id for call in calls}
+async def _finish_write(write: Coroutine[Any, Any, None]) -> None:
+    """Await a sink write. If cancelled meanwhile, let the write finish first."""
+    task = asyncio.create_task(write)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.wait({task})
+        if not task.cancelled() and (error := task.exception()):
+            raise error from None  # a failed write stops the run, cancelled or not
+        raise
+
+
+def _domain_calls(
+    calls: tuple[ToolCallComplete, ...], run_id: UUID, step_no: int
+) -> tuple[ToolCall, ...]:
+    """Clean up the calls and replace empty and duplicate ids.
+
+    Providers and the history reject such ids. New ids include part of the run id,
+    because the runs of a session share one history.
+    """
+    clean = [
+        replace(
+            call,
+            call_id=storable(call.call_id),
+            arguments=storable(call.arguments),
+            invalid_arguments=storable(call.invalid_arguments),
+        )
+        for call in calls
+    ]
+    taken = {call.call_id for call in clean}
     seen: set[str] = set()
     fixed: list[ToolCall] = []
-    for index, call in enumerate(calls):
+    for index, call in enumerate(clean):
         call_id = call.call_id
         if not call_id or call_id in seen:
-            call_id = f"call_{step_no}_{index}"
+            call_id = f"call_{run_id.hex[-12:]}_{step_no}_{index}"
             while call_id in taken:
                 call_id += "_"
             taken.add(call_id)
@@ -349,19 +393,24 @@ def _with_unique_ids(calls: tuple[ToolCallComplete, ...], step_no: int) -> tuple
     return tuple(fixed)
 
 
-def _check_answer(response: ModelResponse) -> _Stop | None:
-    """A response without tool calls is an answer only if it is complete."""
+def _check_complete(response: ModelResponse) -> _Stop | None:
+    """Only a response the model finished may count as an answer or run tools.
+
+    A cut-off call can look complete: without any argument text it parses as ``{}``.
+    """
     match response.finish_reason:
         case "length":
             return _Stop(RunStatus.FAILED, StopReason.OUTPUT_TRUNCATED)
         case "content_filter":
             return _Stop(RunStatus.FAILED, StopReason.CONTENT_FILTERED)
+        case "stop" | "tool_calls" if response.tool_calls:
+            return None
         case "stop":
             if response.content.strip():
                 return None
             return _Stop(RunStatus.FAILED, StopReason.EMPTY_RESPONSE)
         case other:
-            return _Stop(RunStatus.FAILED, StopReason.UNEXPECTED_FINISH, other)
+            return _Stop(RunStatus.FAILED, StopReason.UNEXPECTED_FINISH, storable(other))
 
 
 def _refused(call: ToolCall, code: ToolErrorCode, message: str) -> ToolResult:

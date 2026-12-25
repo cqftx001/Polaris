@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -26,7 +26,14 @@ from polaris.core.messages import ToolCall as DomainCall
 from polaris.model.gateway import ModelGateway
 from polaris.model.mock import Delay, EmitUsage, Fail, MockProvider, Text, ToolCall, Turn
 from polaris.model.provider import ModelProvider
-from polaris.model.types import Finish, ModelErrorKind, ModelEvent, ModelRequest, ToolCallComplete
+from polaris.model.types import (
+    Finish,
+    ModelErrorKind,
+    ModelEvent,
+    ModelProviderError,
+    ModelRequest,
+    ToolCallComplete,
+)
 from polaris.model.types import TextDelta as ModelText
 from polaris.tools.executor import ToolExecutor
 from polaris.tools.registry import SideEffect, Tool, ToolArgs, ToolContext, ToolRegistry
@@ -45,7 +52,7 @@ class RawProvider:
     def __init__(self, *turns: Sequence[ModelEvent]):
         self._turns = iter(turns)
 
-    async def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]:
+    async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
         for event in next(self._turns):
             yield event
 
@@ -74,6 +81,8 @@ class Harness:
         return f"saw {args.q}"
 
     async def crash(self, args: Args, ctx: ToolContext) -> str:
+        if self.cancel_in_tool:
+            self.cancel.set()
         raise RuntimeError("connection lost after sending")
 
     async def run(
@@ -84,6 +93,7 @@ class Harness:
         pricing: Pricing | None = None,
         repeats: RepeatPolicy | None = None,
         history: Sequence[Message] = (QUESTION,),
+        run_id: UUID = RUN_ID,
     ) -> RunOutcome:
         async def no_sleep(seconds: float) -> None:
             pass
@@ -103,7 +113,7 @@ class Harness:
             clock=lambda: self.now,
         )
         outcome = await loop.run(
-            RUN_ID, history, budget=budget or Budget(), emit=self.emit, cancel=self.cancel
+            run_id, history, budget=budget or Budget(), emit=self.emit, cancel=self.cancel
         )
         self.check_invariants(outcome, history)
         return outcome
@@ -471,8 +481,9 @@ async def test_incomplete_answers_are_never_a_success(
 
 
 async def test_empty_and_duplicate_call_ids_are_repaired() -> None:
+    taken = f"call_{RUN_ID.hex[-12:]}_1_1"  # what the second call would be renamed to
     calls = [
-        ToolCallComplete(i, "look", {"q": str(n)}) for n, i in enumerate(["a", "a", "", "call_1_1"])
+        ToolCallComplete(i, "look", {"q": str(n)}) for n, i in enumerate(["a", "a", "", taken])
     ]
     h = Harness()
     outcome = await h.run(
@@ -480,7 +491,8 @@ async def test_empty_and_duplicate_call_ids_are_repaired() -> None:
     )
     assert outcome.status is RunStatus.SUCCEEDED
     ids = [m.tool_call_id for m in tool_messages(outcome)]
-    assert ids == ["a", "call_1_1_", "call_1_2", "call_1_1"]
+    run = RUN_ID.hex[-12:]
+    assert ids == ["a", f"call_{run}_1_1_", f"call_{run}_1_2", taken]
     assert [m.content for m in tool_messages(outcome)] == ["saw 0", "saw 1", "saw 2", "saw 3"]
 
 
@@ -488,7 +500,7 @@ async def test_an_interrupted_model_call_is_cleaned_up_before_the_run_returns() 
     closed = False
 
     class SlowToClose:
-        async def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]:
+        async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
             nonlocal closed
             try:
                 await asyncio.sleep(60)
@@ -498,7 +510,7 @@ async def test_an_interrupted_model_call_is_cleaned_up_before_the_run_returns() 
                 closed = True
 
     async with asyncio.timeout(5):
-        await Harness().run(SlowToClose(), budget=Budget(max_wall_seconds=0.02))
+        await Harness().run(SlowToClose(), budget=Budget(max_wall_seconds=0.1))
     assert closed
 
 
@@ -523,3 +535,180 @@ async def test_tool_results_map_to_invocation_states(
     outcome = await loop.run(RUN_ID, [QUESTION], budget=Budget(), emit=h.emit)
     h.check_invariants(outcome, [QUESTION])
     assert h.updates()[-1].status is status
+
+
+async def test_repaired_ids_differ_between_runs_of_one_session() -> None:
+    def turns() -> RawProvider:
+        return RawProvider(
+            [ToolCallComplete("", "look", {}), Finish("tool_calls")],
+            [ModelText("ok"), Finish("stop")],
+        )
+
+    first = await Harness().run(turns(), run_id=UUID(int=1))
+    second = await Harness().run(turns(), run_id=UUID(int=2), history=first.messages)
+    ids = [m.tool_call_id for m in tool_messages(second)]
+    assert len(ids) == len(set(ids)) == 2
+
+
+# --- incomplete responses with tool calls ---
+
+
+@pytest.mark.parametrize(
+    ("finish", "reason", "detail"),
+    [
+        ("length", StopReason.OUTPUT_TRUNCATED, None),
+        ("content_filter", StopReason.CONTENT_FILTERED, None),
+        ("overloaded", StopReason.UNEXPECTED_FINISH, "overloaded"),
+    ],
+)
+async def test_calls_from_an_incomplete_response_never_run(
+    finish: str, reason: StopReason, detail: str | None
+) -> None:
+    h = Harness()
+    calls = [ToolCallComplete("a", "look", {}), ToolCallComplete("b", "look", {"q": "x"})]
+    outcome = await h.run(RawProvider([ModelText("let me"), *calls, Finish(finish)]))
+    assert ending(outcome) == (RunStatus.FAILED, reason, detail)
+    assert h.ran == []
+    assert [e.result.error_code for e in h.updates() if e.result] == ["not_executed"] * 2
+    assert outcome.text == "let me"
+
+
+async def test_calls_run_when_the_provider_finishes_with_stop() -> None:
+    h = Harness()
+    call = ToolCallComplete("a", "look", {"q": "x"})
+    outcome = await h.run(RawProvider([call, Finish("stop")], [ModelText("ok"), Finish("stop")]))
+    assert outcome.status is RunStatus.SUCCEEDED
+    assert h.ran == ["ran x"]
+
+
+# --- interrupting a model call ---
+
+
+class SlowSink(Harness):
+    """The first text write is still running when the run is interrupted."""
+
+    budget_only = False  # interrupted by the deadline instead of a cancel
+    written = False
+    error: Exception | None = None
+
+    async def emit(self, *payloads: EventPayload) -> None:
+        if isinstance(payloads[0], TextDelta):
+            if not self.budget_only:
+                self.cancel.set()
+            await asyncio.sleep(0.3 if self.budget_only else 0.05)
+            if self.error:
+                raise self.error
+            self.written = True
+        await super().emit(*payloads)
+
+
+@pytest.mark.parametrize("budget_only", [False, True])
+async def test_a_text_write_finishes_before_the_interruption(budget_only: bool) -> None:
+    h = SlowSink()
+    h.budget_only = budget_only
+    limit = Budget(max_wall_seconds=0.1) if budget_only else Budget()
+    outcome = await h.run([[Text("abcd", chunk_size=2)]], budget=limit)
+    assert outcome.reason is (StopReason.BUDGET if budget_only else StopReason.CANCELLED)
+    assert h.written
+    assert [e for e in h.timeline if isinstance(e, TextDelta)] == [TextDelta(step_no=1, text="ab")]
+
+
+async def test_a_write_that_fails_during_the_interruption_is_not_hidden() -> None:
+    h = SlowSink()
+    h.error = OSError("database is down")
+    with pytest.raises(OSError):
+        await h.run([[Text("a")]])
+
+
+async def test_cancel_wins_over_a_model_error_raised_while_closing() -> None:
+    h = Harness()
+
+    class BadClose:
+        async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
+            h.cancel.set()
+            try:
+                await asyncio.sleep(60)
+                yield Finish("stop")
+            except asyncio.CancelledError:
+                raise ModelProviderError(ModelErrorKind.FATAL, "closing failed") from None
+
+    async with asyncio.timeout(5):
+        outcome = await h.run(BadClose())
+    assert outcome.status is RunStatus.CANCELLED
+
+
+# --- stored text ---
+
+
+async def test_unstorable_characters_are_replaced_before_events_and_tools() -> None:
+    bad, good = "a\x00b\ud800", "a\ufffdb\ufffd"
+    h = Harness()
+    outcome = await h.run(
+        RawProvider(
+            [
+                ModelText(bad),
+                ToolCallComplete(bad, "look", {"q": bad}),
+                ToolCallComplete("c2", "look", {}, invalid_arguments=bad),
+                Finish("tool_calls"),
+            ],
+            [ModelText(bad), Finish("stop")],
+        )
+    )
+    assert h.ran == [f"ran {good}"]
+    assert outcome.text == good
+    assert h.timeline[0] == TextDelta(step_no=1, text=good)
+    recorded = next(e for e in h.timeline if isinstance(e, ModelResponseRecorded))
+    assert recorded.content == good
+    first, second = recorded.tool_calls
+    assert (first.id, first.arguments, second.invalid_arguments) == (good, {"q": good}, good)
+    for event in h.timeline:
+        if not isinstance(event, str):
+            assert "\\u0000" not in event.model_dump_json()
+
+
+async def test_ids_that_become_equal_after_cleaning_are_repaired() -> None:
+    calls = [ToolCallComplete(i, "look", {"q": i[0]}) for i in ("a\x00", "a\ud800")]
+    outcome = await Harness().run(
+        RawProvider([*calls, Finish("tool_calls")], [ModelText("ok"), Finish("stop")])
+    )
+    assert outcome.status is RunStatus.SUCCEEDED
+
+
+# --- gaps found by the review ---
+
+
+async def test_the_model_deadline_counts_time_already_used() -> None:
+    h = Harness(tool_seconds=59.95)
+    async with asyncio.timeout(5):
+        outcome = await h.run([[look()], [Delay(60)]], budget=Budget(max_wall_seconds=60))
+    assert ending(outcome) == (RunStatus.FAILED, StopReason.BUDGET, "wall_time")
+
+
+async def test_different_tools_or_bad_arguments_are_not_repeats() -> None:
+    def broken(raw: str, call_id: str) -> ToolCallComplete:
+        return ToolCallComplete(call_id, "look", {}, invalid_arguments=raw)
+
+    calls = [
+        ToolCallComplete("a", "look", {}),
+        ToolCallComplete("b", "other", {}),
+        broken("{", "c"),
+        broken("[", "d"),
+    ]
+    h = Harness()
+    await h.run(
+        RawProvider([*calls, Finish("tool_calls")], [ModelText("ok"), Finish("stop")]),
+        repeats=RepeatPolicy(refuse_after=1, stop_after=1),
+    )
+    assert [e.result.error_code for e in h.updates() if e.result] == [
+        None,
+        "unknown_tool",
+        "invalid_arguments",
+        "invalid_arguments",
+    ]
+
+
+async def test_a_later_cancel_does_not_hide_an_unknown_side_effect() -> None:
+    h = Harness(cancel_in_tool=True)
+    outcome = await h.run([[ToolCall("send"), look()]])
+    assert h.cancel.is_set()
+    assert outcome.status is RunStatus.NEEDS_ATTENTION

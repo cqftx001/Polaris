@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 
 import httpx2
 import pytest
@@ -171,12 +171,36 @@ async def test_gives_up_after_max_attempts_with_last_error() -> None:
 
 async def test_incomplete_stream_is_an_error() -> None:
     class NoFinish:
-        async def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]:
+        async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
             yield TextDelta("x")
 
     gw = ModelGateway(NoFinish(), sleep=FakeSleep())
     with pytest.raises(IncompleteResponse):
         await gw.complete(REQ)
+
+
+async def test_streams_are_closed_as_soon_as_the_consumer_stops() -> None:
+    closed: list[str] = []
+
+    class Tracked:
+        async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
+            try:
+                yield TextDelta("x")
+                yield Finish("stop")
+                yield TextDelta("never read")
+            finally:
+                closed.append("provider")
+
+    async def fail(event: GatewayEvent) -> None:
+        raise OSError("sink failed")
+
+    gw = ModelGateway(Tracked(), sleep=FakeSleep())
+    assert (await gw.complete(REQ)).content == "x"
+    assert closed == ["provider"]
+    # Keeping the exception keeps its frames alive, so garbage collection cannot help.
+    with pytest.raises(OSError) as info:
+        await gw.complete(REQ, fail)
+    assert closed == ["provider"] * 2, info
 
 
 def test_policy_validation() -> None:

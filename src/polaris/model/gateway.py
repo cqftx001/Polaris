@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import random
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import aclosing
 from dataclasses import dataclass
 
 from polaris.core.budget import TokenUsage
@@ -78,13 +79,14 @@ class ModelGateway:
         self._sleep = sleep
         self._rng = rng
 
-    async def stream(self, request: ModelRequest) -> AsyncIterator[GatewayEvent]:
+    async def stream(self, request: ModelRequest) -> AsyncGenerator[GatewayEvent, None]:
         for attempt in range(1, self._policy.max_attempts + 1):
             emitted = False
             try:
-                async for event in self._provider.stream(request):
-                    emitted = True
-                    yield event
+                async with aclosing(self._provider.stream(request)) as events:
+                    async for event in events:
+                        emitted = True
+                        yield event
                 return
             except ModelProviderError as error:
                 if not error.retryable or attempt == self._policy.max_attempts:
@@ -106,18 +108,19 @@ class ModelGateway:
         calls: list[ToolCallComplete] = []
         usage = TokenUsage()
         attempts = 1
-        async for event in self.stream(request):
-            if on_event is not None:
-                await on_event(event)
-            match event:
-                case StreamReset(attempt=attempt):
-                    text, calls, usage, attempts = [], [], TokenUsage(), attempt
-                case TextDelta(text=t):
-                    text.append(t)
-                case ToolCallComplete():
-                    calls.append(event)
-                case Usage(input_tokens=i, output_tokens=o):
-                    usage = TokenUsage(input_tokens=i, output_tokens=o)
-                case Finish(reason=reason):
-                    return ModelResponse("".join(text), tuple(calls), usage, reason, attempts)
+        async with aclosing(self.stream(request)) as events:
+            async for event in events:
+                if on_event is not None:
+                    await on_event(event)
+                match event:
+                    case StreamReset(attempt=attempt):
+                        text, calls, usage, attempts = [], [], TokenUsage(), attempt
+                    case TextDelta(text=t):
+                        text.append(t)
+                    case ToolCallComplete():
+                        calls.append(event)
+                    case Usage(input_tokens=i, output_tokens=o):
+                        usage = TokenUsage(input_tokens=i, output_tokens=o)
+                    case Finish(reason=reason):
+                        return ModelResponse("".join(text), tuple(calls), usage, reason, attempts)
         raise IncompleteResponse("model stream ended without a finish event")
