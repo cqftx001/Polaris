@@ -296,6 +296,8 @@ class Worker:
                     known.status,
                     starts=known.attempts,
                 )
+            if response.step_no in progress.continued:
+                tracing.replayed_continuation(response.step_no)
 
     async def _retry_later(self, run_id: UUID, queue: asyncio.Queue[UUID]) -> None:
         try:

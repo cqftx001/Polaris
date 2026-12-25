@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import io
 import json
 import logging
@@ -115,6 +116,26 @@ def test_other_libraries(written: Callable[[], str]) -> None:
         '1.2.3.4:5 - "GET /v1/runs HTTP/1.1" 200',
     ]
     assert len(messages) == 5
+
+
+def test_other_libraries_on_a_single_line(written: Callable[[], str]) -> None:
+    from opentelemetry.util.re import parse_env_headers
+
+    parse_env_headers(f"Authorization: Bearer {SECRET}", liberal=True)
+    logging.getLogger("some.library").warning("%s failed with %d for %s", "It", 401, SECRET)
+    warnings.warn(f"unexpected value {SECRET}", stacklevel=1)
+    text = written()
+    assert SECRET not in text
+    messages = [json.loads(line)["message"] for line in text.splitlines()]
+    assert len(messages) == 3
+    assert "401" in messages[1]
+    assert messages[2].endswith(": UserWarning")
+    assert "test_logs.py:" in messages[2]
+
+
+def test_a_system_error_says_which(written: Callable[[], str]) -> None:
+    logging.getLogger("uvicorn.error").error(OSError(errno.EADDRINUSE, SECRET))  # as uvicorn does
+    assert json.loads(written())["message"] == "OSError EADDRINUSE"
 
 
 def test_settings() -> None:

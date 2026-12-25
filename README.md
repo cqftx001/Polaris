@@ -113,6 +113,7 @@ execution only read back from the database appears as `polaris.replayed.*` event
 
 Neither logs nor traces contain messages, prompts, tool arguments, results, notes or keys. Of
 an exception they have the type, and the logs also the lines of code it passed through, but
-never its text. Names of tools, hooks and models do appear.
+never its text. Texts that other libraries put into their messages are replaced by `...`. Names
+of tools, hooks and models do appear.
 
 Verified dependency versions and APIs are recorded in [docs/dependencies.md](docs/dependencies.md).

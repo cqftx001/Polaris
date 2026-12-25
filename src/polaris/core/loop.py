@@ -384,8 +384,8 @@ class AgentLoop:
                 if isinstance(answered, _Stop):
                     return answered
                 finished, stop = await self._finish_step(run, answered)
-            if finished and (stop or not await self._goes_on(run, answered)):
-                return stop
+                if finished and (stop or not await self._goes_on(run, answered)):
+                    return stop
 
     async def _ask_model(self, run: _Run, step_no: int) -> ModelResponseRecorded | _Stop:
         """Returns the response once it is stored."""

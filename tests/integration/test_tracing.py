@@ -484,6 +484,27 @@ async def test_no_content_in_spans_and_logs(setup: Setup, spans: Spans, log: Spa
 # --- the real process ---
 
 
+async def test_a_start_that_fails_says_why(new_database: Callable[..., str]) -> None:
+    process = await start_entry_point(f"postgres://user:{SECRET}@host/db", free_port())
+    _, output = await asyncio.wait_for(process.communicate(), 20)
+    lines = [json.loads(line) for line in output.splitlines()]
+    assert SECRET not in output.decode()
+    [why] = [line for line in lines if line["logger"] == "polaris.api.app"]
+    assert why["error"].startswith("NoSuchModuleError")
+    assert why["error_at"]
+
+
+async def ask_for_a_websocket(port: int) -> None:
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(
+        f"GET /v1/runs?token={SECRET} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade, close\r\n"
+        "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n".encode()
+    )
+    await reader.readline()
+    writer.close()
+
+
 class Stub:
     """An HTTP server for the traces, and for the model, which it refuses."""
 
@@ -551,6 +572,7 @@ async def test_the_server_exports_and_stops_in_time(
         run_id = await api.ask(SECRET)
         await api.wait(run_id, "failed")
         await api.call("GET", f"/v1/runs/{run_id}?token={SECRET}")
+        await ask_for_a_websocket(port)
         if hang:
             await asyncio.wait_for(stub.asked.wait(), 10)
         began = clock()

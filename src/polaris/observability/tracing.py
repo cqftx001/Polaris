@@ -127,6 +127,11 @@ def replayed_step(step_no: int, usage: TokenUsage, finish_reason: str | None) ->
     )
 
 
+def replayed_continuation(step_no: int) -> None:
+    """A Stop hook of an earlier execution did not accept the answer of this step."""
+    _event(_current.get(), "polaris.replayed.continued", {"polaris.step": step_no})
+
+
 def replayed_call(
     tool: str | None, step_no: int, invocation_id: UUID, status: InvocationStatus, *, starts: int
 ) -> None:

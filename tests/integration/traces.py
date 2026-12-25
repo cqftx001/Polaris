@@ -51,6 +51,7 @@ class Trace:
         self.timeline: list[tuple[Any, ...]] = []
         self.status: tuple[str, str | None] | None = None
         self.tainted = False
+        self.continued: set[int] = set()  # steps whose answer a Stop hook did not accept
         self.usage: tuple[int, int, int, int] | None = None
         self._read()
 
@@ -111,6 +112,8 @@ class Trace:
                 self.timeline.append(("run", status))
         if name == "polaris.continued":
             self.timeline.append(("continued", found["polaris.step"]))
+        if name in {"polaris.continued", "polaris.replayed.continued"}:
+            self.continued.add(found["polaris.step"])
         if name == "polaris.taint" or found.get("polaris.run.tainted"):
             self.tainted = True
         if "polaris.run.steps" in found:

@@ -21,7 +21,7 @@ import pytest
 from sqlalchemy import text
 
 from polaris.core.budget import Budget
-from polaris.core.events import InvocationStatus, RunStatus, TextDelta, TextReset
+from polaris.core.events import InvocationStatus, RunContinued, RunStatus, TextDelta, TextReset
 from polaris.core.journal import InvocationRecord, Journal, RunRecord
 from polaris.core.messages import Message, UserMessage
 from polaris.core.sessions import Sessions
@@ -49,6 +49,7 @@ class Stored:
     invocations: list[InvocationRecord]
     texts: dict[int, str]  # per step, as a client shows it after replaying all events
     seqs: list[int]
+    continued: set[int]  # steps after which a Stop hook made the run go on
     history: list[Message]  # what the run added to its session
 
     def result(self) -> tuple[Any, ...]:
@@ -147,6 +148,9 @@ class Case:
                 invocations=await journal.invocations(RUN_ID, user_id=None),
                 texts=texts,
                 seqs=[event.seq for event in events],
+                continued={
+                    e.payload.step_no for e in events if isinstance(e.payload, RunContinued)
+                },
                 history=[stored.message for stored in history],
             )
 
@@ -217,6 +221,7 @@ class Case:
             assert closed <= trace.calls.keys()
         else:
             assert (trace.steps, trace.calls) == (steps, calls)
+            assert trace.continued == after.continued
         if before.run.status != after.run.status:  # otherwise the kill came after the end
             assert trace.status == (after.run.status.value, after.run.status_reason)
         assert len(trace.named("chat")) <= len(self.lines("model_calls"))

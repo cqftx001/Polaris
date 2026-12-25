@@ -7,8 +7,10 @@ log shows only the type and the lines of code it passed through, whoever logs it
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
+import re
 import sys
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -20,6 +22,7 @@ FORMATS = ("json", "plain")
 LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 
 _MAX_FRAMES = 8
+_WARNING = re.compile(r".*?:\d+: \w+(?=:)")  # file, line and category
 _context: ContextVar[Mapping[str, object]] = ContextVar("log_context", default={})  # noqa: B039
 
 
@@ -86,13 +89,17 @@ def _time(record: logging.LogRecord) -> str:
 
 def _message(record: logging.LogRecord) -> str:
     args = record.args
+    if record.name == "py.warnings":  # the text of a warning can quote a value
+        found = _WARNING.match(record.getMessage())
+        return found[0] if found else "a Python warning"
     if record.name == "uvicorn.access" and isinstance(args, tuple) and len(args) == 5:
         path = str(args[2]).partition("?")[0]  # a client can put anything in the query
         args = (*args[:2], path, *args[3:])
+    clean = _harmless if _part_of(record, "polaris", "uvicorn") else _hidden
     if isinstance(args, Mapping):
-        args = {name: _harmless(value) for name, value in args.items()}
+        args = {name: clean(value) for name, value in args.items()}
     elif args:
-        args = tuple(_harmless(value) for value in args)
+        args = tuple(clean(value) for value in args)
     message = str(_harmless(record.msg))
     if args:
         try:
@@ -111,6 +118,13 @@ def _harmless(value: object) -> object:
     return describe(value) if isinstance(value, BaseException) else value
 
 
+def _hidden(value: object) -> object:
+    """For libraries: OpenTelemetry, for one, logs a header it cannot parse, with the key."""
+    if value is None or isinstance(value, int | float | BaseException):
+        return _harmless(value)
+    return "..."
+
+
 def _error(record: logging.LogRecord) -> dict[str, object]:
     error = record.exc_info[1] if record.exc_info else None
     if error is None:
@@ -126,6 +140,8 @@ def _error(record: logging.LogRecord) -> dict[str, object]:
 def describe(error: BaseException) -> str:
     """The type of the error and of what caused it."""
     name = type(error).__name__
+    if isinstance(error, OSError) and error.errno and error.errno in errno.errorcode:
+        name += f" {errno.errorcode[error.errno]}"  # e.g. EADDRINUSE
     if isinstance(error, BaseExceptionGroup):
         name += f"({', '.join(describe(each) for each in error.exceptions)})"
     cause: Any = error.__cause__

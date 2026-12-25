@@ -12,7 +12,7 @@ from datetime import timedelta
 import uvicorn
 from fastapi import FastAPI
 from fastapi.telemetry import TelemetryConfig
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import InterfaceError, OperationalError
 from uvicorn.protocols.http.h11_impl import H11Protocol
 
 from polaris.api.auth import Authenticator
@@ -50,24 +50,28 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        engine = create_engine(database_url)
-        service = Service(engine, loop, stream_options=options, approval_ttl=approval_ttl)
-        app.state.service = service
+        # uvicorn only gets the traceback as text, of which the log keeps nothing.
         try:
+            engine = create_engine(database_url)
+            service = Service(engine, loop, stream_options=options, approval_ttl=approval_ttl)
+            app.state.service = service
             try:
                 await service.start()
-            except (CannotStart, WorkerAlreadyRunning) as error:
-                logger.critical("cannot start: %s", str(error))  # the text is our own
-                raise
-            except (SQLAlchemyError, OSError) as error:
-                logger.critical("cannot start: the database does not answer (%s)", error)
-                raise
-            yield
-        finally:
-            await service.stop()
-            await engine.dispose()
-            if on_stop:
-                await on_stop()
+                yield
+            finally:
+                await service.stop()
+                await engine.dispose()
+                if on_stop:
+                    await on_stop()
+        except (CannotStart, WorkerAlreadyRunning) as error:
+            logger.critical("cannot start: %s", str(error))  # the text is our own
+            raise
+        except (OperationalError, InterfaceError):
+            logger.critical("the database does not answer", exc_info=True)
+            raise
+        except Exception:
+            logger.critical("the server could not start or stop properly", exc_info=True)
+            raise
 
     # FastAPI has telemetry of its own, which an environment variable can switch on. It
     # would export the messages of exceptions.
@@ -141,6 +145,7 @@ class Server(uvicorn.Server):
                 http=type("Connection", (Connection,), {"write_timeout_s": timeout}),
                 timeout_graceful_shutdown=_SHUTDOWN_TIMEOUT_S,
                 log_config=None,  # see observability.logs
+                ws="none",  # there are no WebSockets here, and uvicorn logs their whole URL
             )
         )
         self._app = app
