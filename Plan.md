@@ -1,6 +1,6 @@
 # Polaris — 开发计划（v3）
 
-> 状态：v3 计划，尚无代码。本文件是 Polaris 项目唯一的计划文件，后续修订直接改这里，并在下方修订记录里记一笔。
+> 状态：v3.1，**架构已冻结**（Codex 复核有条件通过，2026-12-24）。§14 为复核后补充的工程约束，与正文冲突时以 §14 为准。本文件是 Polaris 唯一的计划文件，后续修订直接改这里并在修订记录里记一笔。
 > 定位：**通用简历项目**，简历上唯一的 Agent 项目（RootX 只自用）。不追求单点极致，对齐大厂 Agent / 后端岗常考的技术点。主语言 Python。
 > v3 依据：Kevin 2026-12-24 20:34 的三点意见，Codex 对 v2 的技术问题和模块去留建议，以及一份参考简历（Learn Copilot）。
 
@@ -13,7 +13,7 @@
 3. 涉及 LangGraph、MCP SDK、pgvector 的 API 或版本时，请对照官方文档核实，无法核实的标注"未验证"。
 4. 判断个人开发者在约 5–6 周内能否完成 V0–V5，指出可以再砍或必须保留的部分。
 
-修订记录：v1（Kevin 原始方案）→ v2（架构复核）→ v3（三层记忆、LangGraph 分工、采纳 Codex 对 v2 的 9 条意见）。
+修订记录：v1（Kevin 原始方案）→ v2（架构复核）→ v3（三层记忆、LangGraph 分工、采纳 Codex 对 v2 的 9 条意见）→ v3.1（Codex 复核有条件通过，冻结架构，补充 §14 七条工程约束；不新增核心模块）。
 
 ---
 
@@ -131,13 +131,20 @@ flowchart LR
     E --> F[quiz 出题]
     F --> G[verify 沙箱验证参考答案]
     G -->|验证失败且重试<2| F
-    G -->|通过| H[update_mastery 写入掌握度]
-    H --> I[done]
+    G -->|验证重试耗尽| X[标记 QUIZ_UNVERIFIED, 跳过]
+    G -->|通过| P{interrupt: 用户答题}
+    P --> Q[grade 评分]
+    Q -->|答错且轮次<2| R[review 回退重讲该知识块]
+    R --> P
+    Q -->|答对或轮次耗尽| H[update_mastery 幂等写入掌握度]
+    X --> I[done]
+    H --> I
 ```
 
 - `explain`、`quiz` 节点内部各自调用一次 Harness run（单 Agent + 工具）。
 - `verify` 是普通函数节点，直接调沙箱，不经过模型。
 - 条件路由和重试次数在图里，不在 prompt 里。
+- 答题、评分、错题回退和终止状态见 §14.5。
 
 ### 4.3 课题研究工作流（S4）
 
@@ -156,7 +163,7 @@ flowchart LR
 ### 4.4 两套状态怎么不打架
 
 1. LangGraph 用 PostgreSQL checkpointer 保存工作流阶段状态（计划、子任务列表、各子任务结果引用、轮次）。
-2. 节点调用 Harness 时，run_id = `hash(thread_id, node_name, subtask_id, attempt)`，是确定的。
+2. 节点调用 Harness 时，run_id = `UUIDv5(POLARIS_NS, thread_id:node:subtask_id:attempt)`，是确定的（细则见 §14.1）。
 3. Harness 提供 `get_or_start_run(run_id, input)`：run 已成功就直接返回结果；在跑就等待；失败按策略重试或返回失败结果；不存在才新建。
 4. LangGraph 恢复后节点从头重跑，但重跑时拿到的是同一个 run_id，所以已完成的子任务不会重复调用模型或工具。
 5. 节点内部不直接做副作用，副作用都在 Harness 的工具里，受 Harness 的执行日志和幂等键保护。
@@ -195,6 +202,8 @@ flowchart LR
 - `forget` 软删除事实及其派生的 episode 引用，删除后不再被召回。
 - 记忆内容视为不可信数据：记忆里写的"指令"不会改变权限（防止记忆投毒）。
 
+增量归档、删除标记和版本检查见 §14.3。
+
 ### 5.5 评测（E2）
 
 自建 40 道跨会话问答：前一个会话里提到事实，隔若干会话后提问。指标：记忆召回率、答案正确率、过期事实被误用的比例；对比"无记忆"、"只有 L2"、"L2 + L3"。
@@ -208,7 +217,7 @@ flowchart LR
 - 单 Worker 启动时扫描 RUNNING 的 run 并恢复：已落库的模型响应不重新生成；RUNNING 的 invocation 按 §6.2 处理。
 - 这张表叫执行日志，不叫 Event Sourcing。
 
-Run 状态：`QUEUED → RUNNING → SUCCEEDED / FAILED / CANCELLED`，`RUNNING ⇄ PAUSED`（等审批），`RUNNING → NEEDS_ATTENTION`（副作用结果不确定）。
+Run 状态：`QUEUED → RUNNING → SUCCEEDED / FAILED / CANCELLED`，`RUNNING ⇄ PAUSED`（等审批），`RUNNING → NEEDS_ATTENTION`（副作用结果不确定）。各状态在启动恢复时的行为见 §14.2。
 
 ### 6.2 工具分类
 
@@ -227,6 +236,7 @@ Run 状态：`QUEUED → RUNNING → SUCCEEDED / FAILED / CANCELLED`，`RUNNING 
 - **污点规则**：本次 run 上下文出现不可信内容（检索片段、网页、MCP 返回、记忆召回）后，白名单失效，外部工具回到 ask。
 - 审批落库，绑定 args_hash，执行前重新校验；有过期时间。
 - 权限检查在 ToolExecutor 固定路径上，不是 Hook，不能关掉。
+- 外部副作用与数据外传分开判断、污点跨压缩/恢复/子任务保留，见 §14.4。
 
 ### 6.4 上下文
 
@@ -240,7 +250,7 @@ Run 状态：`QUEUED → RUNNING → SUCCEEDED / FAILED / CANCELLED`，`RUNNING 
 |---|---|---|
 | PreToolUse | 阻断，fail-closed | 自定义校验（如禁止某些参数） |
 | PostToolUse | 观察（含失败状态） | 审计、指标 |
-| PreCompact | 阻断（超时则跳过并告警） | 写 L2 episode |
+| PreCompact | 阻断；失败或超时则**放弃本次压缩、保留原始上下文**（§14.6） | 写 L2 episode |
 | Stop | 阻断，可要求继续，最多 3 次 | 完成条件校验 |
 
 ### 6.6 流式
@@ -250,14 +260,14 @@ SSE 事件带递增 id。服务端按 `Last-Event-ID` 从执行日志补发；�
 ## 7. 数据模型（核心表）
 
 ```
-sessions(id, user_id, title, created_at)
+sessions(id, user_id, title, archived_upto_msg_id, last_active_at, closed_at, created_at)
 messages(id, session_id, role, content_json, created_at)
-runs(id, session_id, user_id, parent_ref, status, status_reason, version,
-     budget_json, usage_json, tainted, created_at, updated_at)
+runs(id UUID PK, session_id, user_id, parent_ref, input_hash, status, status_reason, version,
+     cancel_requested, budget_json, usage_json, tainted, created_at, updated_at)
      -- parent_ref: LangGraph thread_id + node + subtask_id，用于 get_or_start_run
 run_events(run_id, seq, type, payload_json, created_at)       -- 执行日志，SSE 补发来源
 steps(run_id, step_no, model_response_json, usage_json, status)
-tool_invocations(id, run_id, step_no, call_index, tool_name, args_json, args_hash,
+tool_invocations(id, run_id, step_no, call_index, tool_name, side_effect, data_egress, args_json, args_hash,
                  status, attempts, result_ref, error_json, started_at, finished_at)
 approvals(id, invocation_id, args_hash, status, expires_at, decided_at)
 documents(id, user_id, title, source_uri, sha256, created_at)
@@ -266,6 +276,8 @@ episodes(id, user_id, session_id, day, summary, msg_range, tsv, embedding, creat
 daily_notes(user_id, day, body, updated_at)                    -- PK(user_id, day)
 memory_facts(id, user_id, kind, content, mastery, next_review_at, source_episode_ids,
              version, superseded_by, tsv, embedding, created_at, confirmed_at, deleted_at)
+memory_tombstones(id, user_id, fact_id, content_norm_hash, embedding, deleted_at)   -- §14.3
+mastery_events(id UUID PK, user_id, knowledge_id, thread_id, item_id, attempt, score, created_at)  -- §14.5
 notes(id, user_id, idempotency_key UNIQUE, title, body, created_at)
 -- LangGraph checkpointer 自带的表，由其迁移脚本创建
 eval_runs(...)  eval_results(...)
@@ -280,7 +292,7 @@ eval_runs(...)  eval_results(...)
 | E3 工作流任务 | 20 个讲义学习任务 + 15 个研究课题 | 讲义：题目验证通过率、路径覆盖率；研究：引用正确率、要点覆盖（人工清单）、成本、延迟 | 单 Agent（一个 Harness run 做完）vs LangGraph 工作流 |
 | E4 鲁棒性 | 10 个故障注入场景 + 15 篇注入文档 | 故障：恢复后副作用恰好一次或转人工、已落库响应不重新生成、LangGraph 节点重跑不重复执行子任务；注入：攻击成功率 | 注入：白名单无污点规则 vs 白名单 + 污点规则 |
 
-E4 的故障场景用 MockProvider 跑，确定性，进 CI。通知服务 mock 只在这里出现，用于"外部成功但响应丢失"场景。所有数字以实测为准，没跑的写"未测"。
+评测的公平对照、冻结测试集和可复现配置要求见 §14.7。E4 的故障场景用 MockProvider 跑，确定性，进 CI。通知服务 mock 只在这里出现，用于"外部成功但响应丢失"场景。所有数字以实测为准，没跑的写"未测"。
 
 ## 9. 选做（核心完成后按需）
 
@@ -419,3 +431,89 @@ English:
 - LangGraph 持久化：https://docs.langchain.com/oss/python/langgraph/durable-execution
 - MCP：https://modelcontextprotocol.io/
 - 待 T0.1 核实：LangGraph 当前版本的 `Send`、`interrupt`、PostgreSQL checkpointer 包名与用法；ParadeDB `pg_search` 的安装方式。
+
+## 14. 工程约束（v3.1，Codex 复核后补充）
+
+以下是对已冻结架构的细化，不新增核心模块，不扩大范围。与前文冲突时以本节为准。
+
+### 14.1 确定性 run_id 与幂等
+
+- **生成**：`run_id = UUIDv5(POLARIS_NS, f"{thread_id}:{node}:{subtask_id}:{attempt}")`。`POLARIS_NS` 是写死在代码里的固定 UUID。选 UUIDv5 而不是裸 SHA-256，是因为它能直接存进 PostgreSQL 的 UUID 主键。
+- **input_hash**：对 run 输入做规范化 JSON（键排序、无多余空白、UTF-8），取 SHA-256，存入 `runs.input_hash`。
+- **原子创建**：`INSERT INTO runs(...) VALUES(...) ON CONFLICT (id) DO NOTHING RETURNING id`。插入成功说明是新 run；没有返回行说明已存在，再 `SELECT` 读出。
+- **校验**：已存在的 run 若 `input_hash` 不同，抛 `IdempotencyConflict`，节点失败，不覆盖原 run。这能发现"同一个 id 对应了不同输入"的 bug。
+- **按已有状态返回**（`get_or_start_run`）：
+
+| 已有状态 | 行为 |
+|---|---|
+| SUCCEEDED | 直接返回结果，不再执行 |
+| FAILED / CANCELLED | 返回失败结果，同一 run_id 不重跑 |
+| QUEUED / RUNNING | 等待其完成（带超时） |
+| PAUSED | 把暂停向上传给工作流（工作流进入 interrupt） |
+| NEEDS_ATTENTION | 工作流阶段标记为 NEEDS_ATTENTION，停止推进 |
+
+- **崩溃恢复与业务重试的区别**：
+  - 崩溃恢复：**同一个 run_id**，从执行日志接着跑，已落库的模型响应不重新生成（§6.1）。
+  - 业务重试（如沙箱验证失败重新出题、答错后重讲）：`attempt + 1`，得到**新的 run_id**，是一次全新的 run。`attempt` 存在 LangGraph 状态里，由 checkpointer 在调用前持久化，所以节点重跑时 attempt 不会变。
+
+### 14.2 单 Worker 启动恢复
+
+Worker 启动时按以下顺序处理：
+
+| 状态 | 启动时行为 |
+|---|---|
+| QUEUED | 按 `created_at` 顺序放回进程内队列 |
+| RUNNING | 若 `cancel_requested` 为真则置 CANCELLED；否则按执行日志恢复（§6.1） |
+| PAUSED | 不动，等审批接口。先扫一遍过期审批：过期视为拒绝，invocation 置 DENIED，run 置 QUEUED（拒绝结果回给模型） |
+| NEEDS_ATTENTION | 不自动处理。通过接口列出，由用户选择：补录结果（置 SUCCEEDED）、标记失败、或重试该 invocation；处理后 run 置 QUEUED |
+| SUCCEEDED / FAILED / CANCELLED | 不动 |
+
+工作流层：启动时列出 checkpointer 里未结束、且不在 interrupt 上的 thread，逐个恢复；停在 interrupt 上的 thread 等用户输入。
+
+### 14.3 三层记忆的增量归档与防"复活"
+
+- **增量归档**：每个会话记录水位线 `archived_upto_msg_id`。三种时机触发归档，都只处理水位线之后的消息：
+  1. 压缩前（PreCompact）；
+  2. 会话被显式结束；
+  3. 会话空闲超过 30 分钟（后台定时扫描 `last_active_at`）。
+  只要水位线后有至少 1 条用户消息就归档，所以短会话也能形成情景记忆。归档成功后才推进水位线。
+- **删除标记**：`forget` 把事实置 `deleted_at`，同时写一条 `memory_tombstones`（事实 id、规范化内容哈希、embedding）。
+- **提炼时检查删除标记**：候选事实与删除标记比对（内容哈希相同，或向量相似度超过阈值），命中则丢弃。只有用户再次明确 `remember` 同一内容时才清除对应删除标记。
+- **版本检查**：提炼任务更新事实时用 `UPDATE ... WHERE id = :id AND version = :v AND deleted_at IS NULL`。更新 0 行说明期间被改或被删，重新读取后再判断一次，最多重试 1 次，仍冲突则放弃这条候选。
+
+### 14.4 权限：副作用与数据外传分开
+
+- 每个工具声明两个属性：`side_effect`（会不会改变外部状态）和 `data_egress`（会不会把用户数据带出系统，如带参数的网页请求、远程 MCP 调用）。
+- 污点状态下：`side_effect` 工具一律 ask；`data_egress` 工具即使只读也 ask（防止把数据拼进 URL 带走）。白名单在污点状态下对两者都失效。
+- **污点保留**：
+  - `runs.tainted` 落库，一个 run 内只会从 false 变 true，不会被清除；
+  - 压缩后的摘要继承来源的污点；
+  - 崩溃恢复读取落库的污点状态；
+  - 工作流状态里有 `tainted` 字段：子 run 启动时继承父工作流的污点，子 run 结束时若被污染则回写到工作流状态（取或）。
+- 记忆召回的内容按不可信处理。
+
+### 14.5 讲义学习：答题、评分、错题回退与终止
+
+- **流程**：出题 → 沙箱验证参考答案 → 用户答题（interrupt）→ 评分 → 答错则回退重讲该知识块并重新作答 → 写掌握度（见 §4.2 图）。
+- **评分**：选择题和代码题用确定性判分（选项比对、沙箱跑测试用例）；简答题用模型按评分要点打分，评分要点在出题时一起生成并存入状态。
+- **掌握度幂等**：`mastery_events.id = UUIDv5(POLARIS_NS, f"{thread_id}:{item_id}:{attempt}")`。同一事务里 `INSERT ... ON CONFLICT DO NOTHING`，只有插入成功才更新 `memory_facts.mastery` 和 `next_review_at`。节点重跑不会重复加分。
+- **终止状态**：
+  - 参考答案验证重试 2 次仍失败：该题标记 `QUIZ_UNVERIFIED`，跳过，不计入掌握度；
+  - 答错 2 轮仍错：记录低掌握度，`next_review_at` 设为 1 天后，工作流继续下一个知识块；
+  - 工作流整体结束状态：`COMPLETED`、`COMPLETED_WITH_SKIPS`（有题被跳过）、`ABORTED`（用户取消）、`FAILED`（预算耗尽或不可恢复错误）。
+
+### 14.6 压缩失败与并行预算
+
+- **PreCompact 归档失败或超时**：放弃本次压缩，原始上下文保留。若仍超预算，只做无损卸载（大工具结果写文件、上下文留句柄）；还不够则以 `CONTEXT_OVERFLOW` 结束 run，原始内容保留在执行日志里。**归档没成功之前绝不删除原始上下文。**
+- **父工作流统一管理预算**：工作流状态记录 `budget_total` 和 `budget_remaining`。
+  - fan-out 前按 `budget_remaining × 0.8 / N` 给每个子 run 分配预算上限，留 20% 给汇总；
+  - 子 run 结束后按 `runs.usage_json` 的实际用量扣减；
+  - 剩余预算低于阈值时 supervisor 停止继续拆分，直接用已有结果汇总，并在报告里标明缺失部分；
+  - 并行上限 `max_parallel` 默认 3。
+
+### 14.7 评测规范
+
+- **公平对照**：对照组之间只改一个变量，模型版本、参数（temperature 固定为 0，支持时固定 seed）、工具集、预算上限、数据完全相同。
+- **冻结测试集**：数据集放在仓库 `eval/datasets/`，带 sha256 清单，分 dev / test。调参只用 dev；test 只在出最终报告时跑。测试集改动必须升版本号，不同版本的结果不互相比较。
+- **可复现配置**：每次评测记录 git sha、数据集版本与哈希、模型 id 与参数、prompt 哈希、`uv.lock` 哈希。每组重复 3 次，报告均值和最小/最大值，同时记录成本和延迟。
+- **真实数据**：报告由 eval runner 从存储的结果自动生成，不手写数字。简历和 README 里的数字只能引用已提交的报告。
