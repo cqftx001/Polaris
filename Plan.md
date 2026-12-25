@@ -285,7 +285,7 @@ eval_runs(...)  eval_results(...)
 
 > 修订（T1.5，2026-12-24）：`runs` 增加 `input_json`，因为恢复需要原始输入，只有哈希不够；去掉 `steps.status`，它可以由该步的 invocation 状态推出；`tool_invocations` 用一个 `result_json` 存完整的 ToolResult（含错误），代替 `result_ref` 和 `error_json`，大结果卸载成文件句柄时（T2.3）再加引用列。
 >
-> 修订（T1.6，2026-12-24）：`runs` 增加 `resume_count`，防止坏 run 每次重启都被重试；`tool_invocations` 增加 `retry_safe`，恢复时要同时看崩溃前和当前的工具声明。
+> 修订（T1.6，2026-12-24）：`runs` 增加 `resume_count`，防止坏 run 每次重启都被重试；`runs.worker_epoch` 和单行表 `worker_state` 用来拒绝已丢锁的旧 worker 的写入（§9 的租约可以沿用）；`tool_invocations` 增加 `retry_safe`，恢复时要同时看崩溃前和当前的工具声明。
 
 ## 8. 评测（4 类）
 

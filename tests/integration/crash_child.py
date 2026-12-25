@@ -1,9 +1,12 @@
 """A worker process that kills itself at a chosen database commit (see test_crash.py).
 
-usage: crash_child DATABASE_URL WORK_DIR RUN_ID COMMIT WHEN
+With ``kill_at`` = "0" it works until the run has stopped and reports the number of
+commits. Otherwise it dies by SIGKILL, right before or after that commit (``when``).
+``kill_at`` may also be the name of a tool, to die in it after its effect, or "text", to
+die while the last answer is streamed.
 
-With COMMIT = 0 it runs until the run has ended and prints the number of commits.
-Otherwise it dies by SIGKILL right before or after that commit.
+``action`` comes before the worker starts: "run" (nothing), "cancel", "decide:STATUS" for the
+call with an unknown outcome, or "abandon", to give up on an interrupted run.
 """
 
 from __future__ import annotations
@@ -11,14 +14,17 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
-import sys
+import traceback
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 import psycopg
+from sqlalchemy import event as sa_event
 
+from polaris.core.events import InvocationStatus
+from polaris.core.journal import Journal
 from polaris.core.loop import AgentLoop
 from polaris.core.worker import Worker
 from polaris.db import create_engine
@@ -44,30 +50,46 @@ def log(path: Path, line: str) -> None:
         file.write(line + "\n")
 
 
+def die() -> None:
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
 class ScriptedProvider:
     """Answers by position in the conversation, so it works across processes."""
 
-    def __init__(self, work_dir: Path):
+    def __init__(self, work_dir: Path, kill_at: str):
+        self._kill_at = kill_at
         self._calls = work_dir / "model_calls"
 
     async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
         step = sum(message.role == "assistant" for message in request.messages) + 1
         log(self._calls, str(step))
+        count = 0
         async for event in MockProvider([TURNS[step - 1]]).stream(request):
+            count += 1
+            if self._kill_at == "text" and step == len(TURNS) and count == 2:
+                die()  # the first piece of text is stored
             yield event
 
 
-def tools(work_dir: Path) -> ToolRegistry:
+def tools(work_dir: Path, kill_at: str) -> ToolRegistry:
+    def finished(name: str) -> None:
+        if kill_at == name:
+            die()
+
     async def look(args: Args, ctx: ToolContext) -> str:
+        finished("look")
         return f"saw {args.q}"
 
     async def save(args: Args, ctx: ToolContext) -> str:
         log(work_dir / "save_calls", str(ctx.invocation_id))
         (work_dir / f"saved_{ctx.invocation_id}").touch()  # idempotent by key
+        finished("save")
         return "saved"
 
     async def send(args: Args, ctx: ToolContext) -> str:
         log(work_dir / "sent", str(ctx.invocation_id))
+        finished("send")
         return "sent"
 
     return ToolRegistry(
@@ -79,24 +101,59 @@ def tools(work_dir: Path) -> ToolRegistry:
     )
 
 
-async def main(url: str, work_dir: Path, run_id: UUID, kill_at: int, when: str) -> None:
+async def act(journal: Journal, run_id: UUID, action: str) -> None:
+    if action == "cancel":
+        await journal.request_cancel(run_id, user_id=None)
+    elif action.startswith("decide:"):
+        decision = InvocationStatus(action.removeprefix("decide:"))
+        for call in await journal.invocations(run_id, user_id=None):
+            if call.status is InvocationStatus.UNKNOWN:
+                await journal.decide(run_id, call.id, decision, user_id="u")
+
+
+async def main(url: str, work_dir: Path, run_id: UUID, kill_at: str, when: str, action: str) -> int:
     engine = create_engine(url)
     dialect: Any = engine.sync_engine.dialect
     commit = dialect.do_commit
     commits = 0
 
-    def do_commit(connection: Any) -> None:
+    def before_commit() -> None:
         nonlocal commits
         commits += 1
-        if commits == kill_at and when == "before":
-            os.kill(os.getpid(), signal.SIGKILL)
+        if str(commits) == kill_at and when == "before":
+            die()
+
+    def after_commit() -> None:
+        if str(commits) == kill_at:
+            die()
+
+    def do_commit(connection: Any) -> None:
+        before_commit()
         commit(connection)
-        if commits == kill_at:
-            os.kill(os.getpid(), signal.SIGKILL)
+        after_commit()
 
     dialect.do_commit = do_commit
-    loop = AgentLoop(ModelGateway(ScriptedProvider(work_dir)), ToolExecutor(tools(work_dir)))
-    worker = asyncio.create_task(Worker(engine, loop).run())
+
+    # The connection with the worker lock commits every statement by itself.
+    @sa_event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def before_statement(conn: Any, cursor: Any, statement: str, *rest: Any) -> None:
+        if statement.startswith("UPDATE worker_state"):
+            before_commit()
+
+    @sa_event.listens_for(engine.sync_engine, "after_cursor_execute")
+    def after_statement(conn: Any, cursor: Any, statement: str, *rest: Any) -> None:
+        if statement.startswith("UPDATE worker_state"):
+            after_commit()
+
+    await act(Journal(engine), run_id, action)
+    loop = AgentLoop(
+        ModelGateway(ScriptedProvider(work_dir, kill_at)), ToolExecutor(tools(work_dir, kill_at))
+    )
+    max_resumes = 0 if action == "abandon" else 5
+    # No delay: the test starts one process after the other.
+    worker = asyncio.create_task(
+        Worker(engine, loop, max_resumes=max_resumes, takeover_delay_s=0).run()
+    )
     # Not through the engine: watching must not add commits.
     plain_url = url.replace("postgresql+psycopg://", "postgresql://")
     async with await psycopg.AsyncConnection.connect(plain_url, autocommit=True) as conn:
@@ -111,9 +168,14 @@ async def main(url: str, work_dir: Path, run_id: UUID, kill_at: int, when: str) 
         await worker
     worker.cancel()
     await asyncio.gather(worker, return_exceptions=True)
-    print(commits)
+    return commits
 
 
-if __name__ == "__main__":
-    url, work_dir, run_id, kill_at, when = sys.argv[1:]
-    asyncio.run(main(url, Path(work_dir), UUID(run_id), int(kill_at), when))
+def start(url: str, work_dir: Path, *args: Any) -> None:
+    """Entry point of the process. Leaves what it has to say in the work directory."""
+    try:
+        commits = asyncio.run(main(url, work_dir, *args))
+        (work_dir / "commits").write_text(str(commits))
+    except BaseException:
+        (work_dir / "error").write_text(traceback.format_exc())
+        raise

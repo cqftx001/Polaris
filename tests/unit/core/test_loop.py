@@ -43,7 +43,7 @@ from polaris.model.types import (
     ToolCallComplete,
 )
 from polaris.model.types import TextDelta as ModelText
-from polaris.tools.executor import ToolExecutor
+from polaris.tools.executor import ToolError, ToolExecutor
 from polaris.tools.registry import SideEffect, Tool, ToolArgs, ToolContext, ToolRegistry
 
 RUN_ID = UUID(int=7)
@@ -917,3 +917,91 @@ async def test_closing_calls_and_the_final_status_reach_the_sink_together() -> N
 
     await Recording().run([[ToolCall("send"), look(), look("b")]])
     assert batches[-1] == ["tool_invocation"] * 3 + ["run_status_changed"]
+
+
+def retried(attempts: int = 1) -> RecordedCall:
+    """The user chose to run a call with an unknown outcome again."""
+    return RecordedCall(InvocationStatus.PENDING, attempts, EXTERNAL, False)
+
+
+def one_call(known: RecordedCall, name: str = "send", **usage: Any) -> Progress:
+    response = recorded(domain_call(name=name))
+    return Progress((response,), {(1, 0): known}, BudgetUsage(steps=1, **usage))
+
+
+async def test_a_retry_is_not_charged_or_stopped_by_the_tool_call_budget() -> None:
+    h = Harness()
+    outcome = await h.run(
+        [[Text("done")]],
+        progress=one_call(retried(), "look", tool_calls=1),
+        budget=Budget(max_tool_calls=1),
+    )
+    assert (outcome.status, outcome.usage.tool_calls) == (RunStatus.SUCCEEDED, 1)
+    assert len(h.ran) == 1
+
+
+async def test_a_retry_that_the_time_budget_stops_stays_unknown() -> None:
+    h = Harness()
+    outcome = await h.run(
+        [], progress=one_call(retried(), wall_seconds=99), budget=Budget(max_wall_seconds=9)
+    )
+    assert ending(outcome) == (RunStatus.FAILED, StopReason.BUDGET, "wall_time")
+    [message] = tool_messages(outcome)
+    assert "may already have taken effect" in message.content
+    assert h.updates()[-1].status is InvocationStatus.UNKNOWN
+
+
+async def test_a_retry_of_a_tool_that_is_gone_stays_unknown() -> None:
+    h = Harness()
+    outcome = await h.run([], progress=one_call(retried(), "removed"))
+    assert outcome.status is RunStatus.NEEDS_ATTENTION
+    assert "may already have taken effect" in tool_messages(outcome)[0].content
+
+
+async def test_a_call_awaiting_approval_is_never_executed_on_resume() -> None:
+    known = RecordedCall(InvocationStatus.AWAITING_APPROVAL, 0, NONE, False)
+    h = Harness()
+    with pytest.raises(RuntimeError, match="approval"):
+        await h.run([[Text("done")]], progress=one_call(known, "look"))
+    assert h.ran == []
+
+
+@pytest.mark.parametrize("finish_reason", ["stop", "length"])
+async def test_a_cancelled_run_with_a_stored_answer_ends_cancelled(finish_reason: str) -> None:
+    response = recorded(content="answer").model_copy(update={"finish_reason": finish_reason})
+    h = Harness()
+    h.cancel.set()
+    outcome = await h.run([], progress=Progress((response,), {}, BudgetUsage(steps=1)))
+    assert (ending(outcome), outcome.text) == (
+        (RunStatus.CANCELLED, StopReason.CANCELLED, None),
+        "answer",
+    )
+
+
+async def test_a_retry_whose_arguments_no_longer_fit_stays_unknown() -> None:
+    """The tool changed since, so the executor rejects the call without running it."""
+    h = Harness()
+    call = domain_call(name="send").model_copy(update={"arguments": {"q": ["not", "text"]}})
+    progress = Progress((recorded(call),), {(1, 0): retried()}, BudgetUsage(steps=1))
+    outcome = await h.run([], progress=progress)
+    assert outcome.status is RunStatus.NEEDS_ATTENTION
+    assert h.ran == []
+    assert "may already have taken effect" in tool_messages(outcome)[0].content
+
+
+async def test_a_definite_failure_of_a_retry_does_not_vouch_for_the_first_attempt() -> None:
+    async def fail(args: Args, ctx: ToolContext) -> str:
+        raise ToolError("The server refused.")
+
+    h = Harness()
+    loop = AgentLoop(
+        ModelGateway(MockProvider([[Text("ok")]])),
+        ToolExecutor(ToolRegistry([Tool("send", "S.", Args, fail)])),
+    )
+    outcome = await loop.run(
+        RUN_ID, [QUESTION], budget=Budget(), emit=h.emit, progress=one_call(retried())
+    )
+    assert outcome.status is RunStatus.SUCCEEDED
+    assert tool_messages(outcome)[0].content == (
+        "The server refused. An earlier attempt may already have taken effect."
+    )

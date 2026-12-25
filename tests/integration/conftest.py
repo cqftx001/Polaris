@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -50,8 +51,10 @@ def settings(empty_database: Settings) -> Settings:
 
 
 @pytest.fixture(scope="session")
-def new_database() -> Iterator[Callable[[], str]]:
+def new_database() -> Iterator[Callable[..., str]]:
     """Creates migrated databases on demand, for tests that need one of their own.
+
+    Pass the URL of an earlier one to get a copy of it.
 
     A worker takes every run it finds, and only one may use a database.
     """
@@ -78,7 +81,21 @@ def new_database() -> Iterator[Callable[[], str]]:
         try:
             template = create()
             command.upgrade(alembic_config(url(template)), "head")
-            yield lambda: url(create(template))
+
+            def copy(source: str | None = None) -> str:
+                if source is None:
+                    return url(create(template))
+                deadline = time.monotonic() + 10
+                while True:
+                    try:
+                        return url(create(make_url(source).database))
+                    except psycopg.errors.ObjectInUse:
+                        # PostgreSQL has not noticed yet that a killed process is gone.
+                        if time.monotonic() > deadline:
+                            raise
+                        time.sleep(0.02)
+
+            yield copy
         finally:
 
             def drop(name: str) -> None:

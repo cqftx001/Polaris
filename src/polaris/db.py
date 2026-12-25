@@ -76,12 +76,25 @@ runs = Table(
     Column("budget_json", JSONB, nullable=False),
     Column("usage_json", JSONB, nullable=False),
     Column("tainted", Boolean, nullable=False, server_default=false()),
-    # Times the run was picked up again since it last stored a model response.
+    # Crashes since the run last stored a model response or a tool result.
     Column("resume_count", Integer, nullable=False, server_default=text("0")),
+    # The epoch of the worker that claimed the run last. Only that one may write to it.
+    Column("worker_epoch", Integer, nullable=False, server_default=text("0")),
     _timestamp("created_at"),
     _timestamp("updated_at"),
     _one_of("status", RunStatus),
     Index(None, "status", "created_at"),  # the startup scan (§14.2)
+)
+
+# One row. Whoever takes the worker lock increases the epoch.
+worker_state = Table(
+    "worker_state",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=False),
+    Column("epoch", Integer, nullable=False),
+    # That worker stopped its runs and shut down properly, so none can still be active.
+    Column("released", Boolean, nullable=False),
+    CheckConstraint("id = 1", name="single_row"),
 )
 
 run_events = Table(

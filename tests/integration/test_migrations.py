@@ -53,4 +53,4 @@ def test_upgrade_matches_the_models_and_downgrade_removes_everything(settings: S
             admin.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
     server.dispose()
     named = [c for t in metadata.tables.values() for c in t.constraints]
-    assert len(migrated) == sum(isinstance(c, CheckConstraint) for c in named) == 2
+    assert len(migrated) == sum(isinstance(c, CheckConstraint) for c in named) == 3

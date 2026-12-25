@@ -288,10 +288,11 @@ class AgentLoop:
 
     async def _steps(self, run: _Run) -> _Stop | None:
         """Returns why the run stopped, or None once the model has answered."""
+        cancelled = run.cancel.is_set()
         for recorded in run.progress.responses:
             finished, stop = await self._finish_step(run, recorded)
-            if finished:
-                return stop
+            if finished:  # only the final status was missing
+                return _CANCELLED if cancelled else stop  # §14.2
         restarted = run.progress.partial_text
         while True:
             if stop := run.stop_before_step():
@@ -389,12 +390,16 @@ class AgentLoop:
                 result = known.result
                 if result.error_code != ToolErrorCode.NOT_EXECUTED:
                     run.count_repeat(call)
-            elif known and known.status is InvocationStatus.RUNNING:
+            elif known and known.attempts:
                 if stop is None and run.cancel.is_set():
                     stop = _CANCELLED  # §14.2: cancelling wins over an unknown outcome here
-                result = await self._rerun(run, step_no, index, call, known, stop)
+                elif stop is None and known.status is InvocationStatus.PENDING:
+                    stop = run.stop_before_step()  # the user has already been asked
+                result = await self._run_again(run, step_no, index, call, known, stop)
             else:
                 stop = stop or run.stop_before_tool()
+                if stop is None and known and known.status is InvocationStatus.AWAITING_APPROVAL:
+                    raise RuntimeError(f"{call.name} still needs approval, so the run cannot go on")
                 if stop is None and run.count_repeat(call) > self._repeats.stop_after:
                     stop = _Stop(RunStatus.FAILED, StopReason.REPEATED_CALLS, call.name)
                 if stop is not None:
@@ -434,7 +439,7 @@ class AgentLoop:
         ctx = ToolContext(run.run_id, invocation_id(run.run_id, step_no, index))
         return await self._executor.execute(call, ctx)
 
-    async def _rerun(
+    async def _run_again(
         self,
         run: _Run,
         step_no: int,
@@ -443,29 +448,46 @@ class AgentLoop:
         known: RecordedCall,
         stop: _Stop | None,
     ) -> ToolResult:
-        """Deal with a call that was running when the process died (§6.2).
+        """Deal with a call that was started before and has no result (§6.2).
 
-        It is executed again, with the same invocation id, only if both the declaration
-        stored with it and the current one say that this cannot repeat a side effect.
-        It already counts as a tool call, so only other limits stop it.
+        Either the process died while it was running. Then it is executed again, with the
+        same invocation id, only if both the declaration stored with it and the current
+        one say that this cannot repeat a side effect. Or its outcome was unknown and the
+        user chose to run it again (it is PENDING).
+
+        It already counts as a tool call, so only other limits stop it. Whatever happens,
+        the result must not claim that the call had no effect: the earlier attempt may
+        have had one.
         """
         run.count_repeat(call)
         tool = self._executor.registry.get(call.name)
         harmless = known.side_effect in {None, SideEffect.NONE}
-        repeatable = not tool.failure_is_ambiguous if tool else harmless
-        if not repeatable or not (harmless or known.retry_safe):
-            return _refused(
-                call,
-                ToolErrorCode.OUTCOME_UNKNOWN,
-                "The process stopped while the tool was running. It may already have taken effect.",
-            )
+        chosen = known.status is InvocationStatus.PENDING
+        if not chosen:
+            repeatable = not tool.failure_is_ambiguous if tool else harmless
+            if not repeatable or not (harmless or known.retry_safe):
+                return _refused(
+                    call,
+                    ToolErrorCode.OUTCOME_UNKNOWN,
+                    "The process stopped while the tool was running. "
+                    "It may already have taken effect.",
+                )
         stop = stop or run.stop_before_step()
-        if stop is None and known.attempts <= (tool.max_reruns if tool else 0):
-            return await self._execute(run, step_no, index, call)
-        message = f"The tool was interrupted ({known.attempts} attempts) and did not finish."
-        if not harmless:
-            message += " It may already have taken effect. Check before calling it again."
-        return _refused(call, ToolErrorCode.INTERRUPTED, message)
+        if stop is None and tool and (chosen or known.attempts <= tool.max_reruns):
+            result = await self._execute(run, step_no, index, call)
+            if result.error_code != ToolErrorCode.INVALID_ARGUMENTS:  # so the tool did run
+                if result.error_code == ToolErrorCode.TOOL_FAILED and not harmless:
+                    # It vouches for this attempt only.
+                    note = " An earlier attempt may already have taken effect."
+                    result = result.model_copy(update={"content": result.content + note})
+                return result
+        message = f"The tool was started {known.attempts} time(s) without a known result"
+        message += " and was not run again."
+        if harmless:
+            return _refused(call, ToolErrorCode.INTERRUPTED, message)
+        message += " It may already have taken effect. Check before calling it again."
+        code = ToolErrorCode.OUTCOME_UNKNOWN if chosen else ToolErrorCode.INTERRUPTED
+        return _refused(call, code, message)
 
 
 async def _finish_write(write: Coroutine[Any, Any, None]) -> None:

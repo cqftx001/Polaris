@@ -19,7 +19,18 @@ from typing import Any
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, JsonValue
-from sqlalchemy import ColumnElement, RowMapping, and_, exists, func, insert, null, select, update
+from sqlalchemy import (
+    ColumnElement,
+    RowMapping,
+    Select,
+    and_,
+    exists,
+    func,
+    insert,
+    null,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -68,7 +79,8 @@ _INVOCATION_SOURCES: Mapping[InvocationStatus, frozenset[InvocationStatus]] = {
         {InvocationStatus.PENDING, InvocationStatus.AWAITING_APPROVAL, InvocationStatus.RUNNING}
     ),
     InvocationStatus.SUCCEEDED: frozenset({InvocationStatus.RUNNING}),
-    InvocationStatus.UNKNOWN: frozenset({InvocationStatus.RUNNING}),
+    # PENDING: the user chose to run it again, and that did not happen.
+    InvocationStatus.UNKNOWN: frozenset({InvocationStatus.RUNNING, InvocationStatus.PENDING}),
     # A call can be refused before it starts, e.g. as a repeat.
     InvocationStatus.FAILED: frozenset(
         {InvocationStatus.PENDING, InvocationStatus.AWAITING_APPROVAL, InvocationStatus.RUNNING}
@@ -85,6 +97,10 @@ class JournalError(RuntimeError):
 
 class RunNotFound(JournalError):
     pass
+
+
+class StaleWorker(JournalError):
+    """The run now belongs to a newer worker, so this one must leave it alone."""
 
 
 class IdempotencyConflict(JournalError):
@@ -106,6 +122,7 @@ class RunRecord(DomainModel):
     usage: BudgetUsage
     tainted: bool
     resume_count: int
+    worker_epoch: int
     created_at: AwareDatetime
     updated_at: AwareDatetime
 
@@ -242,37 +259,42 @@ class Journal:
             await _change_status(conn, run_id, current, change)
             await _write_events(conn, run_id, [change])
 
-    async def claim_run(self, run_id: UUID) -> int | None:
+    async def claim_run(self, run_id: UUID, *, epoch: int = 0, crashed: bool = True) -> int | None:
         """Take a run for execution, if it is QUEUED or was interrupted while RUNNING.
 
-        Only the one worker may call this (§14.2): it takes every RUNNING run for an
-        interrupted one. Returns how often the run has been picked up again since it
-        last got further (0 for a queued run), or None if there is nothing to do.
+        From now on only the worker with this ``epoch`` may write to it. ``crashed`` says
+        whether a RUNNING run was interrupted by a failure, not by a proper shutdown.
+        Returns how many failures there were since the run last got further, or None if
+        there is nothing to do.
         """
         async with self._engine.begin() as conn:
             current = await _lock_run(conn, run_id)
+            query = select(runs.c.worker_epoch, runs.c.resume_count).where(runs.c.id == run_id)
+            row = (await conn.execute(query)).one()
+            if row.worker_epoch > epoch:
+                raise StaleWorker(f"run {run_id} was taken over by a newer worker")
             if current is RunStatus.QUEUED:
                 change = RunStatusChanged(from_status=current, to_status=RunStatus.RUNNING)
                 await _change_status(conn, run_id, current, change)
                 await _write_events(conn, run_id, [change])
-                return 0
-            if current is not RunStatus.RUNNING:
+                count = 0
+            elif current is RunStatus.RUNNING:
+                count = row.resume_count + crashed
+            else:
                 return None
-            await _update_run(conn, run_id, resume_count=runs.c.resume_count + 1)
-            query = select(runs.c.resume_count).where(runs.c.id == run_id)
-            return int((await conn.execute(query)).scalar_one())
+            await _update_run(conn, run_id, worker_epoch=epoch, resume_count=count)
+            return int(count)
 
-    async def abandon_run(self, run_id: UUID, reason: str) -> RunStatus:
+    async def abandon_run(self, run_id: UUID, reason: str, *, epoch: int = 0) -> RunStatus:
         """End a RUNNING run without the agent loop, answering its open tool calls.
 
-        For runs that cannot be continued. FAILED, or NEEDS_ATTENTION if a call that
-        was running may have had a side effect.
+        For runs that cannot be continued. CANCELLED if the user asked for that, else
+        NEEDS_ATTENTION if a call may have had a side effect, else FAILED.
         """
         async with self._engine.begin() as conn:
-            current = await _lock_run(conn, run_id)
+            current = await _lock_run(conn, run_id, epoch=epoch)
             open_calls = await conn.execute(
-                select(tool_invocations, steps.c.model_response_json)
-                .join_from(tool_invocations, steps)
+                _calls_with_response()
                 .where(
                     tool_invocations.c.run_id == run_id,
                     tool_invocations.c.finished_at.is_(None),
@@ -284,26 +306,26 @@ class Journal:
             for row in open_calls.mappings().all():
                 status, code = InvocationStatus.FAILED, ToolErrorCode.NOT_EXECUTED
                 message = "Not executed: the run could not be continued."
-                if row["status"] == InvocationStatus.RUNNING:
-                    code, message = ToolErrorCode.INTERRUPTED, "The tool was interrupted."
+                if row["attempts"]:
+                    code = ToolErrorCode.INTERRUPTED
+                    message = "The tool was started, but its result is unknown."
                     if row["side_effect"] not in {None, SideEffect.NONE}:
                         status, code = InvocationStatus.UNKNOWN, ToolErrorCode.OUTCOME_UNKNOWN
                         message += " It may already have taken effect."
                         final = RunStatus.NEEDS_ATTENTION
-                call = row["model_response_json"]["tool_calls"][row["call_index"]]
-                update = _invocation_event(
-                    row,
-                    status,
-                    ToolResult(
-                        call_id=call["id"],
-                        name=row["tool_name"],
-                        status="error",
-                        content=message,
-                        error_code=code,
-                    ),
+                result = ToolResult(
+                    call_id=_call_id(row),
+                    name=row["tool_name"],
+                    status="error",
+                    content=message,
+                    error_code=code,
                 )
-                await _update_invocation(conn, run_id, update)
-                events.append(update)
+                event = _invocation_event(row, status, result)
+                await _update_invocation(conn, run_id, event)
+                events.append(event)
+            cancelled = select(runs.c.cancel_requested).where(runs.c.id == run_id)
+            if (await conn.execute(cancelled)).scalar_one():
+                final = RunStatus.CANCELLED
             change = RunStatusChanged(from_status=current, to_status=final, reason=storable(reason))
             await _change_status(conn, run_id, current, change)
             await _write_events(conn, run_id, [*events, change])
@@ -334,7 +356,7 @@ class Journal:
             open_calls = (
                 (
                     await conn.execute(
-                        select(tool_invocations).where(
+                        _calls_with_response().where(
                             table.run_id == run_id, table.status == waiting.on
                         )
                     )
@@ -350,7 +372,7 @@ class Journal:
                 ok = decision is InvocationStatus.SUCCEEDED
                 text = storable(note) or waiting.options[decision]
                 result = ToolResult(
-                    call_id=row["result_json"]["call_id"],
+                    call_id=_call_id(row),
                     name=row["tool_name"],
                     status="ok" if ok else "error",
                     content=text,
@@ -375,24 +397,27 @@ class Journal:
             await _write_events(conn, run_id, events)
             return current
 
-    def sink(self, run_id: UUID, registry: ToolRegistry) -> EventSink:
+    def sink(self, run_id: UUID, registry: ToolRegistry, *, epoch: int = 0) -> EventSink:
         """The sink to pass to ``AgentLoop.run``. The run must be RUNNING.
+
+        ``epoch`` is the one the run was claimed with (0 if it never was). Once another
+        worker has claimed the run, every write fails, so also the one before a tool runs.
 
         ``registry`` supplies the declared side effects stored with each invocation.
         """
 
         async def emit(*payloads: EventPayload) -> None:
-            await self._append(run_id, payloads, registry)
+            await self._append(run_id, payloads, registry, epoch)
 
         return emit
 
     async def _append(
-        self, run_id: UUID, payloads: Sequence[EventPayload], registry: ToolRegistry
+        self, run_id: UUID, payloads: Sequence[EventPayload], registry: ToolRegistry, epoch: int
     ) -> None:
         if not payloads:
             return
         async with self._engine.begin() as conn:
-            status = await _lock_run(conn, run_id)
+            status = await _lock_run(conn, run_id, epoch=epoch)
             calls: dict[tuple[int, int], ToolCall] = {}
             for payload in payloads:
                 if status is not RunStatus.RUNNING:
@@ -421,6 +446,8 @@ class Journal:
                         await _insert_invocation(conn, run_id, payload, call_or_none, registry)
                     case ToolInvocationUpdated():
                         await _update_invocation(conn, run_id, payload)
+                        if payload.result is not None:
+                            await _update_run(conn, run_id, resume_count=0)
                     case RunStatusChanged():
                         await _change_status(conn, run_id, status, payload)
                         status = payload.to_status
@@ -465,18 +492,20 @@ class Journal:
         async with self._engine.connect() as conn:
             return [_run_record(row) for row in (await conn.execute(query)).mappings()]
 
-    async def unfinished_runs(self) -> list[tuple[UUID, RunStatus]]:
+    async def unfinished_runs(self) -> list[tuple[UUID, RunStatus, int]]:
         """QUEUED and RUNNING runs of all users, oldest first, for the worker's start.
 
-        Only ids and states, so that one unreadable run cannot block the others.
+        Only ids, states and resume counts, so that one unreadable run cannot block the
+        others.
         """
         query = (
-            select(runs.c.id, runs.c.status)
+            select(runs.c.id, runs.c.status, runs.c.resume_count)
             .where(runs.c.status.in_([RunStatus.QUEUED, RunStatus.RUNNING]))
             .order_by(runs.c.created_at, runs.c.id)
         )
         async with self._engine.connect() as conn:
-            return [(row.id, RunStatus(row.status)) for row in await conn.execute(query)]
+            rows = (await conn.execute(query)).all()
+        return [(row.id, RunStatus(row.status), row.resume_count) for row in rows]
 
     async def progress(self, run_id: UUID) -> Progress:
         """What the agent loop needs to continue the run (§6.1)."""
@@ -598,12 +627,30 @@ async def _check_visible(conn: AsyncConnection, run_id: UUID, user_id: str | Non
         raise RunNotFound(f"run {run_id} does not exist")
 
 
-async def _lock_run(conn: AsyncConnection, run_id: UUID, user_id: str | None = None) -> RunStatus:
-    query = select(runs.c.status).where(_visible(run_id, user_id)).with_for_update()
-    status = (await conn.execute(query)).scalar_one_or_none()
-    if status is None:
+async def _lock_run(
+    conn: AsyncConnection, run_id: UUID, user_id: str | None = None, *, epoch: int | None = None
+) -> RunStatus:
+    """``epoch``: also check that the run still belongs to that worker."""
+    query = (
+        select(runs.c.status, runs.c.worker_epoch)
+        .where(_visible(run_id, user_id))
+        .with_for_update()
+    )
+    row = (await conn.execute(query)).one_or_none()
+    if row is None:
         raise RunNotFound(f"run {run_id} does not exist")
-    return RunStatus(status)
+    if epoch is not None and row.worker_epoch != epoch:
+        raise StaleWorker(f"run {run_id} belongs to worker {row.worker_epoch}, not {epoch}")
+    return RunStatus(row.status)
+
+
+def _calls_with_response() -> Select[Any]:
+    return select(tool_invocations, steps.c.model_response_json).join_from(tool_invocations, steps)
+
+
+def _call_id(row: RowMapping) -> str:
+    """The id the model gave the call. Only its response has it."""
+    return str(row["model_response_json"]["tool_calls"][row["call_index"]]["id"])
 
 
 async def _write_events(
@@ -702,6 +749,8 @@ async def _update_invocation(
             tool_invocations.c.id == payload.invocation_id,
             tool_invocations.c.run_id == run_id,
             tool_invocations.c.status.in_(_INVOCATION_SOURCES[payload.status]),
+            # Without an attempt, the outcome is known: nothing happened.
+            tool_invocations.c.attempts >= int(payload.status is InvocationStatus.UNKNOWN),
         )
         .values(values)
     )

@@ -39,7 +39,8 @@ class ToolErrorCode(StrEnum):
     # Set by the agent loop for calls it did not pass to the executor (T1.4).
     REPEATED_CALL = "repeated_call"
     NOT_EXECUTED = "not_executed"
-    INTERRUPTED = "interrupted"  # the process died during the call; it was not run again
+    # It was started, the process died, and it was not run again.
+    INTERRUPTED = "interrupted"
 
 
 class ToolError(Exception):

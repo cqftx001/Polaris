@@ -12,6 +12,8 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from polaris.core import journal as journal_module
+from polaris.core import worker as worker_module
 from polaris.core.budget import Budget, BudgetUsage
 from polaris.core.events import (
     InvocationStatus,
@@ -20,9 +22,9 @@ from polaris.core.events import (
     TextDelta,
     ToolInvocationUpdated,
 )
-from polaris.core.journal import Journal, JournalError, RunNotFound, RunRecord
+from polaris.core.journal import Journal, JournalError, RunNotFound, RunRecord, StaleWorker
 from polaris.core.loop import AgentLoop, invocation_id
-from polaris.core.messages import ToolCall, ToolMessage, UserMessage
+from polaris.core.messages import ToolCall, ToolMessage, ToolResult, UserMessage
 from polaris.core.worker import Worker, WorkerAlreadyRunning
 from polaris.db import create_engine
 from polaris.model.gateway import ModelGateway
@@ -84,7 +86,7 @@ class Setup:
 
     def worker(self, **options: Any) -> Worker:
         loop = AgentLoop(ModelGateway(self.provider), ToolExecutor(self.tools))
-        options = {"retry_delay_s": 0.01, "lock_wait_s": 1.0, **options}
+        options = {"retry_delay_s": 0.01, "lock_wait_s": 1.0, "takeover_delay_s": 0.0, **options}
         return Worker(self.engine, loop, **options)
 
     @asynccontextmanager
@@ -140,6 +142,12 @@ class Setup:
         while (run := await self.get(run_id)).status not in statuses:
             await asyncio.sleep(0.01)
         return run
+
+    async def pretend_it_crashed(self) -> None:
+        """Forget that the last worker of this database was shut down properly."""
+        async with self.engine.begin() as conn:
+            if (await conn.execute(text("SELECT to_regclass('worker_state')"))).scalar_one():
+                await conn.execute(text("UPDATE worker_state SET released = false"))
 
     async def call_statuses(self, run_id: UUID) -> list[InvocationStatus]:
         return [i.status for i in await self.journal.invocations(run_id, user_id=None)]
@@ -220,8 +228,16 @@ async def holds_lock(setup: Setup) -> int | None:
         return pid
 
 
+async def kill_lock_holder(setup: Setup) -> int:
+    while not (pid := await holds_lock(setup)):
+        await asyncio.sleep(0.01)
+    async with setup.engine.connect() as conn:
+        await conn.execute(text("SELECT pg_terminate_backend(:pid)"), {"pid": pid})
+    return pid
+
+
 async def test_a_broken_lock_connection_is_replaced(setup: Setup) -> None:
-    async with setup.running(lock_check_s=0.02) as worker:
+    async with setup.running(lock_check_s=0.2) as worker:
         while not (pid := await holds_lock(setup)):
             await asyncio.sleep(0.01)
         async with setup.engine.connect() as conn:
@@ -322,12 +338,12 @@ async def test_a_failed_write_is_recovered_without_a_restart(
     append = Journal._append
     failed = False
 
-    async def fail_once(self: Journal, run: UUID, payloads: Any, tools: Any) -> None:
+    async def fail_once(self: Journal, run: UUID, payloads: Any, *args: Any) -> None:
         nonlocal failed
         if not failed and isinstance(payloads[0], TextDelta):
             failed = True
             raise OSError("connection lost")
-        await append(self, run, payloads, tools)
+        await append(self, run, payloads, *args)
 
     monkeypatch.setattr(Journal, "_append", fail_once)
     async with setup.running():
@@ -456,3 +472,292 @@ async def test_invalid_decisions_change_nothing(setup: Setup) -> None:
     await decide(run_id, call, S.SUCCEEDED, user_id=USER)
     with pytest.raises(JournalError):  # decided already
         await decide(run_id, call, S.FAILED, user_id=USER)
+
+
+# --- findings of the T1.6 review ---
+
+
+async def test_a_stopped_retry_is_not_reported_as_never_executed(setup: Setup) -> None:
+    run_id, call = await needs_attention(setup)
+    await setup.journal.decide(run_id, call, S.PENDING, user_id=USER)
+    await setup.journal.request_cancel(run_id, user_id=USER)
+    async with setup.running():
+        await setup.wait(run_id, RunStatus.CANCELLED)
+    first = (await setup.journal.invocations(run_id, user_id=None))[0]
+    assert first.result
+    assert (first.status, first.result.error_code) == (S.UNKNOWN, "outcome_unknown")
+    assert "may already have taken effect" in first.result.content
+    assert setup.sent == []
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_giving_up_a_retry_keeps_its_outcome_unknown(setup: Setup, cancelled: bool) -> None:
+    run_id, call = await needs_attention(setup)
+    await setup.journal.decide(run_id, call, S.PENDING, user_id=USER)
+    await setup.journal.set_status(run_id, RunStatus.RUNNING)
+    if cancelled:
+        await setup.journal.request_cancel(run_id, user_id=USER)
+    epoch = (await setup.get(run_id)).worker_epoch
+    status = await setup.journal.abandon_run(run_id, "x", epoch=epoch)
+    assert status is (RunStatus.CANCELLED if cancelled else RunStatus.NEEDS_ATTENTION)
+    assert await setup.call_statuses(run_id) == [S.UNKNOWN, S.FAILED]
+
+
+async def test_an_unsafe_tool_runs_once_although_the_lock_was_lost(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both workers load the run while its unsafe call is still PENDING."""
+    run_id = await setup.interrupted(S.PENDING)
+    load = Journal.progress
+    loaded: list[str] = []
+    both = asyncio.Event()
+
+    async def load_and_wait(self: Journal, run: UUID) -> Any:
+        progress = await load(self, run)
+        loaded.append("x")
+        if len(loaded) == 2:
+            both.set()
+        await both.wait()
+        return progress
+
+    monkeypatch.setattr(Journal, "progress", load_and_wait)
+    old = asyncio.create_task(setup.worker(lock_check_s=0.2, lock_wait_s=0.1).run())
+    async with asyncio.timeout(10):
+        while not loaded:
+            await asyncio.sleep(0.01)
+        await kill_lock_holder(setup)
+        async with setup.running(lock_check_s=0.2, takeover_delay_s=None):
+            await setup.wait(run_id, RunStatus.SUCCEEDED)
+            with pytest.raises(WorkerAlreadyRunning):
+                await old
+    assert len(setup.sent) == 1
+
+
+async def test_one_run_that_kills_the_process_does_not_take_others_with_it(setup: Setup) -> None:
+    healthy = [await setup.new_run("healthy") for _ in range(2)]
+    poison = await setup.new_run("poison")
+    crash = asyncio.Event()
+
+    async def on_call(question: str) -> None:
+        if question == "poison":
+            crash.set()
+            await asyncio.sleep(60)
+        await asyncio.sleep(0.2)  # longer than the poison needs
+
+    setup.provider.on_call = on_call
+    for _ in range(12):
+        crash.clear()
+        async with setup.running(max_resumes=3):
+            crashed = asyncio.create_task(crash.wait())
+            ended = asyncio.create_task(setup.wait(poison, RunStatus.FAILED))
+            await asyncio.wait({crashed, ended}, return_when=asyncio.FIRST_COMPLETED)
+            crashed.cancel()
+            ended.cancel()
+        await setup.pretend_it_crashed()
+        if (await setup.get(poison)).status is RunStatus.FAILED:
+            break
+    assert (await setup.get(poison)).status is RunStatus.FAILED
+    async with setup.running():
+        for run_id in healthy:
+            await setup.wait(run_id, RunStatus.SUCCEEDED, RunStatus.FAILED)
+    assert [(await setup.get(r)).status for r in healthy] == [RunStatus.SUCCEEDED] * 2
+
+
+async def test_submitting_a_failed_run_again_does_not_use_up_a_resume(setup: Setup) -> None:
+    run_id = await setup.new_run()
+
+    async def fail(question: str) -> None:
+        raise RuntimeError("bug")
+
+    setup.provider.on_call = fail
+    async with setup.running(retry_delay_s=30.0) as worker:
+        while not setup.provider.questions:
+            await asyncio.sleep(0.01)
+        for _ in range(3):
+            worker.submit(run_id)
+        await asyncio.sleep(0.3)
+    assert len(setup.provider.questions) == 1
+    assert (await setup.get(run_id)).resume_count == 0
+
+
+async def test_a_graceful_restart_does_not_use_up_a_resume(setup: Setup) -> None:
+    run_id = await setup.new_run()
+    started = asyncio.Event()
+
+    async def hang(question: str) -> None:
+        started.set()
+        await asyncio.sleep(60)
+
+    setup.provider.on_call = hang
+    counts = []
+    for crashed in (False, False, True, False):
+        started.clear()
+        async with setup.running():
+            await started.wait()
+        counts.append((await setup.get(run_id)).resume_count)
+        if crashed:
+            await setup.pretend_it_crashed()
+    assert counts == [0, 0, 0, 1]
+
+
+async def test_a_tool_result_counts_as_getting_further(setup: Setup) -> None:
+    run_id = await setup.interrupted(S.RUNNING, tool="look")
+    async with setup.engine.begin() as conn:
+        await conn.execute(text("UPDATE runs SET resume_count = 4"))
+    await setup.journal.sink(run_id, setup.tools)(
+        ToolInvocationUpdated(
+            invocation_id=invocation_id(run_id, 1, 0),
+            step_no=1,
+            call_index=0,
+            tool_name="look",
+            status=S.SUCCEEDED,
+            result=ToolResult(call_id="c0", name="look", status="ok", content="x"),
+        )
+    )
+    assert (await setup.get(run_id)).resume_count == 0
+
+
+async def test_losing_the_lock_for_good_is_reported_as_such(setup: Setup) -> None:
+    old = asyncio.create_task(setup.worker(lock_check_s=0.1, lock_wait_s=0.1).run())
+    async with asyncio.timeout(10):
+        await kill_lock_holder(setup)
+        async with setup.engine.connect() as conn:
+            await conn.execute(
+                text("SELECT pg_advisory_lock(:k)"), {"k": worker_module._WORKER_LOCK}
+            )
+            with pytest.raises(WorkerAlreadyRunning):
+                await old
+            await conn.invalidate()
+
+
+async def test_a_decision_works_for_a_call_without_a_result(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T1.8 will use it for calls that await approval. These have no result yet."""
+    run_id = await setup.interrupted(S.AWAITING_APPROVAL)
+    await setup.journal.set_status(run_id, RunStatus.PAUSED)
+    waiting = journal_module._Waiting(S.AWAITING_APPROVAL, {S.DENIED: "Denied."})
+    monkeypatch.setitem(journal_module._DECISIONS, RunStatus.PAUSED, waiting)
+    call = invocation_id(run_id, 1, 0)
+    await setup.journal.decide(run_id, call, S.DENIED, user_id=USER)
+    [stored] = await setup.journal.invocations(run_id, user_id=None)
+    assert stored.result
+    assert (stored.status, stored.result.call_id) == (S.DENIED, "c0")
+
+
+async def test_a_worker_stops_its_runs_before_a_successor_starts_them(setup: Setup) -> None:
+    """Also if it cannot get the lock back, and without help from the epochs."""
+    run_id = await setup.new_run()
+    times: dict[str, float] = {}
+    started = asyncio.Event()
+
+    async def hang(question: str) -> None:
+        if started.is_set():
+            times["successor started"] = asyncio.get_running_loop().time()
+            return
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        finally:
+            times["stopped"] = asyncio.get_running_loop().time()
+
+    setup.provider.on_call = hang
+    old = asyncio.create_task(setup.worker(lock_check_s=0.2, lock_wait_s=0.1).run())
+    async with asyncio.timeout(10):
+        await started.wait()
+        await kill_lock_holder(setup)
+        async with setup.running(lock_check_s=0.2, takeover_delay_s=None):
+            await setup.wait(run_id, RunStatus.SUCCEEDED)
+        with pytest.raises(WorkerAlreadyRunning):
+            await old
+    assert times["stopped"] < times["successor started"]
+
+
+async def test_a_worker_that_was_taken_over_cannot_write(setup: Setup) -> None:
+    run_id = await setup.interrupted(S.PENDING)
+    journal = setup.journal
+    assert await journal.claim_run(run_id, epoch=1) == 1
+    old = journal.sink(run_id, setup.tools, epoch=1)
+    assert await journal.claim_run(run_id, epoch=2) == 2
+    running = ToolInvocationUpdated(
+        invocation_id=invocation_id(run_id, 1, 0),
+        step_no=1,
+        call_index=0,
+        tool_name="send",
+        status=S.RUNNING,
+    )
+    with pytest.raises(StaleWorker):
+        await old(running)
+    with pytest.raises(StaleWorker):
+        await journal.claim_run(run_id, epoch=1)
+    with pytest.raises(StaleWorker):
+        await journal.abandon_run(run_id, "x", epoch=1)
+    assert await setup.call_statuses(run_id) == [S.PENDING]
+    await journal.sink(run_id, setup.tools, epoch=2)(running)
+
+
+async def test_a_worker_stopped_while_it_waits_does_not_vouch_for_the_last_one(
+    setup: Setup,
+) -> None:
+    await setup.pretend_it_crashed()
+    async with setup.running(takeover_delay_s=30.0):
+        async with asyncio.timeout(5):
+            while not await holds_lock(setup):
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.1)
+    async with setup.engine.connect() as conn:
+        assert (await conn.execute(text("SELECT released FROM worker_state"))).scalar_one() is False
+
+
+async def test_a_suspect_runs_only_after_everything_else(setup: Setup) -> None:
+    suspects = [await setup.new_run("suspect", running=True) for _ in range(2)]
+    async with setup.engine.begin() as conn:
+        await conn.execute(text("UPDATE runs SET resume_count = 2"))
+    others = [await setup.new_run("other") for _ in range(3)]
+    active: list[str] = []
+    seen: list[list[str]] = []
+
+    async def on_call(question: str) -> None:
+        active.append(question)
+        seen.append(list(active))
+        await asyncio.sleep(0.05)
+        active.remove(question)
+
+    setup.provider.on_call = on_call
+    async with setup.running(concurrency=2):
+        for run_id in [*suspects, *others]:
+            await setup.wait(run_id, RunStatus.SUCCEEDED)
+    assert setup.provider.questions == ["other"] * 3 + ["suspect"] * 2
+    assert seen[-2:] == [["suspect"], ["suspect"]]
+
+
+async def test_a_worker_that_gets_its_own_lock_back_need_not_wait(setup: Setup) -> None:
+    run_id = await setup.new_run()
+    calls = 0
+
+    async def hang_once(question: str) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            await asyncio.sleep(60)
+
+    setup.provider.on_call = hang_once
+    async with setup.running(lock_check_s=0.2, takeover_delay_s=60.0):
+        while not calls:
+            await asyncio.sleep(0.01)
+        await kill_lock_holder(setup)
+        run = await setup.wait(run_id, RunStatus.SUCCEEDED)
+    assert run.worker_epoch == 2
+
+
+async def test_a_call_that_never_started_cannot_have_an_unknown_outcome(setup: Setup) -> None:
+    run_id = await setup.interrupted(S.PENDING)
+    unknown = ToolInvocationUpdated(
+        invocation_id=invocation_id(run_id, 1, 0),
+        step_no=1,
+        call_index=0,
+        tool_name="send",
+        status=S.UNKNOWN,
+    )
+    with pytest.raises(JournalError):
+        await setup.journal.sink(run_id, setup.tools)(unknown)
