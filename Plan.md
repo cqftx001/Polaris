@@ -13,7 +13,7 @@
 3. 涉及 LangGraph、MCP SDK、pgvector 的 API 或版本时，请对照官方文档核实，无法核实的标注"未验证"。
 4. 判断个人开发者在约 5–6 周内能否完成 V0–V5，指出可以再砍或必须保留的部分。
 
-修订记录：v1（Kevin 原始方案）→ v2（架构复核）→ v3（三层记忆、LangGraph 分工、采纳 Codex 对 v2 的 9 条意见）→ v3.1（Codex 复核有条件通过，冻结架构，补充 §14 七条工程约束；不新增核心模块）→ v3.1.1（T0.1 后：数据库驱动改为 psycopg 3，集成测试改用 compose / CI 服务容器）。
+修订记录：v1（Kevin 原始方案）→ v2（架构复核）→ v3（三层记忆、LangGraph 分工、采纳 Codex 对 v2 的 9 条意见）→ v3.1（Codex 复核有条件通过，冻结架构，补充 §14 七条工程约束；不新增核心模块）→ v3.1.1（T0.1 后：数据库驱动改为 psycopg 3，集成测试改用 compose / CI 服务容器；T1.2 后：HTTP 测试改用 httpx2.MockTransport）。
 
 ---
 
@@ -100,7 +100,7 @@ Learn Copilot 的记忆设计很成熟，三层记忆的思路值得借鉴。但
 | MCP | 官方 `mcp` Python SDK（stdio 客户端） |
 | 沙箱 | Docker：无网络、只读根目录、CPU/内存/时间限制、非 root |
 | 可观测性 | OpenTelemetry trace + 结构化 JSON 日志；选配 Langfuse 或 Jaeger |
-| 测试 | docker compose（本地）/ CI service containers、respx、MockProvider |
+| 测试 | docker compose（本地）/ CI service containers、httpx2.MockTransport（openai 3.x 基于 httpx2，respx 拦截不到）、MockProvider |
 
 所有版本在 T0.1 用 `uv lock` 固定，核实记录见 `docs/dependencies.md`；T0.1 决定用 psycopg 3 替代 asyncpg（LangGraph checkpointer 必须用 psycopg 3，统一成一个驱动），集成测试用 compose / CI 服务容器替代 testcontainers；LangGraph 和 checkpointer 包的 API 在 T0.1 对照官方文档核实一遍。不用 LangChain、LlamaIndex、Celery。
 
@@ -344,7 +344,7 @@ polaris/
 | 任务 | 内容 | 验收 |
 |---|---|---|
 | T1.1 | 领域模型：Message、ToolCall、ToolResult、Event、Budget | 序列化往返测试 |
-| T1.2 | Model Gateway：通义、DeepSeek，流式、usage、错误分类、退避重试 | respx 模拟 429/5xx/超时/流式中断 |
+| T1.2 | Model Gateway：通义、DeepSeek，流式、usage、错误分类、退避重试 | httpx2.MockTransport 模拟 429/5xx/超时/流式中断 |
 | T1.3 | Tool Registry + Tool Executor（校验、超时、截断、错误标准化） | 非法参数被拒并回给模型 |
 | T1.4 | Agent Loop：预算、取消、重复调用检测 | 预算耗尽以 FAILED(BUDGET) 结束 |
 | T1.5 | 执行日志与存储：runs、steps、run_events、tool_invocations | 真实 PostgreSQL 集成测试（compose / CI 服务容器） |
