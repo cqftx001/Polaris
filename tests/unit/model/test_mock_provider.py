@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from polaris.core.messages import UserMessage
 from polaris.model.mock import (
     Delay,
     EmitUsage,
@@ -26,7 +27,7 @@ from polaris.model.types import (
     Usage,
 )
 
-REQ = ModelRequest(messages=[{"role": "user", "content": "hi"}])
+REQ = ModelRequest(messages=[UserMessage(content="hi")])
 
 
 def test_mock_satisfies_provider_protocol() -> None:
