@@ -59,6 +59,7 @@ class Tool[A: ToolArgs]:
     side_effect: SideEffect = SideEffect.EXTERNAL
     data_egress: bool = True
     retry_safe: bool = False
+    max_reruns: int = 2  # how often recovery may run an interrupted call again (§6.2)
     timeout_s: float = 30.0
     max_output_chars: int = 20_000
 
@@ -69,6 +70,8 @@ class Tool[A: ToolArgs]:
             raise ValueError(f"tool {self.name!r} needs a description")
         if not (self.timeout_s > 0 and math.isfinite(self.timeout_s)):
             raise ValueError("timeout_s must be finite and > 0")
+        if self.max_reruns < 0:
+            raise ValueError("max_reruns must be >= 0")
         if self.max_output_chars < 200:
             raise ValueError("max_output_chars must be >= 200")
         schema = self.args_model.model_json_schema()

@@ -27,6 +27,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from polaris.core.events import InvocationStatus, RunStatus
 
@@ -39,6 +40,15 @@ metadata = MetaData(
         "ix": "ix_%(table_name)s_%(column_0_N_name)s",
     }
 )
+
+
+def create_engine(database_url: str) -> AsyncEngine:
+    """The engine for the application. A stuck lock or query fails instead of hanging."""
+    return create_async_engine(
+        database_url,
+        pool_pre_ping=True,  # replaces connections that a database restart has broken
+        connect_args={"options": "-c lock_timeout=5000 -c statement_timeout=30000"},
+    )
 
 
 def _one_of(column: str, values: type[StrEnum]) -> CheckConstraint:
@@ -66,10 +76,25 @@ runs = Table(
     Column("budget_json", JSONB, nullable=False),
     Column("usage_json", JSONB, nullable=False),
     Column("tainted", Boolean, nullable=False, server_default=false()),
+    # Crashes since the run last stored a model response or a tool result.
+    Column("resume_count", Integer, nullable=False, server_default=text("0")),
+    # The epoch of the worker that claimed the run last. Only that one may write to it.
+    Column("worker_epoch", Integer, nullable=False, server_default=text("0")),
     _timestamp("created_at"),
     _timestamp("updated_at"),
     _one_of("status", RunStatus),
     Index(None, "status", "created_at"),  # the startup scan (§14.2)
+)
+
+# One row. Whoever takes the worker lock increases the epoch.
+worker_state = Table(
+    "worker_state",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=False),
+    Column("epoch", Integer, nullable=False),
+    # That worker stopped its runs and shut down properly, so none can still be active.
+    Column("released", Boolean, nullable=False),
+    CheckConstraint("id = 1", name="single_row"),
 )
 
 run_events = Table(
@@ -103,6 +128,7 @@ tool_invocations = Table(
     # As declared when the call was recorded. NULL if no such tool was registered.
     Column("side_effect", Text),
     Column("data_egress", Boolean),
+    Column("retry_safe", Boolean),
     Column("args_json", JSONB, nullable=False),
     Column("args_hash", Text, nullable=False),
     Column("status", Text, nullable=False),

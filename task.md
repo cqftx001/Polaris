@@ -14,8 +14,8 @@
 | T1.2 | Model Gateway：通义、DeepSeek，流式、usage、错误分类、退避重试 | ✅ | t1.2-model-gateway / #4 |
 | T1.3 | Tool Registry + Tool Executor | ✅ | claude/project-thread-pnkg1o / #5 |
 | T1.4 | Agent Loop：预算、取消、重复调用检测 | ✅ | claude/project-thread-pnkg1o / #6 |
-| T1.5 | 执行日志与存储 | 👀 | claude/project-thread-pnkg1o |
-| T1.6 | 单 Worker 启动恢复 | ⬜ | |
+| T1.5 | 执行日志与存储 | ✅ | claude/project-thread-pnkg1o / #7 |
+| T1.6 | 单 Worker 启动恢复 | 👀 | claude/project-thread-pnkg1o |
 | T1.7 | FastAPI：会话、run、SSE、取消 | ⬜ | |
 | T1.8 | 权限 + 审批 + Hooks | ⬜ | |
 | T1.9 | 基础 OTel trace + 结构化日志 | ⬜ | |
@@ -196,11 +196,10 @@
 - 重复检测只看连续相同的调用，A、B 交替循环靠预算兜底；正常的轮询也会在第 4 次被拒绝。
 - 工具按顺序执行，不并行。
 - 取消时要等正在运行的工具结束，最长等到该工具的超时。
-- 同一个 run_id 只能调用一次 `run()`，再次调用会重复使用 invocation_id 并重置预算。T1.6 要加入恢复状态：下一步步号、已用预算和时长、重复计数、未完成的调用。
 - 不能在一批工具调用中途暂停，T1.8 做审批时需要加。
 - 出现 `outcome_unknown` 后，同一批剩余的调用直接关闭，人工处理后也不能接着执行。
 
-## T1.5 执行日志与存储 👀
+## T1.5 执行日志与存储 ✅
 
 **步骤**
 1. compose 的主机端口改为可用环境变量配置，默认仍是 5432 / 6379；`make migrate` 建表。
@@ -232,12 +231,64 @@
 **已知限制**
 - 每个文本片段一次事务。远程数据库的往返更慢，如果影响流式速度，可以在 T1.7 合并相邻片段。
 - `session_id` 暂时没有外键，T1.7 建 `sessions` 表时补上。
-- `request_cancel` 只写标记，由谁通知正在运行的循环留到 T1.7。
 - `run_usage` 在模型响应、工具状态变化和结束时更新；进程在一次模型调用中途退出时，那段时间不计入总时长。
-- 恢复时重跑 RUNNING 的 invocation（RUNNING → RUNNING）还不允许，T1.6 按工具分类加上。
 
 **留给后续任务**
-- T1.6 / T1.8：一个方法，对 PAUSED / NEEDS_ATTENTION 的 run 原子地更新 invocation、事件和 run 状态（审批被拒或过期、结果不明的调用有了结论），包括 UNKNOWN → SUCCEEDED / FAILED / RUNNING。
+- T1.8：把审批（PAUSED）接到 T1.6 的 `Journal.decide()` 上，包括审批被拒和过期。
 - T1.8：污点要和引起它的工具结果在同一个事务里写入。
-- T1.6 / T1.7 的 worker：连接池开启 `pool_pre_ping`，设置锁超时和语句超时；处理 sink 报错；领取 run 后检查 `cancel_requested`；`create_run` 返回 created=False 时也要入队；重新流式输出被中断的步骤前先发 TextReset。
+- T1.7：`create_run` 返回 created=False 时也要入队。
 - SSE 必须按 seq 排序，不能按 created_at。
+
+## T1.6 单 Worker 启动恢复 👀
+
+**步骤**
+1. `AgentLoop.run()` 接受 `progress`：重放已存的响应和工具结果，再从断点继续。新 run 和恢复的 run 走同一条代码路径。
+2. `Journal` 增加 `claim_run`、`progress`、`abandon_run`、`decide`、`unfinished_runs`；迁移 0002 增加 `resume_count`、`worker_epoch`、`retry_safe` 和 `worker_state` 表。
+3. `Worker`：进程内队列、领取、恢复、取消、失败重试、放弃，以及保证只有一个 worker 的数据库锁。
+4. 崩溃测试：用 SIGKILL 杀真实子进程，再用新进程恢复。
+
+**恢复规则**
+
+| 崩溃时的状态 | 恢复行为 |
+|---|---|
+| 当前步没有已存的响应 | 流过部分文本则先发 TextReset，再重新调用模型 |
+| 响应已存，run 未结束 | 不再调用模型；最终回答或不完整的响应只补最终状态 |
+| PENDING 的调用，从未启动 | 按正常检查执行 |
+| PENDING 的调用，用户选择了重试 | 重跑，不再计入工具调用次数；如果没跑成，仍记为 UNKNOWN |
+| 已结束的调用 | 直接用已存的结果 |
+| RUNNING 的调用，可安全重跑 | 用同一个 invocation_id 重跑，最多重跑 `Tool.max_reruns` 次（默认 2） |
+| RUNNING 的调用，不可安全重跑 | 标记 UNKNOWN，run 进入 NEEDS_ATTENTION |
+
+**设计决策**
+- 停止 run 时，未执行调用的关闭记录和最终状态在同一个事务里写入，所以不存在"停到一半"的状态需要恢复。
+- 能否重跑同时看崩溃前存下的声明和当前注册表，取更谨慎的；有副作用的工具如果已不再注册，也按结果不明处理。
+- QUEUED 和 RUNNING 的 run 放进同一个队列，按 created_at 排序；一般情况下被中断的 run 更早，会先执行。
+- 恢复时若已请求取消，run 以 CANCELLED 结束（§14.2），即使最终回答已经存下（回答仍可读到）；结果不明的调用仍记为 UNKNOWN。
+- 启动过的调用绝不报告为"未执行"：用 `outcome_unknown` 或 `interrupted`，并说明之前那次可能已经生效。
+- worker 里某个 run 出错（包括写库失败）时，按崩溃处理：稍后重新领取并恢复，不影响其他 run。
+- 连续 5 次崩溃后恢复都没有存下新的模型响应或工具结果，就放弃：以 FAILED(recovery_failed) 结束；若有结果不明的副作用则进入 NEEDS_ATTENTION，已请求取消则 CANCELLED。正常关闭不计数。放弃只用 SQL，不经过 Agent Loop，所以数据读不出来的 run 也能放弃。
+- 崩溃过 2 次以上的 run 视为可疑：等其他 run 都做完，再一个一个单独执行，这样只有真正的坏 run 会继续累计次数。
+- 不支持两个 worker 共用一个数据库，分三层防止：
+  1. PostgreSQL advisory lock。worker 每秒检查一次，发现丢锁（最多 2 秒）就先停掉所有 run，再尝试重新获取。
+  2. 拿到锁的新 worker 先等 3 秒，确保旧 worker 已经发现丢锁。上一个 worker 正常关闭，或锁本来就是自己的，则不用等。
+  3. 每次拿到锁 epoch 加 1，领取 run 时写入；journal 拒绝旧 epoch 的写入。工具只在写入 RUNNING 之后才启动，所以旧 worker 无法在已被接管的 run 里启动工具。
+- `Journal.decide()` 原子地写入用户的决定（已生效 / 未生效 / 重试）并把 run 放回队列，按 user_id 过滤；T1.8 的审批复用它。
+- 应用的数据库引擎由 `create_engine()` 创建：`pool_pre_ping`，锁超时 5 秒，语句超时 30 秒。
+
+**独立校验**（Sonnet 5.6 high，针对 37272aa）：验收标准成立，提出 2 个 P1 和 4 个 P2，全部先用失败的测试复现，再修复：
+- P1：用户选择重试但没跑成的调用被记成"未执行"。
+- P1：丢锁后旧 worker 继续执行，不可重试的工具可能跑两次。
+- P2：一个让进程崩溃的 run 会连累其他 run 被放弃；等待重试时重复提交会多算一次恢复。
+- P2：锁连接已关闭时，清理代码的报错会掩盖真正的错误。
+- P2：最终回答已存、已请求取消的 run 恢复后以 SUCCEEDED 结束。
+- P2：`decide` 从结果里取 call_id，等待审批的调用没有结果；恢复时会直接执行等待审批的调用。
+
+**测试结果**：全部 229 个单测/合约测试和 95 个集成测试通过，集成测试本机约 30 秒。崩溃测试的提交点自动数出：不中断的 run 共 19 个，每个点的提交前和提交后各杀一次；另外 12 种恢复场景（在工具或流式输出中崩溃后，继续、取消、用户决定、放弃）共 91 个提交点，每个点再杀一次。
+
+**已知限制**
+- 停机时间不计入总时长；崩溃前最后一次写入之后用掉的时间也不计入。
+- 丢锁时已经在执行的工具无法召回：会被取消，但已发出的请求可能仍会生效。如果旧进程被冻结或事件循环被阻塞，可安全重试的工具可能在两个进程里同时执行，要靠幂等键处理。
+- 崩溃后重启要多等 3 秒才开始执行。
+- 可疑的 run 要等 worker 空闲才执行，持续繁忙时会一直排队。
+- NEEDS_ATTENTION 的 run 收到取消请求后只有标记，等用户做出决定、重新入队后才会以 CANCELLED 结束；T1.7 的取消接口要处理这种情况。
+- 用户决定后需要调用方执行 `Worker.submit()`，T1.7 的接口负责。

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
+import time
+from collections.abc import AsyncIterator, Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Lock
 from uuid import uuid4
 
 import psycopg
@@ -45,6 +48,62 @@ def settings(empty_database: Settings) -> Settings:
     """Settings for the temporary database, with all migrations applied."""
     command.upgrade(alembic_config(empty_database.database_url), "head")
     return empty_database
+
+
+@pytest.fixture(scope="session")
+def new_database() -> Iterator[Callable[..., str]]:
+    """Creates migrated databases on demand, for tests that need one of their own.
+
+    Pass the URL of an earlier one to get a copy of it.
+
+    A worker takes every run it finds, and only one may use a database.
+    """
+    configured = load_settings()
+    server = make_url(configured.database_url)
+    prefix = f"polaris_test_{uuid4().hex}"
+    names: list[str] = []
+    lock = Lock()  # PostgreSQL copies a template for one session at a time
+
+    def url(name: str) -> str:
+        return server.set(database=name).render_as_string(hide_password=False)
+
+    with psycopg.connect(configured.libpq_database_url, autocommit=True) as conn:
+
+        def create(template: str | None = None) -> str:
+            with lock:
+                name = f"{prefix}_{len(names)}"
+                conn.execute(
+                    f'CREATE DATABASE "{name}"' + (f' TEMPLATE "{template}"' if template else "")
+                )
+                names.append(name)
+            return name
+
+        try:
+            template = create()
+            command.upgrade(alembic_config(url(template)), "head")
+
+            def copy(source: str | None = None) -> str:
+                if source is None:
+                    return url(create(template))
+                deadline = time.monotonic() + 10
+                while True:
+                    try:
+                        return url(create(make_url(source).database))
+                    except psycopg.errors.ObjectInUse:
+                        # PostgreSQL has not noticed yet that a killed process is gone.
+                        if time.monotonic() > deadline:
+                            raise
+                        time.sleep(0.02)
+
+            yield copy
+        finally:
+
+            def drop(name: str) -> None:
+                with psycopg.connect(configured.libpq_database_url, autocommit=True) as own:
+                    own.execute(f'DROP DATABASE "{name}" WITH (FORCE)')
+
+            with ThreadPoolExecutor(8) as pool:
+                list(pool.map(drop, names))
 
 
 @pytest.fixture
