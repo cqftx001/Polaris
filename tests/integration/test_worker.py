@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from polaris.core import journal as journal_module
@@ -161,6 +162,33 @@ async def setup(new_database: Callable[[], str]) -> AsyncIterator[Setup]:
 
 
 # --- startup and queue ---
+
+
+async def test_a_run_that_nobody_submitted_is_found(setup: Setup) -> None:
+    """Its request may have failed after the commit."""
+    async with setup.running(scan_s=0.05) as worker:
+        await worker.ready.wait()
+        await asyncio.sleep(0.1)
+        run_id = await setup.new_run()
+        await setup.wait(run_id, RunStatus.SUCCEEDED)
+
+
+async def test_a_database_error_while_starting_is_survived(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = await setup.new_run()
+    real, failures = setup.journal.unfinished_runs, 0
+
+    async def unfinished_runs() -> Any:
+        nonlocal failures
+        failures += 1
+        if failures < 3:
+            raise OperationalError("SELECT", {}, Exception("the connection is gone"))
+        return await real()
+
+    async with setup.running(journal=setup.journal):
+        monkeypatch.setattr(setup.journal, "unfinished_runs", unfinished_runs)
+        await setup.wait(run_id, RunStatus.SUCCEEDED)
 
 
 async def test_unfinished_runs_are_processed_oldest_first_and_others_left_alone(

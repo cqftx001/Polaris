@@ -5,8 +5,12 @@ has sent, again and again; the broadcaster only tells it when to look. So replay
 following live are the same thing, with no seam between them where an event could get
 lost or be sent twice, and a missed wake-up costs time but no event.
 
+A reader waits a little between two reads, longer the more readers there are. So many
+readers get their events in larger portions, instead of slowing down the run they watch.
+
 Nothing is buffered per client. A slow one just asks later, and does not hold a database
-connection while it waits. This works because there is one process; with several, the
+connection while it waits. The server disconnects one that stops reading (app.py).
+This works because there is one process; with several, the
 wake-up would have to go through Redis (Plan.md §3).
 
 Events with an ``id`` are the run's events. Two others have none, because they are not
@@ -20,7 +24,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import contextmanager
@@ -29,12 +32,10 @@ from typing import Any
 from uuid import UUID
 
 from starlette.responses import StreamingResponse
-from starlette.types import Message, Send
+from starlette.types import Send
 
-from polaris.core.events import RunStatus
+from polaris.core.events import RunStatus, RunStatusChanged
 from polaris.core.journal import Journal
-
-logger = logging.getLogger(__name__)
 
 _PAGE = 200
 _ACTIONS = {
@@ -47,7 +48,14 @@ _ACTIONS = {
 class StreamOptions:
     heartbeat_s: float = 15.0  # keeps proxies from closing an idle connection
     poll_s: float = 5.0  # in case a write came from somewhere else
-    send_timeout_s: float = 30.0  # a client that takes nothing for so long is gone
+    send_timeout_s: float = 30.0  # a client that takes nothing for so long is disconnected
+    min_interval_s: float = 0.05  # between two reads of the journal by one client
+    interval_per_reader_s: float = 0.005  # so all clients together read at most 200 times a second
+    max_interval_s: float = 1.0
+
+    def interval_s(self, readers: int) -> float:
+        wanted = max(self.min_interval_s, readers * self.interval_per_reader_s)
+        return min(wanted, self.max_interval_s)
 
 
 class Broadcaster:
@@ -101,18 +109,20 @@ async def run_events(
         last_sent = clock()
         while not broadcaster.closing:
             wake.clear()  # before reading, so a write during or after it wakes us again
+            read_at = clock()
             status, events = await journal.events_page(run_id, seq, user_id=user_id, limit=_PAGE)
             for event in events:
                 yield _format(event.payload.type, event.model_dump_json(), event.seq)
                 seq, last_sent = event.seq, clock()
+                if isinstance(event.payload, RunStatusChanged):
+                    announced = None  # it may wait for something else now, in the same status
             if len(events) == _PAGE:
                 continue
             if status.terminal:
                 yield _format("end", json.dumps({"status": status}))
                 return
-            if status not in _ACTIONS:
-                announced = None
-            elif status is not announced:
+            # The status is the one after the last event, so nothing has resolved it yet.
+            if status in _ACTIONS and status is not announced:
                 announced = status
                 yield _format("waiting", json.dumps({"status": status, "action": _ACTIONS[status]}))
                 last_sent = clock()
@@ -123,6 +133,9 @@ async def run_events(
                 if clock() - last_sent >= options.heartbeat_s:
                     yield ": heartbeat\n\n"
                     last_sent = clock()
+            pause = read_at + options.interval_s(broadcaster.reader_count) - clock()
+            if pause > 0 and not broadcaster.closing:
+                await asyncio.sleep(pause)
 
 
 def _format(event: str, data: str, seq: int | None = None) -> str:
@@ -131,26 +144,19 @@ def _format(event: str, data: str, seq: int | None = None) -> str:
 
 
 class EventStream(StreamingResponse):
-    """Ends when the client disconnects (Starlette watches for that) or stops reading."""
+    """Ends when the client disconnects: Starlette watches for that."""
 
     media_type = "text/event-stream"
 
-    def __init__(self, content: AsyncGenerator[str, None], options: StreamOptions):
+    def __init__(self, content: AsyncGenerator[str, None]):
         # no: proxies must pass every event on at once.
         headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
         super().__init__(content, headers=headers)
         self._events = content
-        self._send_timeout_s = options.send_timeout_s
 
     async def stream_response(self, send: Send) -> None:
-        async def send_in_time(message: Message) -> None:
-            async with asyncio.timeout(self._send_timeout_s):
-                await send(message)
-
         try:
-            await super().stream_response(send_in_time)
-        except TimeoutError:
-            logger.warning("closed an event stream: the client stopped reading")
+            await super().stream_response(send)
         finally:
             await self._events.aclose()
 

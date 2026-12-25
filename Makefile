@@ -1,4 +1,5 @@
 .PHONY: install lint format typecheck test test-integration test-integration-api \
+	test-integration-sse \
 	test-integration-crash test-integration-rest check up down migrate run
 
 install:
@@ -20,22 +21,27 @@ test:
 	uv run pytest -m "not integration"
 
 # Needs `make up` (PostgreSQL with pgvector, Redis).
-# Three parts at the same time: each creates its own databases, and most of it is waiting.
+# Four parts at the same time: each creates its own databases, and most of it is waiting.
 test-integration:
-	$(MAKE) -j3 test-integration-api test-integration-crash test-integration-rest
+	$(MAKE) -j4 test-integration-api test-integration-sse test-integration-crash \
+		test-integration-rest
 
-API_TESTS = tests/integration/test_api.py tests/integration/test_sse.py
+API_TESTS = tests/integration/test_api.py
+SSE_TESTS = tests/integration/test_sse.py
 CRASH_TESTS = tests/integration/test_crash.py
 
 test-integration-api:
 	uv run pytest -m integration $(API_TESTS)
+
+test-integration-sse:
+	uv run pytest -m integration $(SSE_TESTS)
 
 test-integration-crash:
 	uv run pytest -m integration $(CRASH_TESTS)
 
 # Everything else, so a new test file is never left out.
 test-integration-rest:
-	uv run pytest -m integration $(addprefix --ignore=,$(API_TESTS) $(CRASH_TESTS))
+	uv run pytest -m integration $(addprefix --ignore=,$(API_TESTS) $(SSE_TESTS) $(CRASH_TESTS))
 
 check: lint typecheck test
 

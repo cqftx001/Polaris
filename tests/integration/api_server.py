@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx2
 from fastapi import FastAPI
+from sqlalchemy.engine import make_url
 
 from polaris.api.app import Server, create_app
 from polaris.api.service import Service
@@ -43,7 +44,11 @@ SCRIPTS: dict[str, list[Turn]] = {
 class ScriptedProvider:
     def __init__(self) -> None:
         self.requests: list[ModelRequest] = []
+        self.closed = False
         self._flaky_calls = 0
+
+    async def aclose(self) -> None:
+        self.closed = True
 
     async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
         self.requests.append(request)
@@ -83,7 +88,11 @@ def build_app(database_url: str, provider: ScriptedProvider, options: StreamOpti
     )
     gateway = ModelGateway(provider, RetryPolicy(base_delay_s=0.0))
     return create_app(
-        database_url, AgentLoop(gateway, ToolExecutor(registry)), TOKENS, stream_options=options
+        database_url,
+        AgentLoop(gateway, ToolExecutor(registry)),
+        TOKENS,
+        stream_options=options,
+        on_stop=provider.aclose,
     )
 
 
@@ -184,11 +193,53 @@ async def _parse(lines: AsyncIterator[str]) -> AsyncGenerator[Received, None]:
             fields = {}
 
 
+class Proxy:
+    """Stands between the server and PostgreSQL, so that a test can cut the connection."""
+
+    def __init__(self, database_url: str):
+        self._target = make_url(database_url)
+        self.port = free_port()
+        self.url = self._target.set(host="127.0.0.1", port=self.port).render_as_string(
+            hide_password=False
+        )
+        self._server: asyncio.Server | None = None
+        self._writers: set[asyncio.StreamWriter] = set()
+
+    async def up(self) -> None:
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", self.port)
+
+    async def down(self) -> None:
+        if self._server:
+            self._server.close()
+        for writer in list(self._writers):
+            writer.transport.abort()
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        other_reader, other_writer = await asyncio.open_connection(
+            self._target.host, self._target.port
+        )
+        self._writers |= {writer, other_writer}
+
+        async def copy(source: asyncio.StreamReader, sink: asyncio.StreamWriter) -> None:
+            try:
+                while data := await source.read(65536):
+                    sink.write(data)
+                    await sink.drain()
+            except OSError:
+                pass
+            finally:
+                sink.close()
+                self._writers.discard(sink)
+
+        await asyncio.gather(copy(reader, other_writer), copy(other_reader, writer))
+
+
 class Running:
     """A server in this process."""
 
-    def __init__(self, app: FastAPI, provider: ScriptedProvider, base_url: str):
+    def __init__(self, app: FastAPI, provider: ScriptedProvider, base_url: str, server: Server):
         self.app = app
+        self.server = server
         self.provider = provider
         self.base_url = base_url
         self.api = Api(base_url)
@@ -210,7 +261,7 @@ async def running_server(
     port = free_port()
     server = Server(app, "127.0.0.1", port)
     task = asyncio.create_task(server.serve())
-    running = Running(app, provider, f"http://127.0.0.1:{port}")
+    running = Running(app, provider, f"http://127.0.0.1:{port}", server)
     try:
         async with asyncio.timeout(15):
             while not server.started and not task.done():

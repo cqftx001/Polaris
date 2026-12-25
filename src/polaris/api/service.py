@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Literal
 from uuid import UUID
 
-from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from polaris.api.errors import ApiError
@@ -17,6 +17,7 @@ from polaris.core.journal import Journal
 from polaris.core.loop import AgentLoop
 from polaris.core.sessions import Sessions
 from polaris.core.worker import Worker
+from polaris.db import schema_problem
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,7 @@ class Service:
         budget: Budget | None = None,
         stream_options: StreamOptions | None = None,
     ):
+        self._engine = engine
         self.broadcaster = Broadcaster()
         self.journal = Journal(engine, self.broadcaster.notify)
         self.sessions = Sessions(engine, self.journal)
@@ -46,6 +48,8 @@ class Service:
 
     async def start(self) -> None:
         """Raises if this process cannot become the worker, so that it does not start."""
+        if problem := await schema_problem(self._engine):
+            raise RuntimeError(problem)
         self._task = asyncio.create_task(self.worker.run())
         ready = asyncio.create_task(self.worker.ready.wait())
         try:
@@ -53,10 +57,7 @@ class Service:
         finally:
             ready.cancel()
         if self._task.done():
-            try:
-                self._task.result()
-            except ProgrammingError as error:
-                raise RuntimeError("the database tables are missing: run `make migrate`") from error
+            self._task.result()
         self._task.add_done_callback(_log_end)
 
     async def stop(self) -> None:
@@ -68,6 +69,12 @@ class Service:
     @property
     def worker_running(self) -> bool:
         return self._task is not None and not self._task.done()
+
+    @property
+    def health(self) -> Literal["ok", "recovering", "worker_stopped"]:
+        if not self.worker_running:
+            return "worker_stopped"
+        return "ok" if self.worker.ready.is_set() else "recovering"
 
     def require_worker(self) -> None:
         if not self.worker_running:

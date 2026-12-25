@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import multiprocessing
 from collections.abc import AsyncIterator, Callable
+from contextlib import suppress
 from typing import Any
 from uuid import UUID
 
@@ -250,25 +251,48 @@ async def test_idle_streams_hold_nothing_and_vanished_clients_leave_nothing(
     assert not broadcaster._readers
 
 
-async def test_a_client_that_stops_reading_does_not_block_the_run(
+async def stalled_client(
+    server: Running, run_id: str
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """Asks for the events and then does not read them. Keep the result: it is the connection."""
+    host, port = server.base_url.removeprefix("http://").split(":")
+    reader, writer = await asyncio.open_connection(host, int(port), limit=1024)
+    writer.write(
+        f"GET /v1/runs/{run_id}/events HTTP/1.1\r\nHost: x\r\n"
+        f"Authorization: Bearer {'a' * 32}\r\n\r\n".encode()
+    )
+    await until(lambda: server.service.broadcaster.reader_count == 1)
+    return reader, writer
+
+
+async def test_a_client_that_stops_reading_is_disconnected_and_does_not_block_the_run(
     new_database: Callable[..., str],
 ) -> None:
     async with running_server(new_database(), StreamOptions(send_timeout_s=1.0)) as server:
         run_id = await server.api.ask("flood")  # 6 MB, more than all buffers hold
-        host, port = server.base_url.removeprefix("http://").split(":")
-        _, writer = await asyncio.open_connection(host, int(port), limit=1024)
-        writer.write(
-            f"GET /v1/runs/{run_id}/events HTTP/1.1\r\nHost: x\r\n"
-            f"Authorization: Bearer {'a' * 32}\r\n\r\n".encode()
-        )
-        broadcaster = server.service.broadcaster
-        await until(lambda: broadcaster.reader_count == 1)
+        reader, _writer = await stalled_client(server, run_id)
         # Another client is not affected.
         answer = await server.api.http.get(f"/v1/runs/{run_id}/events")
         assert answer.text.endswith('event: end\ndata: {"status": "succeeded"}\n\n')
-        # The slow one is given up. Without the timeout it would stay for minutes.
-        await until(lambda: broadcaster.reader_count == 0)
-        writer.close()
+        await until(lambda: server.service.broadcaster.reader_count == 0)
+        await server.api.http.aclose()
+        await until(lambda: not server.server.server_state.connections)
+        received = b""
+        with suppress(ConnectionResetError):
+            received = await reader.read()
+        assert b"event: end" not in received
+
+
+async def test_shutdown_does_not_wait_for_a_client_that_stopped_reading(
+    new_database: Callable[..., str],
+) -> None:
+    async with running_server(new_database()) as server:
+        run_id = await server.api.ask("flood")
+        client = await stalled_client(server, run_id)
+        await server.api.wait(run_id, "succeeded")
+        await asyncio.sleep(0.3)
+    assert server.stopped_in_s < 3
+    client[1].close()
 
 
 async def test_heartbeats(new_database: Callable[..., str]) -> None:
@@ -296,6 +320,7 @@ async def test_shutdown_ends_open_streams_and_keeps_the_run(
         client = asyncio.create_task(server.api.read(run_id))
         await until(lambda: server.service.broadcaster.reader_count == 1)
     assert server.stopped_in_s < 2
+    assert server.provider.closed
     assert await client
     async with running_server(url) as server:
         assert (await server.api.call("GET", f"/v1/runs/{run_id}"))["status"] == "running"

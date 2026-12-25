@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import sys
@@ -12,15 +13,27 @@ from uuid import UUID, uuid4
 
 import httpx2
 import pytest
+from alembic import command
 from fastapi.routing import APIRoute
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
+from polaris.api.app import MAX_BODY_BYTES
 from polaris.api.schemas import MAX_MESSAGE_CHARS
 from polaris.api.service import Service
 from polaris.core.budget import Budget
+from polaris.core.journal import JournalError
 from polaris.core.messages import UserMessage
 from polaris.core.worker import WorkerAlreadyRunning
-from tests.integration.api_server import ALICE, Api, Running, free_port, running_server
+from tests.integration.api_server import (
+    ALICE,
+    Api,
+    Proxy,
+    Running,
+    free_port,
+    running_server,
+)
+from tests.integration.conftest import alembic_config
 
 pytestmark = pytest.mark.integration
 
@@ -140,6 +153,31 @@ async def test_a_run_recovered_by_the_next_server_is_in_the_history_once(
         messages = await server.api.messages(session)
     assert [m["role"] for m in messages] == ["user", "assistant"]
     assert messages[1]["content"] == run["answer"]
+
+
+async def test_a_session_stays_tainted(server: Running, api: Api) -> None:
+    """The next run reads what the tainted one produced, and so does the one after it."""
+    journal = server.service.journal
+
+    async def tainted(run_id: str) -> bool:
+        return (await journal.get_run(UUID(run_id), user_id=ALICE)).tainted
+
+    session, other = await api.session(), await api.session()
+    first = await api.ask("hang", session)
+    await api.wait(first, "running")
+    await journal.mark_tainted(UUID(first))
+    await api.call("POST", f"/v1/runs/{first}/cancel", 202)
+    await api.wait(first, *FINAL)
+    for _ in range(2):
+        run_id = await api.ask("hello", session)
+        assert await tainted(run_id)
+        await api.wait(run_id, *FINAL)
+    clean = await api.ask("hello", other)
+    assert not await tainted(clean)
+    await api.wait(clean, *FINAL)
+    # So it cannot become tainted behind the back of a run that has read it already.
+    with pytest.raises(JournalError, match="ended"):
+        await journal.mark_tainted(UUID(clean))
 
 
 # --- starting runs ---
@@ -373,7 +411,7 @@ async def test_invalid_input_is_rejected_in_one_format(api: Api) -> None:
         (422, "POST", runs, {"json": {"content": "hello", "other": 1}}),
         (422, "POST", runs, {"content": b"{", "headers": JSON}),
         (422, "POST", runs, {"json": {"content": "x"}, "headers": {"Idempotency-Key": "k" * 201}}),
-        (413, "POST", runs, {"json": {"content": "x" * 300_000}}),
+        (413, "POST", runs, {"json": {"content": "x" * 400_000}}),
         (413, "POST", runs, {"content": chunks(), "headers": JSON}),
         (422, "GET", "/v1/sessions?limit=0", {}),
         (422, "GET", "/v1/sessions?limit=1000", {}),
@@ -430,7 +468,60 @@ async def test_lists_have_pages(api: Api) -> None:
     assert len(everything) == 4
 
 
+def test_a_message_of_the_allowed_length_fits_however_it_is_encoded() -> None:
+    body = json.dumps({"content": "🌲" * MAX_MESSAGE_CHARS})  # as \\ud83c\\udf32
+    assert len(body) <= MAX_BODY_BYTES
+
+
+async def test_database_errors_do_not_show_the_data(server: Running) -> None:
+    with pytest.raises(DBAPIError) as error:
+        async with server.service.worker._engine.connect() as conn:
+            await conn.execute(text("SELECT 1 / :zero, :secret"), {"zero": 0, "secret": "hunter2"})
+    assert "hunter2" not in str(error.value)
+
+
 # --- the worker ---
+
+
+async def test_while_the_database_is_down(new_database: Callable[..., str]) -> None:
+    proxy = Proxy(new_database())
+    await proxy.up()
+    async with running_server(proxy.url) as server:
+        api = server.api
+        path = f"/v1/sessions/{await api.session()}/runs"
+
+        async def health() -> tuple[int, str]:
+            answer = await api.http.get("/health")
+            return answer.status_code, answer.json()["status"]
+
+        assert await health() == (200, "ok")
+        await proxy.down()
+        async with asyncio.timeout(5):
+            while (now := await health())[0] == 200:
+                await asyncio.sleep(0.05)
+        assert now == (503, "recovering")
+        error = await api.call("POST", path, 503, json={"content": "hello"})
+        assert error["error"]["code"] == "database_unavailable"
+        await proxy.up()
+        async with asyncio.timeout(10):
+            while await health() != (200, "ok"):
+                await asyncio.sleep(0.05)
+        run = await api.call("POST", path, 202, json={"content": "hello"})
+        await api.wait(run["id"], "succeeded")
+    await proxy.down()
+
+
+async def test_an_older_database_is_refused(empty_schema: str) -> None:
+    await asyncio.to_thread(command.upgrade, alembic_config(empty_schema), "0002")
+    process = await start_entry_point(empty_schema, free_port())
+    try:
+        _, output = await asyncio.wait_for(process.communicate(), 15)
+    finally:
+        if process.returncode is None:
+            process.kill()
+    assert process.returncode == 3
+    assert b"0002" in output
+    assert b"run `make migrate`" in output
 
 
 async def test_a_second_server_on_the_database_does_not_start(server: Running) -> None:

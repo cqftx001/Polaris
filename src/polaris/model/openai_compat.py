@@ -235,6 +235,10 @@ class OpenAICompatProvider:
             http_client=http_client,
         )
 
+    async def aclose(self) -> None:
+        """Close the HTTP connections. The provider cannot be used afterwards."""
+        await self._client.close()
+
     async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
         started = False
         try:

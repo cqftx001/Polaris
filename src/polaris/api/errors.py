@@ -9,6 +9,8 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -81,6 +83,15 @@ def add_error_handlers(app: FastAPI) -> None:
         status = http.HTTPStatus(exc.status_code)
         code = status.name.lower().removeprefix("request_").replace("entity", "content")
         return error_response(exc.status_code, code, f"{status.phrase}.", headers=exc.headers)
+
+    async def no_database(request: Request, exc: Exception) -> JSONResponse:
+        # Also a query that took too long. Whether a write went through is not known.
+        logger.error("database error: %s", exc)
+        message = "The database did not answer. Try again, with the same Idempotency-Key if any."
+        return error_response(503, "database_unavailable", message)
+
+    for error in (OperationalError, InterfaceError, PoolTimeout):
+        app.add_exception_handler(error, no_database)
 
     @app.exception_handler(Exception)
     async def unexpected(request: Request, exc: Exception) -> JSONResponse:

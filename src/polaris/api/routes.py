@@ -49,10 +49,13 @@ _DECISIONS = {
 
 @public.get("/health")
 async def health(app: App) -> JSONResponse:
-    """503 if no runs are being processed. Everything else still works then."""
-    ok = app.worker_running
-    body = Health(status="ok" if ok else "worker_stopped")
-    return JSONResponse(body.model_dump(), 200 if ok else 503)
+    """503 if no runs are being processed.
+
+    ``recovering``: the worker lost the database or its lock and is trying to get them
+    back. ``worker_stopped``: it has given up; reading and cancelling still work.
+    """
+    status = app.health
+    return JSONResponse(Health(status=status).model_dump(), 200 if status == "ok" else 503)
 
 
 @router.post("/sessions", status_code=201)
@@ -163,7 +166,7 @@ async def stream_events(
         after=after,
         options=app.stream_options,
     )
-    return EventStream(content, app.stream_options)
+    return EventStream(content)
 
 
 async def _view(app: Service, run_id: UUID, user_id: str) -> RunView:

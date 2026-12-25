@@ -63,4 +63,4 @@ class Decision(DomainModel):
 
 
 class Health(DomainModel):
-    status: Literal["ok", "worker_stopped"]
+    status: Literal["ok", "recovering", "worker_stopped"]

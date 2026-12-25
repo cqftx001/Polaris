@@ -14,7 +14,7 @@ from typing import Any
 from uuid import UUID, uuid4, uuid5
 
 from pydantic import AwareDatetime
-from sqlalchemy import RowMapping, func, insert, select, update
+from sqlalchemy import RowMapping, exists, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from polaris.core._base import DomainModel
@@ -156,6 +156,15 @@ class Sessions:
                 raise SessionBusy(busy)
 
             history = [*await _history(conn, session_id), question]
+            # Untrusted content in an earlier run is in this one's context too (§14.4). No
+            # earlier run can become tainted later: they have all ended, see the check above.
+            tainted = select(
+                exists().where(
+                    messages.c.session_id == session_id,
+                    messages.c.run_id == runs.c.id,
+                    runs.c.tainted,
+                )
+            )
             await insert_run(
                 conn,
                 run_id,
@@ -164,6 +173,7 @@ class Sessions:
                 user_id=user_id,
                 budget=budget,
                 session_id=session_id,
+                tainted=(await conn.execute(tainted)).scalar_one(),
             )
             await conn.execute(
                 insert(messages).values(

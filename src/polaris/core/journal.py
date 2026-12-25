@@ -204,6 +204,8 @@ class Journal:
     def __init__(self, engine: AsyncEngine, on_write: Callable[[UUID], None] | None = None):
         self._engine = engine
         self._on_write = on_write
+        # Shares the connections. For single queries, which need no BEGIN and ROLLBACK.
+        self._autocommit = engine.execution_options(isolation_level="AUTOCOMMIT")
 
     @asynccontextmanager
     async def writing(self, run_id: UUID) -> AsyncIterator[AsyncConnection]:
@@ -468,9 +470,13 @@ class Journal:
             return True
 
     async def mark_tainted(self, run_id: UUID) -> None:
-        """Untrusted content entered the context. There is no way back (§14.4)."""
+        """Untrusted content entered the context. There is no way back (§14.4).
+
+        Raises if the run has ended: the session's next run may have read its history.
+        """
         async with self.writing(run_id) as conn:
-            await _lock_run(conn, run_id)
+            if (await _lock_run(conn, run_id)).terminal:
+                raise JournalError(f"run {run_id} has ended, so its context cannot change")
             await _update_run(conn, run_id, tainted=True)
 
     # Reads. ``user_id`` limits them to that user's runs: another user's run looks as
@@ -500,6 +506,12 @@ class Journal:
         async with self._engine.connect() as conn:
             rows = (await conn.execute(query)).all()
         return [(row.id, RunStatus(row.status), row.resume_count) for row in rows]
+
+    async def queued_runs(self) -> list[UUID]:
+        """QUEUED runs of all users, oldest first."""
+        query = select(runs.c.id).where(runs.c.status == RunStatus.QUEUED)
+        async with self._engine.connect() as conn:
+            return list((await conn.execute(query.order_by(runs.c.created_at))).scalars())
 
     async def progress(self, run_id: UUID) -> Progress:
         """What the agent loop needs to continue the run (§6.1)."""
@@ -560,16 +572,28 @@ class Journal:
     ) -> tuple[RunStatus, list[RunEvent]]:
         """Like ``events_after``, with the run's status.
 
-        The status is read first. So if it is terminal, no event is missing: the page
-        ends with the last one there will ever be, unless the limit cut it off.
+        One query, so both are from the same moment: unless the limit cut the page off,
+        its last event is the newest one, and the status is the one after that event.
         """
-        query = select(runs.c.status).where(_visible(run_id, user_id))
-        async with self._engine.connect() as conn:
-            status = (await conn.execute(query)).scalar_one_or_none()
-        if status is None:
+        event = run_events.c
+        query = (
+            select(runs.c.status, event.seq, event.created_at, event.payload_json)
+            .outerjoin_from(runs, run_events, and_(event.run_id == runs.c.id, event.seq > seq))
+            .where(_visible(run_id, user_id))
+            .order_by(event.seq)
+            .limit(limit)
+        )
+        async with self._autocommit.connect() as conn:
+            rows = (await conn.execute(query)).all()
+        if not rows:
             raise RunNotFound(f"run {run_id} does not exist")
-        events = await self.events_after(run_id, seq, user_id=user_id, limit=limit)
-        return RunStatus(status), events
+        return RunStatus(rows[0].status), [
+            RunEvent(
+                run_id=run_id, seq=row.seq, created_at=row.created_at, payload=row.payload_json
+            )
+            for row in rows
+            if row.seq is not None
+        ]
 
     async def last_seq(self, run_id: UUID, *, user_id: str | None) -> int:
         query = select(func.max(run_events.c.seq)).where(run_events.c.run_id == run_id)

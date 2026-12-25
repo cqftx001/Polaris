@@ -29,6 +29,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from polaris.core.events import InvocationStatus, RunStatus
@@ -44,13 +45,36 @@ metadata = MetaData(
 )
 
 
+# The newest migration, which this code needs. A test compares it with migrations/.
+SCHEMA_REVISION = "0003"
+
+
 def create_engine(database_url: str) -> AsyncEngine:
     """The engine for the application. A stuck lock or query fails instead of hanging."""
     return create_async_engine(
         database_url,
         pool_pre_ping=True,  # replaces connections that a database restart has broken
-        connect_args={"options": "-c lock_timeout=5000 -c statement_timeout=30000"},
+        hide_parameters=True,  # errors are logged, and parameters contain messages
+        connect_args={
+            "connect_timeout": 5,
+            "options": "-c lock_timeout=5000 -c statement_timeout=30000",
+        },
     )
+
+
+async def schema_problem(engine: AsyncEngine) -> str | None:
+    """What to do if the database does not have the tables this code expects."""
+    try:
+        async with engine.connect() as conn:
+            found = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar()
+    except ProgrammingError:
+        found = None
+    if found == SCHEMA_REVISION:
+        return None
+    if found is None:
+        return "the database tables are missing: run `make migrate`"
+    problem = f"the database is at migration {found}, but this code needs {SCHEMA_REVISION}"
+    return f"{problem}: " + ("update Polaris" if found > SCHEMA_REVISION else "run `make migrate`")
 
 
 def _one_of(column: str, values: type[StrEnum]) -> CheckConstraint:
