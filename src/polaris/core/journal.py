@@ -78,6 +78,7 @@ from polaris.db import (
     steps,
     tool_invocations,
 )
+from polaris.observability import tracing
 from polaris.security import permissions
 from polaris.security.permissions import ApprovalStatus, AskReason, Permission
 from polaris.security.rules import rule_for
@@ -357,7 +358,8 @@ class Journal:
             change = RunStatusChanged(from_status=current, to_status=final, reason=storable(reason))
             await _change_status(conn, run_id, current, change)
             await _write_events(conn, run_id, [*events, change])
-            return final
+        tracing.calls_closed(events)
+        return final
 
     async def decide(
         self,
@@ -398,7 +400,8 @@ class Journal:
                 await self._save_approval(
                     conn, invocation, AskReason.RETRY, ApprovalStatus.APPROVED
                 )
-            return status
+        tracing.decided(run_id, invocation, about, decision, status)
+        return status
 
     async def expire_approvals(self) -> list[UUID]:
         """Deny the calls that nobody decided about in time (§14.2).
@@ -445,7 +448,7 @@ class Journal:
             )
             if expired.rowcount == 0:
                 return None  # decided or cancelled in the meantime
-            return await _settle(
+            status = await _settle(
                 conn,
                 run_id,
                 current,
@@ -454,6 +457,8 @@ class Journal:
                 InvocationStatus.DENIED,
                 "The user did not answer the request for approval in time.",
             )
+        tracing.expired(run_id, invocation, status)
+        return status
 
     async def _answer_approval(
         self, conn: AsyncConnection, run_id: UUID, invocation: UUID, decision: InvocationStatus
@@ -547,6 +552,7 @@ class Journal:
                 return Started(Start.CANCELLED)
             rule = await rule_for(conn, run.user_id, call.name)
             verdict = permissions.decide(tool, rule, tainted=run.tainted)
+            tracing.permission(verdict.permission, verdict.reason)
             if verdict.permission is Permission.DENY:
                 return Started(Start.REFUSED, "The user's rules do not allow this tool.")
             if verdict.permission is Permission.ASK:
@@ -554,6 +560,7 @@ class Journal:
                 arguments = _stored_arguments(call)
                 args_hash = content_hash(arguments)
                 approved = await _approval_state(conn, invocation, args_hash)
+                tracing.permission(verdict.permission, verdict.reason, approved)
                 if approved is ApprovalStatus.EXPIRED:
                     return Started(Start.REFUSED, "The approval expired before the call started.")
                 if approved is not ApprovalStatus.APPROVED:
@@ -589,6 +596,7 @@ class Journal:
     ) -> None:
         if not payloads:
             return
+        tainted_by: list[UUID] = []
         async with self.writing(run_id) as conn:
             status = await _lock_run(conn, run_id, epoch=epoch)
             calls: dict[tuple[int, int], ToolCall] = {}
@@ -629,6 +637,7 @@ class Journal:
                             tool = registry.get(payload.tool_name)
                             if ran and (tool is None or tool.untrusted_output):
                                 await _update_run(conn, run_id, tainted=True)
+                                tainted_by.append(payload.invocation_id)
                     case RunContinued():
                         await _store_continuation(conn, run_id, payload)
                     case RunStatusChanged():
@@ -642,6 +651,8 @@ class Journal:
             if calls:
                 raise JournalError("every tool call needs a PENDING invocation in the same write")
             await _write_events(conn, run_id, payloads)
+        for invocation in tainted_by:
+            tracing.tainted(invocation)
 
     async def request_cancel(self, run_id: UUID, *, user_id: str | None) -> bool:
         """Ask for the run to be cancelled. False if it has already ended.
@@ -656,6 +667,7 @@ class Journal:
             if status.terminal:
                 return False
             await _update_run(conn, run_id, cancel_requested=True)
+            events: list[EventPayload] = []
             if status is not RunStatus.RUNNING:
                 events, _ = await _close_calls(conn, run_id, "the run was cancelled")
                 change = RunStatusChanged(
@@ -665,7 +677,9 @@ class Journal:
                 )
                 await _change_status(conn, run_id, status, change)
                 await _write_events(conn, run_id, [*events, change])
-            return True
+                status = RunStatus.CANCELLED
+        tracing.cancel_requested(run_id, status, events)
+        return True
 
     async def mark_tainted(self, run_id: UUID) -> None:
         """Untrusted content entered the context. There is no way back (§14.4).

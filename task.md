@@ -17,8 +17,8 @@
 | T1.5 | 执行日志与存储 | ✅ | claude/project-thread-pnkg1o / #7 |
 | T1.6 | 单 Worker 启动恢复 | ✅ | claude/project-thread-pnkg1o / #8 |
 | T1.7 | FastAPI：会话、run、SSE、取消 | ✅ | claude/project-thread-pnkg1o / #9 |
-| T1.8 | 权限 + 审批 + Hooks | 👀 | claude/project-thread-pnkg1o |
-| T1.9 | 基础 OTel trace + 结构化日志 | ⬜ | |
+| T1.8 | 权限 + 审批 + Hooks | ✅ | claude/project-thread-pnkg1o / #10 |
+| T1.9 | 基础 OTel trace + 结构化日志 | 👀 | claude/project-thread-pnkg1o |
 | T2.1 | 文档入库 | ⬜ | |
 | T2.2 | Hybrid 检索 + RRF | ⬜ | |
 | T2.3 | ContextBuilder + 压缩 + 任务账本 | ⬜ | |
@@ -357,7 +357,7 @@
 **留给后续任务**
 - T2.3：历史压缩要处理被服务商永久拒绝的消息，以及 `input_json` 重复保存历史的问题。
 
-## T1.8 权限、审批、Hooks 👀
+## T1.8 权限、审批、Hooks ✅
 
 **步骤**
 1. `security/permissions.py`：根据工具声明、用户规则和污点算出 allow / ask / deny 的纯函数。
@@ -424,3 +424,61 @@
 
 **留给后续任务**
 - T2.3：在压缩前调用 PreCompact；返回理由（包括失败和超时）时放弃这次压缩。
+
+---
+
+## T1.9 基础 OTel trace 和结构化日志 👀
+
+**步骤**
+1. `observability/tracing.py`：所有 span、事件和属性都在这里定义，其他代码只能调用带类型的函数。
+2. `observability/logs.py`：JSON 和纯文本格式、run 上下文、只保留异常类型。
+3. `observability/export.py`：按 OpenTelemetry 的标准环境变量导出，关闭时限时刷新。
+4. 接入网关、循环、执行日志、Worker 和 API 服务。
+5. 可选的 Jaeger（`make jaeger`）、README、配置。
+6. 测试：只用 span 还原 run，再和执行日志对比；隐私、并发、导出失败、崩溃。
+
+**一条 trace 里有什么**
+
+| span | 内容 |
+|---|---|
+| `invoke_agent polaris`（根） | Worker 执行一次 run：是否接续、崩溃次数、最终状态、原因、累计用量 |
+| `step` | 一步；`replayed` 表示模型响应来自之前的执行 |
+| `chat {model}` | 一次模型调用：尝试次数、token、结束原因、费用；每次失败的尝试是一个事件 |
+| `execute_tool {tool}` | 一次工具调用：invocation id、权限结果和原因、审批、状态、是否真的执行、累计启动次数；污点是事件 |
+| `decision`、`expiry`、`cancel_request`（根） | 没有执行在进行时发生的事 |
+
+**设计决策**
+- trace id 就是 run_id（去掉横线）。不用存储，也不用查找，暂停、重启、崩溃前后的所有执行自然在同一条 trace 里，每次执行是一个根 span。
+- 从执行日志读回的步骤和调用没有 span，只在新的执行上记 `polaris.replayed.*` 事件。这样既不会看起来像又执行了一遍，也补上了崩溃时丢失的 span。
+- 暂停、预算用完和取消是一次执行的结果，记为状态和原因属性，没有另外再加事件。
+- 隐私靠结构保证：属性只能通过几个函数设置，参数是 id、状态、名称和数字。模型编造的工具名记为 `unknown`，不认识的结束原因记为 `other`。异常只记类型。
+- 日志里的异常也只留类型，另外加上经过的代码位置（模块和行号），否则无法排查。位置来自代码，不含数据。处理放在日志格式里，所以第三方库记录的异常也一样。
+- 第三方库只输出 WARNING 以上的日志：例如 OpenAI 客户端在 DEBUG 级别会记录整个请求。它们传给日志的参数只保留数字和异常类型，文本换成 `...`；Python 警告只留位置和类别。uvicorn 的日志保留文本，但去掉查询参数。
+- TracerProvider 不注册为全局，当前 span 也不放进 OTel 的上下文，否则 FastAPI 和 MCP 会加入自己的 span，或者把 trace id 发给外部服务器。FastAPI 自带的遥测会导出异常消息，已明确关闭。
+- 没有加 HTTP 请求的 span：要另外处理长时间打开的 SSE，而 run 才是要还原的单位。访问日志里有请求。
+- 导出在单独的线程里进行，队列满了就丢弃。关闭时最多等 1 秒，没有配置导出时不等。
+- 启动失败时，之前靠 uvicorn 打印的堆栈说明原因；现在单独记一条日志，写明该做什么。
+- 日志只用标准库，没有新依赖。
+
+**测试结果**：全部 365 个单测/合约测试和 202 个集成测试通过。普通、工具、重试、批准、拒绝、过期、污点、预算、取消、Stop Hook 和重启的 run，都只用 span 还原出步骤、token、调用、顺序和最终状态，与执行日志一致。T1.6 和 T1.8 的崩溃测试在每个杀进程的位置也检查 trace。29 个变异全部被测试发现（其中 2 个在补强测试之后）。
+
+**交叉校验**：Sonnet 5.6（high）没有发现 P0，1 条 P1 和 4 条 P2 都先用失败的测试复现，再修复：
+- P1：`OTEL_EXPORTER_OTLP_HEADERS` 格式写错时，OpenTelemetry 会把整个值（包括密钥）写进警告。现在第三方日志里的文本参数一律隐去。
+- WebSocket 升级请求的完整 URL（包括查询参数）会被 uvicorn 记录。服务没有 WebSocket，已关闭。
+- 单行的 Python 警告会原样写进日志。
+- 数据库地址写错等启动失败时，日志里没有任何原因。现在有异常类型和代码位置，系统错误还带错误码（例如端口被占用时的 `EADDRINUSE`）。
+- 崩溃后，trace 里会缺少 Stop Hook 要求继续的记录。
+
+**已知限制**
+- 第三方库如果先把内容拼进消息再写日志，只能靠"只留第一行"减少风险，不能完全保证。
+- 崩溃会丢失还没结束的 span 和最近约 1 秒没导出的 span。run 继续执行时会补上结果，但丢失的那次执行没有耗时信息。如果进程恰好在 run 结束之后、导出之前被杀，trace 里就没有最终状态。
+- 崩溃后被放弃的 run 不会读回之前的结果，上一次执行丢失的 span 补不上。
+- run 结束时没有执行的调用，状态在最终写入之前就记到了 span 上；如果这次写入失败，以后一次执行为准。
+- `gen_ai.*` 的语义约定都还标为 Development，以后可能改名。
+- 工具名、Hook 名和模型名会出现在 trace 和日志里，不要在名称里放私密内容。工具自己写日志时，消息内容由工具负责。
+- 没有采样、指标和日志导出。Jaeger 的数据只在内存里。
+- 正式服务没有配置价格，所以 trace 里没有费用。
+
+**留给后续任务**
+- T2.5：MCP 的调用要不要把 trace 传给对方，默认不传。
+- T4：工作流的 span 要和它启动的 run 关联。

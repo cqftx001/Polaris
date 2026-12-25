@@ -30,6 +30,7 @@ from polaris.model.types import (
     ToolCallComplete,
     Usage,
 )
+from polaris.observability import tracing
 
 
 @dataclass(frozen=True)
@@ -78,10 +79,14 @@ class ModelGateway:
         self._policy = policy or RetryPolicy()
         self._sleep = sleep
         self._rng = rng
+        # For the traces. Scripted providers have neither.
+        self.provider_name: str | None = getattr(provider, "name", None)
+        self.model: str | None = getattr(provider, "model", None)
 
     async def stream(self, request: ModelRequest) -> AsyncGenerator[GatewayEvent, None]:
         for attempt in range(1, self._policy.max_attempts + 1):
             emitted = False
+            tracing.model_attempt(attempt)
             try:
                 async with aclosing(self._provider.stream(request)) as events:
                     async for event in events:
@@ -89,11 +94,17 @@ class ModelGateway:
                         yield event
                 return
             except ModelProviderError as error:
-                if not error.retryable or attempt == self._policy.max_attempts:
+                delay = None
+                if error.retryable and attempt < self._policy.max_attempts:
+                    delay = self._policy.delay(attempt, error, self._rng)
+                tracing.model_attempt_failed(
+                    attempt, error.kind, streamed=emitted, retry_in_s=delay
+                )
+                if delay is None:
                     raise
                 if emitted:
                     yield StreamReset(attempt=attempt + 1, reason=error.kind)
-                await self._sleep(self._policy.delay(attempt, error, self._rng))
+                await self._sleep(delay)
 
     async def complete(
         self,

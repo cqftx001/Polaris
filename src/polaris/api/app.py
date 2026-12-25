@@ -11,15 +11,18 @@ from datetime import timedelta
 
 import uvicorn
 from fastapi import FastAPI
+from fastapi.telemetry import TelemetryConfig
+from sqlalchemy.exc import InterfaceError, OperationalError
 from uvicorn.protocols.http.h11_impl import H11Protocol
 
 from polaris.api.auth import Authenticator
 from polaris.api.errors import BodyLimit, add_error_handlers
 from polaris.api.routes import public, router
 from polaris.api.schemas import MAX_MESSAGE_CHARS
-from polaris.api.service import Service
+from polaris.api.service import CannotStart, Service
 from polaris.api.sse import StreamOptions
 from polaris.core.loop import AgentLoop
+from polaris.core.worker import WorkerAlreadyRunning
 from polaris.db import create_engine
 
 # A message of the allowed length fits, whatever its encoding: a character outside the
@@ -47,19 +50,33 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        engine = create_engine(database_url)
-        service = Service(engine, loop, stream_options=options, approval_ttl=approval_ttl)
-        app.state.service = service
+        # uvicorn only gets the traceback as text, of which the log keeps nothing.
         try:
-            await service.start()
-            yield
-        finally:
-            await service.stop()
-            await engine.dispose()
-            if on_stop:
-                await on_stop()
+            engine = create_engine(database_url)
+            service = Service(engine, loop, stream_options=options, approval_ttl=approval_ttl)
+            app.state.service = service
+            try:
+                await service.start()
+                yield
+            finally:
+                await service.stop()
+                await engine.dispose()
+                if on_stop:
+                    await on_stop()
+        except (CannotStart, WorkerAlreadyRunning) as error:
+            logger.critical("cannot start: %s", str(error))  # the text is our own
+            raise
+        except (OperationalError, InterfaceError):
+            logger.critical("the database does not answer", exc_info=True)
+            raise
+        except Exception:
+            logger.critical("the server could not start or stop properly", exc_info=True)
+            raise
 
-    app = FastAPI(title="Polaris", lifespan=lifespan)
+    # FastAPI has telemetry of its own, which an environment variable can switch on. It
+    # would export the messages of exceptions.
+    telemetry = TelemetryConfig(auto_configure=False, tracing=False, metrics=False, logs=False)
+    app = FastAPI(title="Polaris", lifespan=lifespan, telemetry=telemetry)
     app.add_middleware(BodyLimit, max_bytes=MAX_BODY_BYTES)
     app.state.stream_options = options
     app.state.authenticate = Authenticator(tokens)
@@ -127,6 +144,8 @@ class Server(uvicorn.Server):
                 port=port,
                 http=type("Connection", (Connection,), {"write_timeout_s": timeout}),
                 timeout_graceful_shutdown=_SHUTDOWN_TIMEOUT_S,
+                log_config=None,  # see observability.logs
+                ws="none",  # there are no WebSockets here, and uvicorn logs their whole URL
             )
         )
         self._app = app

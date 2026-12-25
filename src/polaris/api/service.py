@@ -24,6 +24,10 @@ from polaris.security.rules import Rules
 logger = logging.getLogger(__name__)
 
 
+class CannotStart(RuntimeError):
+    """The message tells the operator what to do."""
+
+
 class Service:
     """One per process. The API and the worker share the journal, and so its wake-ups.
 
@@ -54,7 +58,7 @@ class Service:
     async def start(self) -> None:
         """Raises if this process cannot become the worker, so that it does not start."""
         if problem := await schema_problem(self._engine):
-            raise RuntimeError(problem)
+            raise CannotStart(problem)
         self._task = asyncio.create_task(self.worker.run())
         ready = asyncio.create_task(self.worker.ready.wait())
         try:

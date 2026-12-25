@@ -3,10 +3,11 @@ from __future__ import annotations
 import sys
 
 from polaris.api.app import Server, create_app
-from polaris.config import load_api_settings, load_settings
+from polaris.config import load_api_settings, load_log_settings, load_settings
 from polaris.core.loop import AgentLoop
 from polaris.model.gateway import ModelGateway
 from polaris.model.openai_compat import OpenAICompatProvider, load_provider_config
+from polaris.observability import export, logs
 from polaris.tools.executor import ToolExecutor
 from polaris.tools.registry import ToolRegistry
 
@@ -15,9 +16,21 @@ def main() -> int:
     try:
         settings = load_api_settings()
         provider = OpenAICompatProvider(load_provider_config(settings.provider))
+        log_settings = load_log_settings()
+        export_traces = export.configured()
     except ValueError as error:
         print(f"polaris: {error}", file=sys.stderr)
         return 2
+    logs.configure(log_settings.format, log_settings.level)
+    stop_export = export.start() if export_traces else None
+
+    async def stop() -> None:
+        try:
+            await provider.aclose()
+        finally:
+            if stop_export:
+                await stop_export()
+
     # No tools yet: the built-in ones come with T2.
     loop = AgentLoop(ModelGateway(provider), ToolExecutor(ToolRegistry()))
     app = create_app(
@@ -25,7 +38,7 @@ def main() -> int:
         loop,
         settings.tokens,
         approval_ttl=settings.approval_ttl,
-        on_stop=provider.aclose,
+        on_stop=stop,
     )
     Server(app, settings.host, settings.port).run()  # exits with 3 if the app cannot start
     return 0

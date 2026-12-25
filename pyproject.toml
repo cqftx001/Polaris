@@ -22,6 +22,9 @@ dependencies = [
     "mcp>=2.4.1,<3",
     # openai 3.x is built on httpx2; imported directly for transport errors and test transports.
     "httpx2>=2.18,<3",
+    "opentelemetry-api>=1.46,<2",
+    "opentelemetry-sdk>=1.46,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.46,<2",
 ]
 
 [dependency-groups]

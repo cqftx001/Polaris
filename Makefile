@@ -1,6 +1,6 @@
 .PHONY: install lint format typecheck test test-integration test-integration-api \
 	test-integration-sse \
-	test-integration-crash test-integration-rest check up down migrate run
+	test-integration-crash test-integration-rest check up down migrate run jaeger
 
 install:
 	uv sync --locked
@@ -56,5 +56,9 @@ migrate:
 run:
 	uv run python -m polaris.api
 
+# The trace viewer, on http://127.0.0.1:16686. See "Logs and traces" in the README.
+jaeger:
+	docker compose --profile tracing up -d jaeger
+
 down:
-	docker compose down
+	docker compose --profile tracing down

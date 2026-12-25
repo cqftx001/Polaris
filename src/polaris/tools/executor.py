@@ -154,7 +154,7 @@ def _failed(
         message = f"The tool timed out after {tool.timeout_s:g} seconds."
     else:
         # Exception text can hold secrets (URLs, credentials), so the model gets only
-        # the type. The full error goes to the log.
+        # the type. What the log may show of it is up to the log format (T1.9).
         logger.error("tool %s failed (invocation %s)", tool.name, ctx.invocation_id, exc_info=exc)
         code = ToolErrorCode.INTERNAL_ERROR
         message = f"The tool failed unexpectedly ({type(exc).__name__})."

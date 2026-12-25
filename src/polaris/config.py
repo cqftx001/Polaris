@@ -10,6 +10,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 
+from polaris.observability import logs
+
 DEFAULT_DATABASE_URL = "postgresql+psycopg://polaris:polaris@localhost:5432/polaris"
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
 
@@ -35,6 +37,23 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         database_url=source.get("POLARIS_DATABASE_URL", DEFAULT_DATABASE_URL),
         redis_url=source.get("POLARIS_REDIS_URL", DEFAULT_REDIS_URL),
     )
+
+
+@dataclass(frozen=True)
+class LogSettings:
+    format: str = "json"
+    level: str = "INFO"
+
+
+def load_log_settings(env: Mapping[str, str] | None = None) -> LogSettings:
+    source = os.environ if env is None else env
+    format = source.get("POLARIS_LOG_FORMAT") or "json"
+    if format not in logs.FORMATS:
+        raise ValueError(f"POLARIS_LOG_FORMAT must be one of {', '.join(logs.FORMATS)}")
+    level = (source.get("POLARIS_LOG_LEVEL") or "INFO").upper()
+    if level not in logs.LEVELS:
+        raise ValueError(f"POLARIS_LOG_LEVEL must be one of {', '.join(logs.LEVELS)}")
+    return LogSettings(format, level)
 
 
 MIN_TOKEN_CHARS = 32
