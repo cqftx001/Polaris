@@ -4,7 +4,7 @@ A personal learning agent: a self-built single-agent runtime (loop, tool calling
 context engineering, permissions), three-layer memory, and LangGraph workflows for
 lecture study and topic research. See [Plan.md](Plan.md) for the full plan.
 
-Status: V1 in progress (agent runtime core). Nothing user-facing yet. See
+Status: V1 in progress. There is an HTTP API for conversations, without tools yet. See
 [task.md](task.md) for per-task progress.
 
 ## Development
@@ -23,5 +23,46 @@ make down
 If ports 5432 or 6379 are already in use, copy `.env.example` to `.env`, change the
 ports there, and run `set -a; source .env; set +a` before the commands above. The
 integration tests create their own temporary database and drop it afterwards.
+
+## Running the API
+
+Copy `.env.example` to `.env` and fill in `POLARIS_API_TOKENS`, `POLARIS_PROVIDER` and the
+settings of that provider. Then:
+
+```bash
+set -a; source .env; set +a
+make up migrate
+make run              # http://127.0.0.1:8000, API reference under /docs
+```
+
+A conversation, with the token in `$TOKEN` and [jq](https://jqlang.org):
+
+```bash
+API=http://127.0.0.1:8000/v1
+AUTH="Authorization: Bearer $TOKEN"
+
+SESSION=$(curl -s -X POST $API/sessions -H "$AUTH" --json '{}' | jq -r .id)
+RUN=$(curl -s -X POST $API/sessions/$SESSION/runs -H "$AUTH" \
+  -H "Idempotency-Key: $(uuidgen)" --json '{"content": "What is a B+ tree?"}' | jq -r .id)
+
+curl -N $API/runs/$RUN/events -H "$AUTH"                         # follow the answer
+curl -N $API/runs/$RUN/events -H "$AUTH" -H "Last-Event-ID: 5"   # continue after event 5
+curl -s -X POST $API/runs/$RUN/cancel -H "$AUTH"
+curl -s $API/sessions/$SESSION/messages -H "$AUTH"
+```
+
+What a client of the event stream has to do:
+
+- Remember the last `id` and send it as `Last-Event-ID` when it reconnects. It then gets
+  every later event exactly once.
+- On `text_reset`, drop the text shown for that step: it is generated again.
+- On `waiting`, ask the user. For `"action": "decide"`, `GET /v1/runs/{id}` lists the tool
+  calls in `needs_decision`, and
+  `POST /v1/runs/{id}/invocations/{invocation_id}/decision` takes
+  `{"decision": "succeeded" | "failed" | "retry"}`.
+- On `end`, stop. Reconnecting after that gives a 204.
+
+A browser's `EventSource` cannot send the `Authorization` header; use `fetch` and read the
+stream. Run one server per database: a second one refuses to start.
 
 Verified dependency versions and APIs are recorded in [docs/dependencies.md](docs/dependencies.md).

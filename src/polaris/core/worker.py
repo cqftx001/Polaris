@@ -76,6 +76,7 @@ class Worker:
         engine: AsyncEngine,
         loop: AgentLoop,
         *,
+        journal: Journal | None = None,
         concurrency: int = 4,
         max_resumes: int = 5,
         retry_delay_s: float = 2.0,
@@ -84,7 +85,8 @@ class Worker:
         takeover_delay_s: float | None = None,
     ):
         """``takeover_delay_s``: only for callers that know the last worker is dead."""
-        self.journal = Journal(engine)
+        self.journal = journal or Journal(engine)
+        self.ready = asyncio.Event()  # set once this is the only worker
         self._engine = engine
         self._loop = loop
         self._concurrency = concurrency
@@ -120,6 +122,7 @@ class Worker:
 
     async def run(self) -> None:
         lock = await self._acquire_lock()
+        self.ready.set()
         while True:
             lost = False
             try:

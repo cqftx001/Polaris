@@ -1,0 +1,103 @@
+"""What the routes work with, and its start and stop."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from uuid import UUID
+
+from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from polaris.api.errors import ApiError
+from polaris.api.sse import Broadcaster, StreamOptions
+from polaris.core.budget import Budget
+from polaris.core.events import InvocationStatus, RunStatus
+from polaris.core.journal import Journal
+from polaris.core.loop import AgentLoop
+from polaris.core.sessions import Sessions
+from polaris.core.worker import Worker
+
+logger = logging.getLogger(__name__)
+
+
+class Service:
+    """One per process. The API and the worker share the journal, and so its wake-ups.
+
+    If the worker stops for good (another one took over the database), reading and
+    cancelling still work, new runs get a 503 and ``/health`` reports it.
+    """
+
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        loop: AgentLoop,
+        *,
+        budget: Budget | None = None,
+        stream_options: StreamOptions | None = None,
+    ):
+        self.broadcaster = Broadcaster()
+        self.journal = Journal(engine, self.broadcaster.notify)
+        self.sessions = Sessions(engine, self.journal)
+        self.worker = Worker(engine, loop, journal=self.journal)
+        self.stream_options = stream_options or StreamOptions()
+        self._budget = budget or Budget()
+        self._task: asyncio.Task[None] | None = None
+
+    async def start(self) -> None:
+        """Raises if this process cannot become the worker, so that it does not start."""
+        self._task = asyncio.create_task(self.worker.run())
+        ready = asyncio.create_task(self.worker.ready.wait())
+        try:
+            await asyncio.wait({self._task, ready}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            ready.cancel()
+        if self._task.done():
+            try:
+                self._task.result()
+            except ProgrammingError as error:
+                raise RuntimeError("the database tables are missing: run `make migrate`") from error
+        self._task.add_done_callback(_log_end)
+
+    async def stop(self) -> None:
+        self.broadcaster.close()
+        if self._task:
+            self._task.cancel()
+            await asyncio.wait({self._task})
+
+    @property
+    def worker_running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def require_worker(self) -> None:
+        if not self.worker_running:
+            raise ApiError(503, "worker_stopped", "This server no longer processes runs.")
+
+    async def start_run(
+        self, session_id: UUID, content: str, *, user_id: str, key: str | None
+    ) -> UUID:
+        run_id, _ = await self.sessions.start_run(
+            session_id, content, user_id=user_id, budget=self._budget, idempotency_key=key
+        )
+        self.worker.submit(run_id)  # also a run that exists already: see Sessions.start_run
+        return run_id
+
+    async def decide(
+        self,
+        run_id: UUID,
+        invocation_id: UUID,
+        decision: InvocationStatus,
+        *,
+        user_id: str,
+        note: str,
+    ) -> None:
+        status = await self.journal.decide(
+            run_id, invocation_id, decision, user_id=user_id, note=note
+        )
+        if status is RunStatus.QUEUED:
+            self.worker.submit(run_id)
+
+
+def _log_end(task: asyncio.Task[None]) -> None:
+    if not task.cancelled() and (error := task.exception()):
+        logger.critical("the worker stopped; this server takes no more runs", exc_info=error)

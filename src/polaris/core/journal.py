@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+import logging
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -48,12 +50,20 @@ from polaris.core.events import (
     TextReset,
     ToolInvocationUpdated,
 )
-from polaris.core.loop import EventSink, Progress, RecordedCall, invocation_id
-from polaris.core.messages import MESSAGE_LIST, Message, ToolCall, ToolResult
+from polaris.core.loop import EventSink, Progress, RecordedCall, StopReason, invocation_id
+from polaris.core.messages import (
+    MESSAGE_LIST,
+    AssistantMessage,
+    Message,
+    ToolCall,
+    ToolResult,
+)
 from polaris.core.text import storable
-from polaris.db import run_events, runs, steps, tool_invocations
+from polaris.db import messages, run_events, runs, sessions, steps, tool_invocations
 from polaris.tools.executor import ToolErrorCode
 from polaris.tools.registry import SideEffect, ToolRegistry
+
+logger = logging.getLogger(__name__)
 
 _RUN_MOVES: Mapping[RunStatus, frozenset[RunStatus]] = {
     RunStatus.QUEUED: frozenset({RunStatus.RUNNING, RunStatus.CANCELLED}),
@@ -186,8 +196,24 @@ def run_input_hash(user_id: str, messages: Sequence[Message]) -> str:
 
 
 class Journal:
-    def __init__(self, engine: AsyncEngine):
+    """``on_write`` is called after each write to a run, e.g. to wake its SSE readers.
+
+    It must not fail or block. It can be called without anything having changed.
+    """
+
+    def __init__(self, engine: AsyncEngine, on_write: Callable[[UUID], None] | None = None):
         self._engine = engine
+        self._on_write = on_write
+
+    @asynccontextmanager
+    async def writing(self, run_id: UUID) -> AsyncIterator[AsyncConnection]:
+        """A transaction that changes the run."""
+        try:
+            async with self._engine.begin() as conn:
+                yield conn
+        finally:  # also if interrupted: the commit may have gone through
+            if self._on_write:
+                self._on_write(run_id)
 
     async def create_run(
         self,
@@ -212,34 +238,18 @@ class Journal:
         """
         stored = storable(MESSAGE_LIST.dump_python(list(messages), mode="json"))
         input_hash = run_input_hash(user_id, messages)
-        async with self._engine.begin() as conn:
-            inserted = await conn.execute(
-                pg_insert(runs)
-                .values(
-                    id=run_id,
-                    session_id=session_id,
-                    user_id=user_id,
-                    parent_ref=parent_ref,
-                    input_hash=input_hash,
-                    input_json=stored,
-                    status=RunStatus.QUEUED,
-                    budget_json=_json(budget),
-                    usage_json=_json(BudgetUsage()),
-                    tainted=tainted,
-                )
-                .on_conflict_do_nothing(index_elements=[runs.c.id])
-                .returning(runs.c.id)
+        async with self.writing(run_id) as conn:
+            created = await insert_run(
+                conn,
+                run_id,
+                stored,
+                input_hash,
+                user_id=user_id,
+                budget=budget,
+                session_id=session_id,
+                parent_ref=parent_ref,
+                tainted=tainted,
             )
-            created = inserted.first() is not None
-            if created:
-                await _write_events(
-                    conn,
-                    run_id,
-                    [
-                        RunCreated(input_hash=input_hash),
-                        RunStatusChanged(from_status=None, to_status=RunStatus.QUEUED),
-                    ],
-                )
             record = await _load_run(conn, run_id)
             if record.input_hash != input_hash:
                 raise IdempotencyConflict(f"run {run_id} already exists with a different input")
@@ -253,7 +263,7 @@ class Journal:
 
         Only one of two concurrent callers can move a run from QUEUED to RUNNING.
         """
-        async with self._engine.begin() as conn:
+        async with self.writing(run_id) as conn:
             current = await _lock_run(conn, run_id)
             change = RunStatusChanged(from_status=current, to_status=to, reason=storable(reason))
             await _change_status(conn, run_id, current, change)
@@ -267,7 +277,7 @@ class Journal:
         Returns how many failures there were since the run last got further, or None if
         there is nothing to do.
         """
-        async with self._engine.begin() as conn:
+        async with self.writing(run_id) as conn:
             current = await _lock_run(conn, run_id)
             query = select(runs.c.worker_epoch, runs.c.resume_count).where(runs.c.id == run_id)
             row = (await conn.execute(query)).one()
@@ -291,38 +301,10 @@ class Journal:
         For runs that cannot be continued. CANCELLED if the user asked for that, else
         NEEDS_ATTENTION if a call may have had a side effect, else FAILED.
         """
-        async with self._engine.begin() as conn:
+        async with self.writing(run_id) as conn:
             current = await _lock_run(conn, run_id, epoch=epoch)
-            open_calls = await conn.execute(
-                _calls_with_response()
-                .where(
-                    tool_invocations.c.run_id == run_id,
-                    tool_invocations.c.finished_at.is_(None),
-                )
-                .order_by(tool_invocations.c.step_no, tool_invocations.c.call_index)
-            )
-            events: list[EventPayload] = []
-            final = RunStatus.FAILED
-            for row in open_calls.mappings().all():
-                status, code = InvocationStatus.FAILED, ToolErrorCode.NOT_EXECUTED
-                message = "Not executed: the run could not be continued."
-                if row["attempts"]:
-                    code = ToolErrorCode.INTERRUPTED
-                    message = "The tool was started, but its result is unknown."
-                    if row["side_effect"] not in {None, SideEffect.NONE}:
-                        status, code = InvocationStatus.UNKNOWN, ToolErrorCode.OUTCOME_UNKNOWN
-                        message += " It may already have taken effect."
-                        final = RunStatus.NEEDS_ATTENTION
-                result = ToolResult(
-                    call_id=_call_id(row),
-                    name=row["tool_name"],
-                    status="error",
-                    content=message,
-                    error_code=code,
-                )
-                event = _invocation_event(row, status, result)
-                await _update_invocation(conn, run_id, event)
-                events.append(event)
+            events, uncertain = await _close_calls(conn, run_id, "the run could not be continued")
+            final = RunStatus.NEEDS_ATTENTION if uncertain else RunStatus.FAILED
             cancelled = select(runs.c.cancel_requested).where(runs.c.id == run_id)
             if (await conn.execute(cancelled)).scalar_one():
                 final = RunStatus.CANCELLED
@@ -347,7 +329,7 @@ class Journal:
         The run goes back to QUEUED, unless another call still needs a decision. The
         caller then gives it to the worker.
         """
-        async with self._engine.begin() as conn:
+        async with self.writing(run_id) as conn:
             current = await _lock_run(conn, run_id, user_id)
             waiting = _DECISIONS.get(current)
             if waiting is None or decision not in waiting.options:
@@ -416,7 +398,7 @@ class Journal:
     ) -> None:
         if not payloads:
             return
-        async with self._engine.begin() as conn:
+        async with self.writing(run_id) as conn:
             status = await _lock_run(conn, run_id, epoch=epoch)
             calls: dict[tuple[int, int], ToolCall] = {}
             for payload in payloads:
@@ -464,18 +446,30 @@ class Journal:
     async def request_cancel(self, run_id: UUID, *, user_id: str | None) -> bool:
         """Ask for the run to be cancelled. False if it has already ended.
 
-        This only sets the flag. The worker running the loop passes it on (T1.7).
+        A RUNNING run only gets a flag, which the worker passes on to the loop. Any other
+        run has nobody working on it, so it ends here. That includes one that waits for
+        a decision of the user: cancelling is one. A call with an unknown outcome stays
+        recorded as unknown.
         """
-        async with self._engine.begin() as conn:
+        async with self.writing(run_id) as conn:
             status = await _lock_run(conn, run_id, user_id)
             if status.terminal:
                 return False
             await _update_run(conn, run_id, cancel_requested=True)
+            if status is not RunStatus.RUNNING:
+                events, _ = await _close_calls(conn, run_id, "the run was cancelled")
+                change = RunStatusChanged(
+                    from_status=status,
+                    to_status=RunStatus.CANCELLED,
+                    reason=StopReason.CANCELLED,
+                )
+                await _change_status(conn, run_id, status, change)
+                await _write_events(conn, run_id, [*events, change])
             return True
 
     async def mark_tainted(self, run_id: UUID) -> None:
         """Untrusted content entered the context. There is no way back (§14.4)."""
-        async with self._engine.begin() as conn:
+        async with self.writing(run_id) as conn:
             await _lock_run(conn, run_id)
             await _update_run(conn, run_id, tainted=True)
 
@@ -561,6 +555,28 @@ class Journal:
             for row in rows
         ]
 
+    async def events_page(
+        self, run_id: UUID, seq: int, *, user_id: str | None, limit: int
+    ) -> tuple[RunStatus, list[RunEvent]]:
+        """Like ``events_after``, with the run's status.
+
+        The status is read first. So if it is terminal, no event is missing: the page
+        ends with the last one there will ever be, unless the limit cut it off.
+        """
+        query = select(runs.c.status).where(_visible(run_id, user_id))
+        async with self._engine.connect() as conn:
+            status = (await conn.execute(query)).scalar_one_or_none()
+        if status is None:
+            raise RunNotFound(f"run {run_id} does not exist")
+        events = await self.events_after(run_id, seq, user_id=user_id, limit=limit)
+        return RunStatus(status), events
+
+    async def last_seq(self, run_id: UUID, *, user_id: str | None) -> int:
+        query = select(func.max(run_events.c.seq)).where(run_events.c.run_id == run_id)
+        async with self._engine.connect() as conn:
+            await _check_visible(conn, run_id, user_id)
+            return (await conn.execute(query)).scalar_one() or 0
+
     async def responses(self, run_id: UUID, *, user_id: str | None) -> list[ModelResponseRecorded]:
         """The stored model responses, in step order."""
         query = (
@@ -589,6 +605,44 @@ class Journal:
             )
             for row in rows
         ]
+
+
+async def insert_run(
+    conn: AsyncConnection,
+    run_id: UUID,
+    stored_input: Any,
+    input_hash: str,
+    *,
+    user_id: str,
+    budget: Budget,
+    session_id: UUID | None = None,
+    parent_ref: str | None = None,
+    tainted: bool = False,
+) -> bool:
+    """Insert a QUEUED run with its first events. False if the id is already taken."""
+    inserted = await conn.execute(
+        pg_insert(runs)
+        .values(
+            id=run_id,
+            session_id=session_id,
+            user_id=user_id,
+            parent_ref=parent_ref,
+            input_hash=input_hash,
+            input_json=stored_input,
+            status=RunStatus.QUEUED,
+            budget_json=_json(budget),
+            usage_json=_json(BudgetUsage()),
+            tainted=tainted,
+        )
+        .on_conflict_do_nothing(index_elements=[runs.c.id])
+        .returning(runs.c.id)
+    )
+    if inserted.first() is None:
+        return False
+    created = RunCreated(input_hash=input_hash)
+    queued = RunStatusChanged(from_status=None, to_status=RunStatus.QUEUED)
+    await _write_events(conn, run_id, [created, queued])
+    return True
 
 
 def _json(model: BaseModel) -> Any:
@@ -680,6 +734,8 @@ async def _change_status(
             f"{change.from_status} to {change.to_status}"
         )
     await _update_run(conn, run_id, status=change.to_status, status_reason=change.reason)
+    if change.to_status.terminal:
+        await _add_to_session(conn, run_id, change)
 
 
 async def _update_run(conn: AsyncConnection, run_id: UUID, **values: Any) -> None:
@@ -717,6 +773,104 @@ async def _insert_invocation(
             status=payload.status,
         )
     )
+
+
+async def _close_calls(
+    conn: AsyncConnection, run_id: UUID, why: str
+) -> tuple[list[EventPayload], bool]:
+    """Answer the open tool calls of a run that ends without the agent loop.
+
+    Returns the events, and whether one of the calls may have had a side effect.
+    """
+    open_calls = await conn.execute(
+        _calls_with_response()
+        .where(tool_invocations.c.run_id == run_id, tool_invocations.c.finished_at.is_(None))
+        .order_by(tool_invocations.c.step_no, tool_invocations.c.call_index)
+    )
+    events: list[EventPayload] = []
+    uncertain = False
+    for row in open_calls.mappings().all():
+        status, code = InvocationStatus.FAILED, ToolErrorCode.NOT_EXECUTED
+        message = f"Not executed: {why}."
+        if row["attempts"]:
+            code = ToolErrorCode.INTERRUPTED
+            message = "The tool was started, but its result is unknown."
+            if row["side_effect"] not in {None, SideEffect.NONE}:
+                status, code = InvocationStatus.UNKNOWN, ToolErrorCode.OUTCOME_UNKNOWN
+                message += " It may already have taken effect."
+                uncertain = True
+        result = ToolResult(
+            call_id=_call_id(row),
+            name=row["tool_name"],
+            status="error",
+            content=message,
+            error_code=code,
+        )
+        event = _invocation_event(row, status, result)
+        await _update_invocation(conn, run_id, event)
+        events.append(event)
+    return events, uncertain
+
+
+async def _add_to_session(conn: AsyncConnection, run_id: UUID, change: RunStatusChanged) -> None:
+    """Add what a run produced to its session, in the transaction that ends the run.
+
+    A run ends once, so this happens exactly once. The history must stay valid for
+    providers, whatever ended the run: every tool call in it has an answer by now, and
+    if the model gave no final answer, a note takes its place. Without it two user
+    messages would follow each other, which some providers reject, and the model would
+    not know why its last question went unanswered.
+
+    Subtasks of a workflow (``parent_ref``) are not part of the conversation.
+    """
+    query = select(runs.c.session_id, runs.c.parent_ref).where(runs.c.id == run_id)
+    run = (await conn.execute(query)).one()
+    if run.session_id is None or run.parent_ref is not None:
+        return
+    try:
+        produced = await _produced_messages(conn, run_id)
+    except ValueError:  # stored data that cannot be read must not keep the run from ending
+        logger.exception("run %s: its messages are not added to the session", run_id)
+        produced = []
+    last = produced[-1] if produced else None
+    if not isinstance(last, AssistantMessage) or last.tool_calls:
+        reason = change.reason or change.to_status.value
+        produced.append(AssistantMessage(content=f"[No answer. The run ended early: {reason}]"))
+    await conn.execute(
+        insert(messages),
+        [
+            {
+                "session_id": run.session_id,
+                "run_id": run_id,
+                "role": message.role,
+                "content_json": storable(_json(message)),
+            }
+            for message in produced
+        ],
+    )
+    await conn.execute(
+        update(sessions).where(sessions.c.id == run.session_id).values(last_active_at=func.now())
+    )
+
+
+async def _produced_messages(conn: AsyncConnection, run_id: UUID) -> list[Message]:
+    """The messages the run added to its input, as the agent loop had them."""
+    query = select(steps.c.step_no, steps.c.model_response_json).where(steps.c.run_id == run_id)
+    responses = (await conn.execute(query.order_by(steps.c.step_no))).all()
+    calls = tool_invocations.c
+    answers = select(calls.step_no, calls.result_json).where(calls.run_id == run_id)
+    results: dict[int, list[ToolResult]] = {}
+    for step_no, result in await conn.execute(answers.order_by(calls.step_no, calls.call_index)):
+        results.setdefault(step_no, []).append(ToolResult.model_validate(result))
+    produced: list[Message] = []
+    for step_no, stored in responses:
+        response = ModelResponseRecorded.model_validate(stored)
+        if response.content or response.tool_calls:
+            produced.append(
+                AssistantMessage(content=response.content, tool_calls=response.tool_calls)
+            )
+        produced.extend(result.to_message() for result in results.get(step_no, []))
+    return produced
 
 
 def _invocation_event(

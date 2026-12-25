@@ -1,0 +1,64 @@
+from __future__ import annotations
+
+import pytest
+
+from polaris.api import __main__ as entry
+from polaris.api.auth import Authenticator
+from polaris.config import load_api_settings, parse_tokens
+
+GOOD, OTHER = "g" * 32, "o" * 32
+
+
+def test_the_server_is_local_by_default() -> None:
+    settings = load_api_settings({"POLARIS_PROVIDER": "qwen", "POLARIS_API_TOKENS": f"me:{GOOD}"})
+    assert (settings.host, settings.port, settings.tokens) == ("127.0.0.1", 8000, {GOOD: "me"})
+    assert GOOD not in repr(settings)
+
+
+def test_users_can_have_several_tokens() -> None:
+    assert parse_tokens(f"me:{GOOD}, me:{OTHER},") == {GOOD: "me", OTHER: "me"}
+
+
+@pytest.mark.parametrize(
+    "value", ["", " , ", GOOD, f":{GOOD}", "me:short", f"a:{GOOD},b:{GOOD}", f"me:{'é' * 32}"]
+)
+def test_bad_tokens_are_refused_and_not_quoted(value: str) -> None:
+    with pytest.raises(ValueError, match="POLARIS_API_TOKENS") as error:
+        parse_tokens(value)
+    assert GOOD not in str(error.value)
+
+
+@pytest.mark.parametrize("port", ["", "x", "0", "65536", "-1"])
+def test_bad_ports_are_refused(port: str) -> None:
+    with pytest.raises(ValueError, match="POLARIS_PORT"):
+        load_api_settings(
+            {"POLARIS_PROVIDER": "qwen", "POLARIS_API_TOKENS": f"me:{GOOD}", "POLARIS_PORT": port}
+        )
+
+
+def test_an_authenticator_needs_a_token() -> None:
+    with pytest.raises(ValueError):
+        Authenticator({})
+
+
+@pytest.mark.parametrize(
+    ("env", "missing"),
+    [
+        ({}, "POLARIS_PROVIDER"),
+        ({"POLARIS_PROVIDER": "deepseek"}, "POLARIS_API_TOKENS"),
+        ({"POLARIS_PROVIDER": "deepseek", "POLARIS_API_TOKENS": f"me:{GOOD}"}, "DEEPSEEK_API_KEY"),
+        ({"POLARIS_PROVIDER": "mock", "POLARIS_API_TOKENS": f"me:{GOOD}"}, "unknown provider"),
+    ],
+)
+def test_the_server_does_not_start_without_its_configuration(
+    env: dict[str, str],
+    missing: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for name in ("POLARIS_PROVIDER", "POLARIS_API_TOKENS", "DEEPSEEK_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert entry.main() == 2
+    assert missing in capsys.readouterr().err

@@ -9,12 +9,14 @@ from __future__ import annotations
 from enum import StrEnum
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Identity,
     Index,
     Integer,
     MetaData,
@@ -60,11 +62,24 @@ def _timestamp(name: str) -> Column[object]:
     return Column(name, DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+sessions = Table(
+    "sessions",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("user_id", Text, nullable=False),
+    Column("title", Text),
+    Column("archived_upto_msg_id", BigInteger),  # memory archiving (§14.3)
+    _timestamp("last_active_at"),
+    Column("closed_at", DateTime(timezone=True)),
+    _timestamp("created_at"),
+    Index(None, "user_id", "last_active_at"),
+)
+
 runs = Table(
     "runs",
     metadata,
     Column("id", Uuid, primary_key=True),
-    Column("session_id", Uuid),  # foreign key added with the sessions table (T1.7)
+    Column("session_id", ForeignKey("sessions.id", ondelete="CASCADE")),
     Column("user_id", Text, nullable=False),
     Column("parent_ref", Text),
     Column("input_hash", Text, nullable=False),
@@ -84,6 +99,28 @@ runs = Table(
     _timestamp("updated_at"),
     _one_of("status", RunStatus),
     Index(None, "status", "created_at"),  # the startup scan (§14.2)
+    # One conversation turn at a time. Subtasks of a workflow (parent_ref) may overlap.
+    Index(
+        "uq_runs_active_session",
+        "session_id",
+        unique=True,
+        postgresql_where=text(
+            "parent_ref IS NULL AND status NOT IN ('succeeded', 'failed', 'cancelled')"
+        ),
+    ),
+)
+
+# The conversation. The user's message is added with the run, the rest when it ends.
+messages = Table(
+    "messages",
+    metadata,
+    Column("id", BigInteger, Identity(always=True), primary_key=True),
+    Column("session_id", ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False),
+    Column("run_id", ForeignKey("runs.id", ondelete="CASCADE"), nullable=False),
+    Column("role", Text, nullable=False),
+    Column("content_json", JSONB, nullable=False),  # the whole message
+    _timestamp("created_at"),
+    Index(None, "session_id", "id"),
 )
 
 # One row. Whoever takes the worker lock increases the epoch.

@@ -1,0 +1,29 @@
+from __future__ import annotations
+
+import sys
+
+from polaris.api.app import Server, create_app
+from polaris.config import load_api_settings, load_settings
+from polaris.core.loop import AgentLoop
+from polaris.model.gateway import ModelGateway
+from polaris.model.openai_compat import OpenAICompatProvider, load_provider_config
+from polaris.tools.executor import ToolExecutor
+from polaris.tools.registry import ToolRegistry
+
+
+def main() -> int:
+    try:
+        settings = load_api_settings()
+        provider = OpenAICompatProvider(load_provider_config(settings.provider))
+    except ValueError as error:
+        print(f"polaris: {error}", file=sys.stderr)
+        return 2
+    # No tools yet: the built-in ones come with T2.
+    loop = AgentLoop(ModelGateway(provider), ToolExecutor(ToolRegistry()))
+    app = create_app(load_settings().database_url, loop, settings.tokens)
+    Server(app, settings.host, settings.port).run()  # exits with 3 if the app cannot start
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
