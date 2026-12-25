@@ -19,6 +19,12 @@ def test_identifiers_are_found_whole_and_by_part() -> None:
     assert terms("HTTPServer utf8 été") == ["httpserver", "http", "server", "utf8", "été"]
 
 
+def test_versions_are_found_with_and_without_the_name() -> None:
+    assert terms("Python3.12") == ["python3.12", "python3", "python", "3.12"]
+    for text, query in (("TLS1.3", "1.3"), ("v1.2.4", "1.2.4"), ("用Python3.12写", "3.12 python3")):
+        assert set(terms(query)) <= set(terms(text))
+
+
 def test_a_query_gets_the_same_terms_as_the_text() -> None:
     text = "ConcurrentHashMap 在并发场景下的扩容机制"
     assert set(terms("并发 concurrenthashmap 扩容")) <= set(terms(text))

@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import re
 import zipfile
+import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -19,9 +20,10 @@ MAX_PAGES = 1000
 MAX_TEXT_CHARS = 2_000_000
 MAX_HEADING_CHARS = 200
 _MAX_HEADINGS = 6  # levels
-_MAX_UNPACKED_BYTES = 200 * 1024 * 1024
-_MAX_XML_BYTES = 10 * 1024 * 1024  # of one file; it takes many times that in memory
-_MAX_ALL_XML_BYTES = 50 * 1024 * 1024
+_MAX_UNPACKED_BYTES = 50 * 1024 * 1024
+_MAX_PART_BYTES = 10 * 1024 * 1024  # XML takes many times its size in memory
+_MEDIA = ("ppt/media/", "ppt/embeddings/", "ppt/fonts/")
+_ZIP_METHODS = {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
 _MAX_ZIP_ENTRIES = 10_000
 
 _TEXT_SUFFIXES = (".md", ".markdown", ".txt")
@@ -98,13 +100,16 @@ def detect(name: str, data: bytes) -> Format:
     """By content. Only plain text needs the right name. Quick."""
     if not data:
         raise UnusableDocument(DocumentError.EMPTY)
-    if b"%PDF-" in data[:1024]:
+    is_text = name.lower().endswith(_TEXT_SUFFIXES)  # which may be about PDF files
+    if data.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"%PDF-") or (
+        not is_text and b"%PDF-" in data[:1024]
+    ):
         return Format.PDF
     if data.startswith(b"PK\x03\x04") and name.lower().endswith(".pptx"):
         return Format.PPTX
     if data.startswith(_OLE) and name.lower().endswith(".pptx"):  # how Office encrypts
         raise UnusableDocument(DocumentError.ENCRYPTED)
-    if name.lower().endswith(_TEXT_SUFFIXES):
+    if is_text:
         return Format.MARKDOWN
     raise UnusableDocument(DocumentError.UNSUPPORTED)
 
@@ -137,6 +142,11 @@ def _heading(text: str) -> str:
     return " ".join(text.split())[:MAX_HEADING_CHARS]
 
 
+def _is_cut(heading: str) -> bool:
+    """The rest must be in the text then."""
+    return len(" ".join(heading.split())) > MAX_HEADING_CHARS
+
+
 # --- Markdown ---
 
 _FRONT_MATTER = re.compile(r"\A---\n(.*?\n)---(?:\n|\Z)", re.DOTALL)
@@ -160,7 +170,8 @@ def _markdown(data: bytes) -> Parsed:
 
     lines = text.split("\n")
     path: list[tuple[int, str]] = []
-    tokens = MarkdownIt("commonmark").enable("table").parse(text)
+    # Definitions of links have no token, so they would be lost. They stay ordinary text.
+    tokens = MarkdownIt("commonmark").enable("table").disable("reference").parse(text)
     for i, token in enumerate(tokens):
         if token.level or not token.map:
             continue
@@ -171,6 +182,8 @@ def _markdown(data: bytes) -> Parsed:
             if title:
                 path.append((level, title))
             sections.append(Section(tuple(name for _, name in path)))
+            if _is_cut(tokens[i + 1].content):
+                sections[-1].blocks.append(Block(tokens[i + 1].content))
             continue
         source = lines[token.map[0] : token.map[1]]
         block = "\n".join(source).strip("\n")
@@ -269,7 +282,7 @@ def _join_lines(text: str) -> str:
 
 
 def _pptx(data: bytes) -> Parsed:
-    _check_zip(data)
+    data = _repack(data)
     import pptx
 
     try:
@@ -285,30 +298,46 @@ def _pptx(data: bytes) -> Parsed:
     return Parsed(sections, len(slides))
 
 
-def _check_zip(data: bytes) -> None:
-    """Against zip bombs. Python never unpacks more than the sizes that are checked here."""
+def _repack(data: bytes) -> bytes:
+    """A harmless copy, against zip bombs.
+
+    ``ZipFile.read`` unpacks everything before it compares the size with the declared one, so
+    python-pptx must not get the original. Reading in pieces stops at the declared size.
+    Pictures, films and embedded files are left empty: nothing here looks at them.
+    """
+    copy = io.BytesIO()
     try:
-        entries = zipfile.ZipFile(io.BytesIO(data)).infolist()
-    except (zipfile.BadZipFile, ValueError, NotImplementedError, OSError):
+        with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(copy, "w") as target:
+            entries = {entry.filename: entry for entry in source.infolist()}
+            used = [entry for name, entry in entries.items() if not name.startswith(_MEDIA)]
+            if any(entry.flag_bits & 1 for entry in entries.values()):
+                raise UnusableDocument(DocumentError.ENCRYPTED)
+            if (
+                len(source.infolist()) > _MAX_ZIP_ENTRIES
+                or any(entry.file_size > _MAX_PART_BYTES for entry in used)
+                or sum(entry.file_size for entry in used) > _MAX_UNPACKED_BYTES
+            ):
+                raise UnusableDocument(DocumentError.TOO_LARGE)
+            # Python cannot unpack the other methods in pieces, and Office does not use them.
+            if any(entry.compress_type not in _ZIP_METHODS for entry in used):
+                raise UnusableDocument(DocumentError.BROKEN)
+            for name in entries.keys() - {entry.filename for entry in used}:
+                target.writestr(name, b"")
+            for entry in used:
+                with source.open(entry) as part:
+                    target.writestr(entry.filename, b"".join(iter(lambda: part.read(65536), b"")))
+    except (zipfile.BadZipFile, zlib.error, ValueError, NotImplementedError, EOFError, OSError):
         raise UnusableDocument(DocumentError.BROKEN) from None
-    if any(entry.flag_bits & 1 for entry in entries):
-        raise UnusableDocument(DocumentError.ENCRYPTED)
-    # Any part may be parsed as XML, whatever its name. Pictures and films are not.
-    media = ("ppt/media/", "ppt/embeddings/", "ppt/fonts/")
-    xml = [entry.file_size for entry in entries if not entry.filename.startswith(media)]
-    if (
-        len(entries) > _MAX_ZIP_ENTRIES
-        or sum(entry.file_size for entry in entries) > _MAX_UNPACKED_BYTES
-        or max(xml, default=0) > _MAX_XML_BYTES
-        or sum(xml) > _MAX_ALL_XML_BYTES
-    ):
-        raise UnusableDocument(DocumentError.TOO_LARGE)
+    return copy.getvalue()
 
 
 def _slide(slide: Any, number: int, budget: _Budget) -> Section:
+    _choose_alternatives(slide.shapes._spTree)
     title = slide.shapes.title
     heading = _heading(title.text_frame.text) if title is not None else ""
     section = Section((heading,) if heading else (), number)
+    if title is not None and _is_cut(title.text_frame.text):
+        _add_text(section, title.text_frame, budget)
     for shape in _shapes(slide.shapes):
         if title is not None and shape.shape_id == title.shape_id:
             continue
@@ -325,6 +354,17 @@ def _slide(slide: Any, number: int, budget: _Budget) -> Section:
     if slide.has_notes_slide and (notes := slide.notes_slide.notes_text_frame) is not None:
         _add_text(section, notes, budget)
     return section
+
+
+def _choose_alternatives(tree: Any) -> None:
+    """Replace each group of alternatives by its first. python-pptx skips all of them.
+
+    PowerPoint writes them for features that older programs lack, e.g. a text with a formula.
+    """
+    namespace = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+    while (group := tree.find(f".//{namespace}AlternateContent")) is not None:
+        at = group.getparent().index(group)
+        group.getparent()[at : at + 1] = list(group[0]) if len(group) else []
 
 
 def _shapes(shapes: Any) -> Iterator[Any]:

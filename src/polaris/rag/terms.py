@@ -20,9 +20,10 @@ _MAX_POSITION = 16383  # of a tsvector; it keeps at most 256 per term
 _MAX_POSITIONS = 256
 
 _HAN = "\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff"
-# Chinese text, a version number, or a word. The last includes identifiers, C++ and C#.
-_PIECE = re.compile(rf"[{_HAN}]+|\d+(?:\.\d+)+|[^\W{_HAN}]+[+#]*")
+# Chinese text, a name with a version, a version, or a word: also identifiers, C++ and C#.
+_PIECE = re.compile(rf"[{_HAN}]+|[^\W\d{_HAN}]+\d+(?:\.\d+)+|\d+(?:\.\d+)+|[^\W{_HAN}]+[+#]*")
 _HAN_ONLY = re.compile(rf"[{_HAN}]+")
+_NAME_AND_VERSION = re.compile(r"((\D+)\d+)\.[\d.]+")
 _WORD_PART = re.compile(r"[A-Z]+(?![a-z])\d*|[A-Z]?[a-z]+\d*|\d+")
 
 
@@ -32,6 +33,12 @@ def terms(text: str) -> list[str]:
     for piece in _PIECE.findall(unicodedata.normalize("NFKC", text)):
         if _HAN_ONLY.fullmatch(piece):
             found += _jieba().cut_for_search(piece)
+            continue
+        if named := _NAME_AND_VERSION.fullmatch(piece):  # Python3.12
+            version = piece[len(named[2]) :]
+            found += [
+                term[:MAX_TERM_CHARS].lower() for term in (piece, named[1], named[2], version)
+            ]
             continue
         word = piece[:MAX_TERM_CHARS]
         found.append(word.lower())

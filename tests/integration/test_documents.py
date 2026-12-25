@@ -169,6 +169,23 @@ async def test_the_same_file_is_stored_once(own_engine: AsyncEngine, documents: 
     )
 
 
+async def test_uploading_a_file_while_it_is_deleted(
+    documents: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with ingesting(documents, MockEmbedder()):
+        old = await ended(documents, (await add(documents))[0])
+    look = documents._one
+
+    async def deleted_just_before(*args: Any) -> DocumentRecord:
+        monkeypatch.undo()
+        await documents.delete(old.id, user_id=ALICE)
+        return await look(*args)
+
+    monkeypatch.setattr(documents, "_one", deleted_just_before)
+    new, working = await add(documents)
+    assert (new.id != old.id, new.status, working) == (True, "pending", True)
+
+
 async def test_users_do_not_see_each_other(own_engine: AsyncEngine, documents: Documents) -> None:
     mine, _ = await add(documents)
     theirs, working = await add(documents, user=BOB)

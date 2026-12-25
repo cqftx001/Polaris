@@ -11,6 +11,7 @@ exist, also if both uploaded the same file.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 from array import array
 from collections.abc import Sequence
@@ -79,6 +80,16 @@ class Documents:
     ) -> tuple[DocumentRecord, bool]:
         """The flag says if there is work to do: the file is new, or failed the last time."""
         sha256 = (await asyncio.to_thread(hashlib.sha256, data)).hexdigest()
+        while True:
+            if document_id := await self._store(data, sha256, user_id, title, format):
+                return await self.get(document_id, user_id=user_id), True
+            with contextlib.suppress(DocumentNotFound):  # deleted since, so store it after all
+                return await self._one(user_id, documents.c.sha256 == sha256), False
+
+    async def _store(
+        self, data: bytes, sha256: str, user_id: str, title: str, format: Format
+    ) -> UUID | None:
+        """None if it is there and READY."""
         new_id = uuid4()
         failed = documents.c.status == DocumentStatus.FAILED
         statement = upsert(documents).values(
@@ -121,9 +132,7 @@ class Documents:
                     .values(document_id=document_id, content=data)
                     .on_conflict_do_nothing()
                 )
-        if document_id is not None:
-            return await self.get(document_id, user_id=user_id), True
-        return await self._one(user_id, documents.c.sha256 == sha256), False
+        return document_id
 
     async def get(self, document_id: UUID, *, user_id: str) -> DocumentRecord:
         return await self._one(user_id, documents.c.id == document_id)

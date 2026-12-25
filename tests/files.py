@@ -73,7 +73,7 @@ def slides() -> bytes:
     return buffer.getvalue()
 
 
-def rezip(data: bytes, changed: dict[str, bytes]) -> bytes:
+def rezip(data: bytes, changed: dict[str, bytes], method: int = zipfile.ZIP_DEFLATED) -> bytes:
     """The archive with these entries replaced or added."""
     buffer = io.BytesIO()
     with (
@@ -84,5 +84,5 @@ def rezip(data: bytes, changed: dict[str, bytes]) -> bytes:
             if name not in changed:
                 target.writestr(name, source.read(name))
         for name, content in changed.items():
-            target.writestr(name, content)
+            target.writestr(name, content, method)
     return buffer.getvalue()

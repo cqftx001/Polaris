@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import contextlib
+import tracemalloc
 import zipfile
+import zlib
 from io import BytesIO
 
 import pytest
@@ -8,6 +11,8 @@ import pytest
 from polaris.rag import parsing
 from polaris.rag.parsing import DocumentError, Format, Parsed, UnusableDocument, detect, parse
 from tests.files import MARKDOWN, pdf, rezip, slides
+
+SLIDE = "ppt/slides/slide1.xml"
 
 
 def outline(parsed: Parsed) -> list[tuple[tuple[str, ...], int | None, list[str]]]:
@@ -94,20 +99,86 @@ def test_unusable_files() -> None:
     assert reason("中文".encode("gbk"), Format.MARKDOWN) is DocumentError.UNSUPPORTED
 
 
-def test_zip_bombs() -> None:
+def test_a_zip_bomb_is_refused() -> None:
+    bomb = rezip(slides(), {SLIDE: b" " * (11 * 1024 * 1024)})
+    assert len(bomb) < 1024 * 1024
+    assert reason(bomb, Format.PPTX) is DocumentError.TOO_LARGE
+
+
+def peak_mb(data: bytes) -> float:
+    tracemalloc.start()
+    try:
+        with contextlib.suppress(UnusableDocument):
+            parse(data, Format.PPTX)
+        return tracemalloc.get_traced_memory()[1] / 1024**2
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_a_zip_that_lies_about_its_sizes(method: int) -> None:
+    size = 60 * 1024 * 1024
+    bomb = rezip(slides(), {SLIDE: b" " * size}, method)
+    real, crc = size.to_bytes(4, "little"), zlib.crc32(b" " * size).to_bytes(4, "little")
+    assert bomb.count(real) == bomb.count(crc) == 2
+    lie = bomb.replace(real, (99).to_bytes(4, "little"))
+    lie = lie.replace(crc, zlib.crc32(b" " * 99).to_bytes(4, "little"))
+    assert reason(lie, Format.PPTX) is DocumentError.BROKEN
+    assert peak_mb(lie) < 30
+
+
+def test_media_are_not_unpacked_whatever_they_are() -> None:
+    assert peak_mb(rezip(slides(), {"ppt/media/a.png": b" " * (60 * 1024 * 1024)})) < 30
+    # A slide does not get around the limit by its folder.
     deck = slides()
-    for name, size in (("ppt/slides/slide1.xml", 11), ("ppt/media/a.png", 201)):
-        bomb = rezip(deck, {name: b" " * (size * 1024 * 1024)})
-        assert len(bomb) < 1024 * 1024
-        assert reason(bomb, Format.PPTX) is DocumentError.TOO_LARGE
-    # Lying about the size does not help.
-    bomb = rezip(deck, {"ppt/slides/slide1.xml": b" " * 11 * 1024 * 1024})
-    real = (11 * 1024 * 1024).to_bytes(4, "little")
-    assert bomb.count(real) == 2
-    assert reason(bomb.replace(real, (99).to_bytes(4, "little")), Format.PPTX) in (
-        DocumentError.BROKEN,
-        DocumentError.TOO_LARGE,
+    with zipfile.ZipFile(BytesIO(deck)) as source:
+        types = source.read("[Content_Types].xml").replace(b"slides/slide1.", b"media/slide1.")
+        links = source.read("ppt/_rels/presentation.xml.rels")
+        slide, slide_links = source.read(SLIDE), source.read("ppt/slides/_rels/slide1.xml.rels")
+    moved = rezip(
+        deck,
+        {
+            "[Content_Types].xml": types,
+            "ppt/_rels/presentation.xml.rels": links.replace(b"slides/slide1.", b"media/slide1."),
+            "ppt/media/slide1.xml": slide + b" " * (60 * 1024 * 1024),
+            "ppt/media/_rels/slide1.xml.rels": slide_links,
+        },
     )
+    assert peak_mb(moved) < 30
+
+
+def test_text_with_a_formula() -> None:
+    """PowerPoint wraps such a box in alternatives, for programs that do not know formulas."""
+    with zipfile.ZipFile(BytesIO(slides())) as source:
+        xml = source.read(SLIDE).decode()
+    start = xml.index("<p:sp>", xml.index("<p:sp>") + 1)
+    end = xml.index("</p:sp>", start) + len("</p:sp>")
+    box = xml[start:end]
+    wrapped = (
+        '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+        f'<mc:Choice Requires="a14">{box}</mc:Choice>'
+        f"<mc:Fallback>{box}</mc:Fallback></mc:AlternateContent>"
+    )
+    deck = rezip(slides(), {SLIDE: (xml[:start] + wrapped + xml[end:]).encode()})
+    assert outline(parse(deck, Format.PPTX)) == outline(parse(slides(), Format.PPTX))
+
+
+def test_lines_like_link_definitions_are_kept() -> None:
+    text = "[定义]: 事务是最小单位。\n\n[^1]: 这是脚注。\n\n[a]: http://x 'y'"
+    [(_, _, blocks)] = outline(parse(text.encode(), Format.MARKDOWN))
+    assert "\n\n".join(blocks) == text
+
+
+def test_long_headings_are_kept_in_full() -> None:
+    long = "很长的一段话。" * 60
+    [_, section] = parse(f"{long}\n---\n\nend".encode(), Format.MARKDOWN).sections
+    assert [len(heading) for heading in section.headings] == [200]
+    assert [block.text for block in section.blocks] == [long, "end"]
+
+    with zipfile.ZipFile(BytesIO(slides())) as source:
+        xml = source.read(SLIDE).decode()
+    deck = rezip(slides(), {SLIDE: xml.replace("事务", long).encode()})
+    assert parse(deck, Format.PPTX).sections[0].blocks[0].text == long
 
 
 def test_external_entities_are_not_read(tmp_path: object) -> None:
@@ -144,6 +215,9 @@ def test_limits(monkeypatch: pytest.MonkeyPatch) -> None:
         ("a.MD", b"x", Format.MARKDOWN),
         ("a.txt", b"x", Format.MARKDOWN),
         ("wrong.md", b"\n%PDF-1.7", Format.PDF),
+        ("a.md", "# 文件头是 %PDF-1.7".encode(), Format.MARKDOWN),
+        ("a.md", b"\xef\xbb\xbf%PDF-1.7", Format.PDF),
+        ("a.pdf", b"junk %PDF-1.7", Format.PDF),
         ("a.pptx", b"PK\x03\x04", Format.PPTX),
         ("a.docx", b"PK\x03\x04", DocumentError.UNSUPPORTED),
         ("a.pptx", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", DocumentError.ENCRYPTED),
