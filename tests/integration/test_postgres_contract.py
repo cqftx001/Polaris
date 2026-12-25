@@ -9,6 +9,7 @@ import uuid
 from typing import Any, TypedDict
 
 import pytest
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
@@ -40,7 +41,7 @@ def _build_graph() -> StateGraph[GateState]:
 async def test_checkpointer_survives_a_new_saver_instance(settings: Settings) -> None:
     """Interrupt with one saver, resume with a fresh one, as after a process restart."""
     thread_id = f"contract-{uuid.uuid4()}"
-    config = {"configurable": {"thread_id": thread_id}}
+    config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
 
     async with AsyncPostgresSaver.from_conn_string(settings.libpq_database_url) as saver:
         await saver.setup()  # creates the checkpoint tables; safe to call repeatedly
