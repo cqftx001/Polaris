@@ -16,6 +16,7 @@ from polaris.core.events import (
     RunStatus,
     RunStatusChanged,
     TextDelta,
+    TextReset,
     ToolInvocationUpdated,
 )
 from polaris.core.messages import ToolCall, ToolResult
@@ -34,10 +35,12 @@ SHA = "a" * 64
             from_status=RunStatus.RUNNING, to_status=RunStatus.FAILED, reason="budget:steps"
         ),
         TextDelta(step_no=1, text="B+ 树"),
+        TextReset(step_no=1, attempt=2),
         ModelResponseRecorded(
             step_no=1,
             tool_calls=(ToolCall(id="c1", name="search_notes", arguments={"q": "x"}),),
             usage=TokenUsage(input_tokens=100, output_tokens=12),
+            finish_reason="tool_calls",
         ),
         ToolInvocationUpdated(
             invocation_id=uuid4(),

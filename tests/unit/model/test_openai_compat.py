@@ -36,6 +36,7 @@ from tests.unit.model.sse import (
     broken_response,
     chunk,
     client_for,
+    sse_body,
     sse_response,
     usage_chunk,
 )
@@ -235,6 +236,41 @@ async def test_connection_drop_mid_stream_is_stream_interrupted() -> None:
 async def test_stream_without_finish_reason_is_stream_interrupted() -> None:
     err = await _error_kind(lambda r: sse_response([chunk(content="half")]))
     assert err.kind is ModelErrorKind.STREAM_INTERRUPTED
+
+
+OK_CHUNK = sse_body([chunk(content="a")], done=False)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b'{"id":',
+        b'{"id":"\xff"}',
+        b"null",
+        b"[1]",
+        b'{"choices": [null]}',
+        b'{"choices": [{"delta": {"content": 5}}]}',
+        b'{"choices": [], "usage": {"prompt_tokens": null, "completion_tokens": 1}}',
+    ],
+)
+@pytest.mark.parametrize(
+    ("before", "kind"),
+    [(b"", ModelErrorKind.RETRYABLE), (OK_CHUNK, ModelErrorKind.STREAM_INTERRUPTED)],
+)
+async def test_malformed_response_data_is_a_retryable_provider_error(
+    data: bytes, before: bytes, kind: ModelErrorKind
+) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        body = before + b"data: " + data + b"\n\ndata: [DONE]\n\n"
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    config = ProviderConfig(name="t", base_url="http://test/v1", api_key="k", model="m")
+    provider = OpenAICompatProvider(config, http_client=client_for(handler))
+    with pytest.raises(ModelProviderError) as info:
+        async for _ in provider.stream(ModelRequest([UserMessage(content="hi")])):
+            pass
+    assert info.value.kind is kind
+    assert "malformed" in str(info.value)
 
 
 def test_unknown_exceptions_are_not_swallowed() -> None:

@@ -12,8 +12,8 @@
 | T0.2 | MockProvider | ✅ | t0.2-mock-provider / #2 |
 | T1.1 | 领域模型：Message、ToolCall、ToolResult、Event、Budget | ✅ | t1.1-domain-models / #3 |
 | T1.2 | Model Gateway：通义、DeepSeek，流式、usage、错误分类、退避重试 | ✅ | t1.2-model-gateway / #4 |
-| T1.3 | Tool Registry + Tool Executor | 👀 | claude/project-thread-pnkg1o |
-| T1.4 | Agent Loop：预算、取消、重复调用检测 | ⬜ | |
+| T1.3 | Tool Registry + Tool Executor | ✅ | claude/project-thread-pnkg1o / #5 |
+| T1.4 | Agent Loop：预算、取消、重复调用检测 | 👀 | claude/project-thread-pnkg1o |
 | T1.5 | 执行日志与存储 | ⬜ | |
 | T1.6 | 单 Worker 启动恢复 | ⬜ | |
 | T1.7 | FastAPI：会话、run、SSE、取消 | ⬜ | |
@@ -125,7 +125,7 @@
 - DeepSeek 思考模式返回的 `reasoning_content` 暂不处理。
 - finish 之后、usage 到达之前断开，也按流中断整次重试，会多花一次调用。
 
-## T1.3 Tool Registry + Tool Executor 👀
+## T1.3 Tool Registry + Tool Executor ✅
 
 **步骤**
 1. 工具声明 `Tool`：名称、描述、参数模型、处理函数，以及副作用、数据外传、可安全重试、超时、输出上限。
@@ -156,3 +156,46 @@
 - 同步阻塞的处理函数无法被超时打断，工具必须写成真正的异步函数。
 - 模型返回空的或重复的 tool call id 时会抛校验错误，由 T1.4 的循环处理。
 - 参数按 Pydantic 宽松模式转换，例如 `true` 会被当成整数 1。
+
+## T1.4 Agent Loop 👀
+
+**步骤**
+1. `AgentLoop.run()`：检查取消和预算 → 流式调用模型 → 记录完整响应 → 按顺序执行工具 → 结果回给模型，直到模型给出回答或被停止。
+2. 返回不可变的 `RunOutcome`：状态、机器可读的原因 `StopReason` 和细节、最终文本、完整消息历史、用量。
+3. 事件通过注入的异步 `EventSink` 发出；新增 `TextReset` 事件，`ModelResponseRecorded` 增加 `finish_reason`。
+4. 预算：步数、工具调用数、token、费用、总时长；新增 `Pricing`，单价由调用方提供。
+5. 取消、重复调用检测、tool call id 修复。
+6. 写单测，并用变异检查确认改坏关键行为时有测试失败。
+
+**设计决策**
+- 模型响应和它的 PENDING invocation 在同一次 sink 调用里发出，等 sink 返回后才执行工具；T1.5 在这里用一个事务落库。
+- `invocation_id` 是 run_id、步号、调用序号的 UUIDv5，命名空间写死，测试里固定了一个值防止误改。
+- 每一步之前和每次工具调用之前都检查预算。步数用完后，最后一步要求的工具不再执行，因为模型已经看不到结果。
+- 工具调用数用完只禁止再调工具，模型仍可以根据已有结果回答；再要求调工具才以 `budget:tool_calls` 结束。
+- 总时长会中断正在进行的模型调用；正在运行的工具不被预算打断，只受自己的超时限制。
+- 用户取消用 `asyncio.Event`：中断模型调用，让正在运行的工具跑完，不再启动新工具，以 CANCELLED 结束。asyncio 任务被取消（如进程退出）则直接向上抛出，不发结束事件，留给 T1.6 恢复。
+- 连续相同的调用（工具名加规范化参数）前 3 次执行，第 4、5 次拒绝并提示模型换方法，第 6 次以 FAILED(REPEATED_CALLS) 结束。
+- 工具结果为 `outcome_unknown` 时以 NEEDS_ATTENTION 结束，剩余调用不执行。
+- 无论怎样结束，每个 tool call 都有对应的 ToolMessage，否则下一轮对话会被模型接口拒绝。
+- 只有 finish_reason 为 `stop` 且内容非空才算成功；被截断、被过滤、空响应和其他结束原因各有自己的失败原因。
+- 空的或重复的 tool call id 换成确定性的新 id，带上 run_id 的一段，因为同一会话的多个 run 共用消息历史。
+- 只有 finish_reason 为 `stop` 或 `tool_calls` 时才执行工具。被截断的调用可能看起来完整（参数一个字都没到时会解析成 `{}`），所以一律不执行。
+- 用户取消和超时都不会打断正在写入的事件：等这次写入完成再中断；写入本身失败则照常抛出。
+- 模型输出里的 NUL 和孤立代理字符在发事件和执行工具之前统一替换（`core/text.py`），保证日志和实际执行的参数一致。
+- 流里的每个 chunk 都校验结构。坏 JSON、非法 UTF-8、结构不对按连接中断处理并重试；其他异常视为代码 bug，直接抛出。
+
+**测试结果**：新增 68 个单测，全部 192 个单测/合约测试通过。
+
+**交叉校验**：Sonnet 5.6（high）没有发现 P0。
+- 已修复：不完整响应里的工具调用会被执行；中断时没有及时关闭模型流，并可能打断事件写入；模型输出含无法存储的字符；坏的流数据让 run 没有最终状态；修复后的 call id 在同一会话里重复；三处测试缺口。
+- 推迟：恢复所需的状态（T1.6）和暂停一批工具调用（T1.8），因为依赖还没有的存储和审批，见下方限制。
+
+**已知限制**
+- 预算在调用之间检查，单次模型调用可能超出 token 或费用上限；被中断或重试掉的模型调用拿不到用量，不计入。
+- 没有提供单价时费用按 0 计，费用上限不生效。
+- 重复检测只看连续相同的调用，A、B 交替循环靠预算兜底；正常的轮询也会在第 4 次被拒绝。
+- 工具按顺序执行，不并行。
+- 取消时要等正在运行的工具结束，最长等到该工具的超时。
+- 同一个 run_id 只能调用一次 `run()`，再次调用会重复使用 invocation_id 并重置预算。T1.6 要加入恢复状态：下一步步号、已用预算和时长、重复计数、未完成的调用。
+- 不能在一批工具调用中途暂停，T1.8 做审批时需要加。
+- 出现 `outcome_unknown` 后，同一批剩余的调用直接关闭，人工处理后也不能接着执行。

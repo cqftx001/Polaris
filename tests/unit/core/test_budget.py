@@ -5,7 +5,14 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from polaris.core.budget import Budget, BudgetLimit, BudgetUsage, TokenUsage, exhausted_limit
+from polaris.core.budget import (
+    Budget,
+    BudgetLimit,
+    BudgetUsage,
+    Pricing,
+    TokenUsage,
+    exhausted_limit,
+)
 
 
 def test_budget_and_usage_round_trip_through_json() -> None:
@@ -60,3 +67,9 @@ def test_invalid_budget_values_are_rejected() -> None:
         Budget(max_cost_usd=Decimal("0"))
     with pytest.raises(ValidationError):
         BudgetUsage(steps=-1)
+
+
+def test_pricing_charges_input_and_output_separately() -> None:
+    pricing = Pricing(usd_per_million_input=Decimal("0.5"), usd_per_million_output=Decimal("2"))
+    tokens = TokenUsage(input_tokens=1_000, output_tokens=100)
+    assert pricing.cost(tokens) == Decimal("0.0007")

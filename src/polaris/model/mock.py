@@ -12,7 +12,7 @@ Running out of turns raises ``ScriptExhausted`` instead of inventing output.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -83,7 +83,7 @@ class MockProvider:
     def remaining_turns(self) -> int:
         return len(self._turns) - self._next
 
-    async def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]:
+    async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
         self.requests.append(request)
         call_no = len(self.requests)
         if self._next >= len(self._turns):
