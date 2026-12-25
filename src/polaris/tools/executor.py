@@ -35,8 +35,11 @@ class ToolErrorCode(StrEnum):
     TOOL_FAILED = "tool_failed"  # the handler reported a failure with ToolError
     INTERNAL_ERROR = "internal_error"  # the handler raised something unexpected
     INVALID_OUTPUT = "invalid_output"  # the handler finished, its output was unusable
-    # The call may have taken effect. The store maps this to InvocationStatus.UNKNOWN (T1.5).
+    # The call may have taken effect. The loop maps this to InvocationStatus.UNKNOWN (T1.4).
     OUTCOME_UNKNOWN = "outcome_unknown"
+    # Set by the agent loop for calls it did not pass to the executor (T1.4).
+    REPEATED_CALL = "repeated_call"
+    NOT_EXECUTED = "not_executed"
 
 
 class ToolError(Exception):
@@ -49,6 +52,10 @@ class ToolError(Exception):
 class ToolExecutor:
     def __init__(self, registry: ToolRegistry):
         self._registry = registry
+
+    @property
+    def registry(self) -> ToolRegistry:
+        return self._registry
 
     async def execute(self, call: ToolCall, ctx: ToolContext) -> ToolResult:
         tool = self._registry.get(call.name)

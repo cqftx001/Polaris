@@ -93,13 +93,22 @@ class ModelGateway:
                     yield StreamReset(attempt=attempt + 1, reason=error.kind)
                 await self._sleep(self._policy.delay(attempt, error, self._rng))
 
-    async def complete(self, request: ModelRequest) -> ModelResponse:
-        """Consume the stream into one response, honouring resets."""
+    async def complete(
+        self,
+        request: ModelRequest,
+        on_event: Callable[[GatewayEvent], Awaitable[None]] | None = None,
+    ) -> ModelResponse:
+        """Consume the stream into one response, honouring resets.
+
+        ``on_event`` sees every event as it arrives, e.g. to forward text to a client.
+        """
         text: list[str] = []
         calls: list[ToolCallComplete] = []
         usage = TokenUsage()
         attempts = 1
         async for event in self.stream(request):
+            if on_event is not None:
+                await on_event(event)
             match event:
                 case StreamReset(attempt=attempt):
                     text, calls, usage, attempts = [], [], TokenUsage(), attempt

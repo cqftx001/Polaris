@@ -62,6 +62,14 @@ class TextDelta(DomainModel):
     text: str
 
 
+class TextReset(DomainModel):
+    """The model call is being retried: drop all text shown for this step so far."""
+
+    type: Literal["text_reset"] = "text_reset"
+    step_no: PositiveInt
+    attempt: int = Field(ge=2)  # the attempt that is about to start
+
+
 class ModelResponseRecorded(DomainModel):
     """A complete model response, written before any of its tools run (§6.1)."""
 
@@ -70,6 +78,7 @@ class ModelResponseRecorded(DomainModel):
     content: str = ""
     tool_calls: tuple[ToolCall, ...] = ()
     usage: TokenUsage = TokenUsage()
+    finish_reason: str | None = None  # decides whether a text-only response is an answer
 
 
 class ToolInvocationUpdated(DomainModel):
@@ -83,7 +92,12 @@ class ToolInvocationUpdated(DomainModel):
 
 
 EventPayload = Annotated[
-    RunCreated | RunStatusChanged | TextDelta | ModelResponseRecorded | ToolInvocationUpdated,
+    RunCreated
+    | RunStatusChanged
+    | TextDelta
+    | TextReset
+    | ModelResponseRecorded
+    | ToolInvocationUpdated,
     Field(discriminator="type"),
 ]
 

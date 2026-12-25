@@ -31,13 +31,26 @@ class BudgetLimit(StrEnum):
 
 
 class Budget(DomainModel):
-    """Upper limits for one run. Defaults are placeholders until T1.4 tunes them."""
+    """Upper limits for one run. The defaults suit one interactive question."""
 
     max_steps: PositiveInt = 20
     max_total_tokens: PositiveInt = 200_000
     max_cost_usd: Decimal = Field(default=Decimal("1.00"), gt=0)
     max_wall_seconds: PositiveFloat = 300.0
     max_tool_calls: PositiveInt = 50
+
+
+class Pricing(DomainModel):
+    """What the configured model charges. Supplied by the caller, never guessed."""
+
+    usd_per_million_input: Decimal = Field(ge=0)
+    usd_per_million_output: Decimal = Field(ge=0)
+
+    def cost(self, tokens: TokenUsage) -> Decimal:
+        return (
+            self.usd_per_million_input * tokens.input_tokens
+            + self.usd_per_million_output * tokens.output_tokens
+        ) / 1_000_000
 
 
 class BudgetUsage(DomainModel):
