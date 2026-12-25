@@ -20,6 +20,7 @@ Checked on 2026-12-24. `uv.lock` pins the exact versions; `pyproject.toml` allow
 | pydantic | 2.14.4 | — |
 | openai | 3.76.1 | — |
 | fastapi / uvicorn | 0.168.4 / 0.58.0 | — |
+| httpx2 | 2.18.2 (openai 3.x's HTTP client) | installed package metadata; T1.2 tests |
 | alembic | 1.20.1 | — |
 
 Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.32.
@@ -54,11 +55,27 @@ Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.
 - Python: `pgvector.sqlalchemy.Vector` is available for SQLAlchemy models (used from T1.5/T2.1).
 - Checked by `tests/integration/test_postgres_contract.py::test_pgvector_extension_and_hnsw_index`.
 
+**openai 3.76.1 (T1.2)**
+- Built on `httpx2`, not `httpx`. `AsyncOpenAI(..., max_retries=0, http_client=httpx2.AsyncClient(...))`.
+- Streaming: `chat.completions.create(stream=True, stream_options={"include_usage": True})`; usage arrives in a last chunk with empty `choices`.
+- Errors seen in tests: 429 → `RateLimitError` (header `retry-after` readable from `e.response.headers`); timeout → `APITimeoutError`; a connection dropped mid-stream → `APIConnectionError` raised while iterating.
+- **respx does not intercept openai 3.x** (it patches `httpx`; a respx route was never called and the SDK raised `APIConnectionError`). Tests use `httpx2.MockTransport` instead.
+
+**Provider endpoints (T1.2, checked 2026-12-24)**
+- DeepSeek: base URL `https://api.deepseek.com`, key in `DEEPSEEK_API_KEY` (api-docs.deepseek.com).
+- DashScope (Qwen): OpenAI-compatible base URLs are now workspace- and region-specific (`https://{WorkspaceId}.{region}.maas.aliyuncs.com/compatible-mode/v1`), key in `DASHSCOPE_API_KEY`, and each key works only in its own region. Polaris therefore requires `DASHSCOPE_BASE_URL` to be set.
+- Model names are not defaulted for either provider (`POLARIS_QWEN_MODEL`, `POLARIS_DEEPSEEK_MODEL`).
+
 ## Decisions made in T0.1
 
 1. **psycopg 3 instead of asyncpg.** The LangGraph checkpointer requires psycopg 3. Using it for SQLAlchemy too (`postgresql+psycopg://`) means one PostgreSQL driver instead of two. Plan.md §3 listed asyncpg; this replaces it and adds no component.
 2. **Integration tests use docker compose locally and service containers in CI, not testcontainers.** Same coverage with one less dependency. Plan.md T1.5 mentioned testcontainers; this replaces it.
 3. **Only the dependencies the plan already names are declared.** Libraries for later tasks (jieba, PDF/PPTX parsing, Docker SDK, OpenTelemetry) are added in their own tasks, after checking their versions the same way.
+
+## Decisions made in T1.2
+
+1. **httpx2.MockTransport instead of respx** for HTTP-level tests, because respx cannot patch httpx2. No new dependency: httpx2 already comes with openai and is now declared explicitly.
+2. **The SDK's built-in retries are off**; only the gateway retries, so a failure is never retried twice over.
 
 ## Sources
 
@@ -68,3 +85,5 @@ Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.
 - https://github.com/pgvector/pgvector
 - https://docs.langchain.com/oss/python/langgraph/durable-execution
 - https://reference.langchain.com/python/langgraph/types/Durability
+- https://api-docs.deepseek.com/
+- https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope
