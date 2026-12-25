@@ -591,7 +591,7 @@ async def run_agent(
         pricing=Pricing(usd_per_million_input=Decimal(1), usd_per_million_output=Decimal(3)),
     )
     outcome = await loop.run(
-        run_id, run.messages, budget=run.budget, emit=journal.sink(run_id, tools)
+        run_id, run.messages, user_id="u", budget=run.budget, emit=journal.sink(run_id, tools)
     )
     return run_id, outcome
 

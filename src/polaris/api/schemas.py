@@ -14,6 +14,7 @@ from polaris.core.journal import PendingApproval
 from polaris.core.sessions import SessionRecord, StoredMessage
 from polaris.rag.documents import DocumentRecord
 from polaris.rag.parsing import MESSAGES
+from polaris.rag.retrieve import MAX_QUERY_CHARS, MAX_RESULTS, SearchMode
 from polaris.security.permissions import Permission
 
 MAX_MESSAGE_CHARS = 32_000
@@ -120,3 +121,26 @@ class DocumentView(DomainModel):
 
 class DocumentList(DomainModel):
     documents: list[DocumentView]
+
+
+class SearchRequest(DomainModel):
+    query: Annotated[str, Trimmed, Field(max_length=MAX_QUERY_CHARS)]
+    limit: Annotated[int, Field(ge=1, le=MAX_RESULTS)] = 5
+    mode: SearchMode = SearchMode.HYBRID
+
+
+class SearchHit(DomainModel):
+    chunk_id: int
+    document_id: UUID
+    title: str
+    headings: list[str]
+    page: int | None
+    text: str
+    score: float
+    keyword_rank: int | None
+    vector_rank: int | None
+
+
+class SearchView(DomainModel):
+    hits: list[SearchHit]
+    complete: bool  # False: some or all documents were only searched by their words

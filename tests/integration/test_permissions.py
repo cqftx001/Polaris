@@ -589,6 +589,7 @@ async def test_a_tool_that_is_gone_taints_with_what_it_left(setup: Setup) -> Non
         await loop.run(
             run_id,
             [UserMessage(content="q")],
+            user_id="u",
             budget=Budget(),
             emit=Dies(setup.journal, run_id, setup.tools),
         )

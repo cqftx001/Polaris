@@ -311,6 +311,8 @@ eval_runs(...)  eval_results(...)
 >
 > 修订（T2.1，2026-12-25）：`documents` 去掉 `source_uri`（目前只有上传一种来源，文件名存为 `title`），增加 `format`、`size_bytes`、`status`（pending / ready / failed）、`error`、`attempts`、`next_attempt_at`、`pages`、`embedding_model` 和 `updated_at`；`UNIQUE(user_id, sha256)` 保证去重。新表 `document_files(document_id, content)` 暂存上传的文件，处理结束就删除，所以重启后可以继续。`chunks` 增加 `headings`（标题路径）、`page`（PDF 页码或 PPTX 页号）和 `tokens`（估算），供 T2.7 引用出处；`(document_id, user_id)` 是复合外键，片段不可能属于别的用户。`tsv` 由 `rag/terms.py` 生成，不用 `to_tsvector`，查询必须用同一个函数。
 >
+> 修订（T2.2，2026-12-25）：§5.3 的关键词排序用 `ts_rank`，不用 `ts_rank_cd`。查询词用 OR 连接时，`ts_rank_cd` 只看命中的总次数，一个词出现 5 次会排在所有词各出现一次的片段前面。
+>
 > 修订（v3.2，2026-12-25）：`memory_facts` 去掉 `mastery`、`next_review_at`；`mastery_events` 移到 study schema，新增 `study.review_schedule`；`permission_rules.tool_name` 允许以 `*` 结尾的前缀规则（如 `mcp__study__*`）。MCP server 的配置放在文件 `config/mcp_servers.toml` 里，不建表。
 
 ## 8. 评测（4 类）

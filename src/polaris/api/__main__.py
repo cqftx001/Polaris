@@ -47,7 +47,7 @@ def main() -> int:
             if stop_export:
                 await stop_export()
 
-    # No tools yet: the built-in ones come with T2.
+    # The service adds the built-in tools.
     loop = AgentLoop(ModelGateway(provider), ToolExecutor(ToolRegistry()))
     app = create_app(
         load_settings().database_url,

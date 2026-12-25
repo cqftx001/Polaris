@@ -40,6 +40,7 @@ class ToolArgs(BaseModel):
 class ToolContext:
     """What a handler may know about the call it serves."""
 
+    user_id: str  # whose run it is: from the run itself, never from the model
     run_id: UUID
     invocation_id: UUID  # stable across recovery: use it as the idempotency key
 
@@ -116,6 +117,10 @@ class ToolRegistry:
     @property
     def names(self) -> list[str]:
         return sorted(self._tools)
+
+    def extended(self, tools: Iterable[Tool[Any]]) -> ToolRegistry:
+        """A new registry with these tools as well."""
+        return ToolRegistry([*self._tools.values(), *tools])
 
     def subset(self, names: Iterable[str]) -> ToolRegistry:
         """A registry limited to ``names``, e.g. a researcher's read-only tools (§4.3).

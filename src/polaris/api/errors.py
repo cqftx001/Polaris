@@ -20,6 +20,7 @@ from polaris.core.journal import IdempotencyConflict, JournalError, RunNotFound
 from polaris.core.sessions import SessionBusy, SessionNotFound
 from polaris.rag.documents import DocumentNotFound
 from polaris.rag.parsing import MESSAGES, DocumentError, UnusableDocument
+from polaris.rag.retrieve import VectorSearchUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,11 @@ def add_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(DocumentNotFound)
     async def no_document(request: Request, exc: DocumentNotFound) -> JSONResponse:
         return error_response(404, "not_found", "There is no such document.")
+
+    @app.exception_handler(VectorSearchUnavailable)
+    async def no_vectors(request: Request, exc: VectorSearchUnavailable) -> JSONResponse:
+        message = "The embedding service is not set up or does not answer."
+        return error_response(503, "embeddings_unavailable", message)
 
     @app.exception_handler(UnusableDocument)
     async def unusable(request: Request, exc: UnusableDocument) -> JSONResponse:

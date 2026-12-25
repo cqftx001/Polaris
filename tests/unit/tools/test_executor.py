@@ -22,7 +22,7 @@ from polaris.tools.registry import (
     ToolRegistry,
 )
 
-CTX = ToolContext(run_id=UUID(int=1), invocation_id=UUID(int=2))
+CTX = ToolContext(user_id="u", run_id=UUID(int=1), invocation_id=UUID(int=2))
 
 
 class Args(ToolArgs):

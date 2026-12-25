@@ -67,6 +67,7 @@ select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "SIM", "RUF"]
 [tool.ruff.lint.per-file-ignores]
 "migrations/versions/*" = ["E501"]  # generated code
 "src/polaris/rag/*" = ["RUF001"]  # Chinese punctuation is meant
+"src/polaris/security/untrusted.py" = ["RUF001"]  # so are lookalikes
 "tests/*" = ["ASYNC110", "RUF001"]  # tests poll the database, which has no event to wait for
 
 [tool.mypy]
