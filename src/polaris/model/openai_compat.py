@@ -97,7 +97,11 @@ def to_wire_messages(messages: list[Message]) -> list[dict[str, Any]]:
                             "type": "function",
                             "function": {
                                 "name": c.name,
-                                "arguments": json.dumps(c.arguments, ensure_ascii=False),
+                                # Sorted, because the database does not keep the order, and
+                                # the provider's cache needs the same text each time.
+                                "arguments": json.dumps(
+                                    c.arguments, ensure_ascii=False, sort_keys=True
+                                ),
                             },
                         }
                         for c in m.tool_calls
@@ -214,7 +218,8 @@ _NOT_THE_CONTENT = (
 
 def _refusal(exc: openai.APIStatusError) -> ModelErrorKind:
     """What is wrong if the provider does not want the request. The session leaves out the
-    messages of a run that ended with REJECTED, so in doubt it is FATAL."""
+    messages of a run that ended with REJECTED, so known problems of the account are FATAL.
+    With any other one it must be able to go on."""
     if exc.status_code not in {400, 413, 422}:
         return ModelErrorKind.FATAL
     text = f"{exc.code} {exc.message}".lower()

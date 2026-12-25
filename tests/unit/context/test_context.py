@@ -162,6 +162,12 @@ def test_the_request_for_a_summary_is_limited_and_marks_its_data() -> None:
     assert request.messages[1].content.startswith('<untrusted id="')
 
 
+def test_a_long_message_is_only_cut_if_there_is_no_room() -> None:
+    entry = Entry(UserMessage(content="a" * 3_000 + " the key fact " + "b" * 3_000), 1)
+    request = summary_request(start().compacted, [entry], LIMITS)
+    assert "the key fact" in request.messages[1].content
+
+
 @pytest.mark.parametrize(
     ("text", "reason", "usable"),
     [

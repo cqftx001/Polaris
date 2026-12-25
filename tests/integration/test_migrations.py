@@ -104,9 +104,14 @@ def test_old_runs_keep_their_input(settings: Settings) -> None:
                 ["sub"],
                 ["changed", "three"],
             ]
+            compacted = "INSERT INTO run_events (run_id, seq, type, payload_json) VALUES "
+            compacted += f"('{_ID}1', 1, 'context_compacted', '{{}}')"
+            with engine.begin() as conn:
+                conn.execute(text(compacted))
             command.downgrade(config, "0005")
             with engine.connect() as conn:
                 assert conn.execute(text(inputs)).all() == before
+                assert conn.execute(text("SELECT count(*) FROM run_events")).scalar_one() == 0
             engine.dispose()
         finally:
             admin.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -16,7 +17,7 @@ from polaris.context.compaction import ContextLimits
 from polaris.core.budget import Budget
 from polaris.core.events import ContextCompacted, RunStatus
 from polaris.core.ids import invocation_id
-from polaris.core.journal import IdempotencyConflict, Journal, RunRecord
+from polaris.core.journal import IdempotencyConflict, Journal, JournalError, RunRecord
 from polaris.core.loop import AgentLoop
 from polaris.core.messages import ToolMessage, UserMessage
 from polaris.core.sessions import Sessions
@@ -24,6 +25,7 @@ from polaris.core.worker import Worker
 from polaris.db import create_engine
 from polaris.model.gateway import ModelGateway
 from polaris.model.mock import EmitUsage, Fail, MockProvider, Text, ToolCall, Turn
+from polaris.model.openai_compat import to_wire_messages
 from polaris.model.types import ModelErrorKind, ModelEvent, ModelRequest
 from polaris.security.permissions import AskReason, Permission
 from polaris.security.rules import Rules
@@ -45,7 +47,7 @@ class Args(ToolArgs):
 
 
 def look(n: int, size: int = 900) -> Turn:
-    return [ToolCall("look", {"q": str(n), "size": size}), EmitUsage(10, 1)]
+    return [ToolCall("look", {"size": size, "q": str(n)}), EmitUsage(10, 1)]
 
 
 def read(id_: Any, offset: int = 0) -> Turn:
@@ -178,8 +180,10 @@ async def test_the_next_run_goes_on_from_the_compaction(setup: Setup) -> None:
 
     summaries, last = len(setup.summaries), setup.requests[-1]
     second = await setup.ask(session, "second question", DONE)
-    # The request of the next run begins with the last one of the run before.
-    assert setup.requests[-1].messages[: len(last.messages)] == last.messages
+    # The request of the next run begins with the last one of the run before, byte for byte:
+    # the database does not keep the order of the arguments.
+    sent, before = (to_wire_messages(r.messages) for r in (setup.requests[-1], last))
+    assert json.dumps(sent[: len(before)]) == json.dumps(before)
     assert len(setup.summaries) == summaries
     assert setup.seen().endswith("second question")
     loaded = await setup.journal.run_input(second)
@@ -266,14 +270,16 @@ async def test_a_crash_around_the_commit_of_a_compaction(
     assert "the question" in setup.seen()
 
 
-async def test_a_run_that_lost_its_claim_cannot_store_a_compaction(setup: Setup) -> None:
+async def test_only_the_worker_of_a_running_run_can_store_a_compaction(setup: Setup) -> None:
     run_id = await setup.start(await setup.new_session(), "q")
-    sink = setup.journal.sink(run_id, setup.tools)
     event = ContextCompacted(
         step_no=1, summarized_messages=0, cleared_results=0, tokens_before=2, tokens_after=1
     )
-    with pytest.raises(Exception, match="cannot be compacted"):  # it is not running
-        await sink.compacted(event, Compacted())
+    with pytest.raises(JournalError, match="cannot be compacted"):  # it is still queued
+        await setup.journal.sink(run_id, setup.tools).compacted(event, Compacted())
+    await setup.journal.set_status(run_id, RunStatus.RUNNING)
+    with pytest.raises(JournalError):  # another worker has it
+        await setup.journal.sink(run_id, setup.tools, epoch=99).compacted(event, Compacted())
     assert await setup.sql("SELECT 1 FROM compactions") == []
     assert await setup.compactions(run_id) == []
 
@@ -370,6 +376,19 @@ async def test_a_rejected_run_does_not_block_its_session(setup: Setup) -> None:
     assert "good" in seen and "A message was left out here" in seen
     history = await setup.sessions.messages(session, user_id=ANN, limit=100)
     assert "forbidden words" in [m.message.content for m in history]
+
+
+async def test_what_a_rejected_run_did_is_not_forgotten(setup: Setup) -> None:
+    """Otherwise the model could do it again."""
+    await Rules(setup.engine).set("mail", Permission.ALLOW, user_id=ANN)
+    session = await setup.new_session()
+    mail: Turn = [ToolCall("mail", {"q": "secret plans"})]
+    wrong: Turn = [ToolCall("mail", {"nope": 1})]
+    end: Turn = [Fail(ModelErrorKind.REJECTED)]
+    await setup.ask(session, "mail it", mail, wrong, end, status=FAILED)
+    await setup.ask(session, "did it work?", DONE)
+    assert "mail (1 done, 1 failed or not confirmed)" in setup.seen()
+    assert "secret plans" not in setup.seen()
 
 
 async def test_an_account_problem_removes_nothing(setup: Setup) -> None:

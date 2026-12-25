@@ -75,6 +75,7 @@ def downgrade() -> None:
         + _INPUT.format(question="runs.input_msg_id")
         + ") WHERE input_msg_id IS NOT NULL"
     )
+    op.execute("DELETE FROM run_events WHERE type = 'context_compacted'")  # unknown to 0005
     op.drop_index(op.f("ix_runs_session_id_input_msg_id"), table_name="runs")
     op.alter_column("runs", "input_json", nullable=False)
     op.drop_column("runs", "input_msg_id")

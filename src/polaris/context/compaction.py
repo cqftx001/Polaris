@@ -74,7 +74,8 @@ def summary_request(
 ) -> ModelRequest:
     """For one summary that replaces the earlier one and these entries."""
     room = limits.max_tokens // 2
-    for longest in (4_000, 1_000, 250, 60):
+    # The first is as good as no limit: a token has about three characters at most.
+    for longest in (4 * room, 4_000, 1_000, 250, 60):
         parts = [_line(entry, longest) for entry in entries]
         if done.summary:
             parts.insert(0, f"Summary of what came before:\n{done.summary}")
