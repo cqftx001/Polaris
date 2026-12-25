@@ -8,11 +8,13 @@ import multiprocessing
 from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from typing import Any
+from unittest.mock import Mock
 from uuid import UUID
 
 import httpx2
 import pytest
 
+from polaris.api.app import Connection
 from polaris.api.sse import StreamOptions
 from tests.integration import api_server
 from tests.integration.api_server import ALICE, Api, Received, Running, running_server
@@ -54,6 +56,12 @@ async def until(condition: Callable[[], bool]) -> None:
     async with asyncio.timeout(10):
         while not condition():
             await asyncio.sleep(0.01)
+
+
+async def follow(api: Api, run_id: str, received: list[Received]) -> None:
+    async with api.events(run_id) as events:
+        async for event in events:
+            received.append(event)
 
 
 # --- complete sequences ---
@@ -198,12 +206,16 @@ async def test_event_ids(server: Running, api: Api) -> None:
     assert "id: 1\n" not in (await api.http.get(f"{url}?last_event_id=1")).text
 
 
-async def test_a_waiting_run_says_so_once_and_goes_on(new_database: Callable[..., str]) -> None:
+async def test_a_waiting_run_says_so_once_and_goes_on(
+    new_database: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     async with running_server(new_database(), StreamOptions(poll_s=0.02)) as server:
-        await check_waiting(server, server.api)
+        reads = Mock(wraps=server.service.journal.events_page)
+        monkeypatch.setattr(server.service.journal, "events_page", reads)
+        await check_waiting(server, server.api, reads)
 
 
-async def check_waiting(server: Running, api: Api) -> None:
+async def check_waiting(server: Running, api: Api, reads: Mock) -> None:
     run_id = await api.ask("send")
     waiting = Received(None, "waiting", {"status": "needs_attention", "action": "decide"})
     [call] = (await api.wait(run_id, "needs_attention"))["needs_decision"]
@@ -213,7 +225,8 @@ async def check_waiting(server: Running, api: Api) -> None:
             seen.append(event)
             if event == waiting:
                 break
-        await asyncio.sleep(0.2)  # the stream looks several times and does not repeat itself
+        looks = reads.call_count
+        await until(lambda: reads.call_count > looks + 3)  # and it does not repeat itself
         path = f"/v1/runs/{run_id}/invocations/{call['invocation_id']}/decision"
         await api.call("POST", path, 202, json={"decision": "succeeded"})
         seen += [event async for event in events]
@@ -229,20 +242,20 @@ async def test_idle_streams_hold_nothing_and_vanished_clients_leave_nothing(
     server: Running, api: Api
 ) -> None:
     run_id = await api.ask("hang")
-    await until(lambda: len(server.provider.requests) == 1)
-    tasks = len(asyncio.all_tasks())
     pool: Any = server.service.worker._engine.pool
     broadcaster = server.service.broadcaster
+    async with api.events(run_id) as events:  # until the model hangs
+        async for event in events:
+            if event.event == "text_delta":
+                break
+    await until(lambda: broadcaster.reader_count == 0)
+    tasks = len(asyncio.all_tasks())
 
-    async def watch() -> None:
-        async with api.events(run_id) as events:
-            async for _ in events:
-                pass
-
-    clients = [asyncio.create_task(watch()) for _ in range(30)]
-    await until(lambda: broadcaster.reader_count == 30)
-    await asyncio.sleep(0.3)
-    assert pool.checkedout() == 1  # the worker's lock
+    received: list[list[Received]] = [[] for _ in range(30)]
+    clients = [asyncio.create_task(follow(api, run_id, own)) for own in received]
+    await until(lambda: all(shown_text(own) == "Wait" for own in received))
+    assert broadcaster.reader_count == 30
+    await until(lambda: pool.checkedout() == 1)  # the worker's lock
     for client in clients:
         client.cancel()
     await asyncio.gather(*clients, return_exceptions=True)
@@ -251,17 +264,33 @@ async def test_idle_streams_hold_nothing_and_vanished_clients_leave_nothing(
     assert not broadcaster._readers
 
 
+def stalled_for_s(server: Running) -> float:
+    """How long the server has been unable to send to some client. 0 if there is none."""
+    now = asyncio.get_running_loop().time()
+    return max(
+        (
+            c.write_timeout_s - (c._stalled.when() - now)
+            for c in server.server.server_state.connections
+            if isinstance(c, Connection) and c._stalled
+        ),
+        default=0.0,
+    )
+
+
 async def stalled_client(
     server: Running, run_id: str
 ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
-    """Asks for the events and then does not read them. Keep the result: it is the connection."""
+    """Asks for the events and does not read them. Returns once the server cannot send more.
+
+    Keep the result: it is the connection.
+    """
     host, port = server.base_url.removeprefix("http://").split(":")
     reader, writer = await asyncio.open_connection(host, int(port), limit=1024)
     writer.write(
         f"GET /v1/runs/{run_id}/events HTTP/1.1\r\nHost: x\r\n"
         f"Authorization: Bearer {'a' * 32}\r\n\r\n".encode()
     )
-    await until(lambda: server.service.broadcaster.reader_count == 1)
+    await until(lambda: stalled_for_s(server) > 0)
     return reader, writer
 
 
@@ -284,14 +313,17 @@ async def test_a_client_that_stops_reading_is_disconnected_and_does_not_block_th
 
 
 async def test_shutdown_does_not_wait_for_a_client_that_stopped_reading(
-    new_database: Callable[..., str],
+    new_database: Callable[..., str], caplog: pytest.LogCaptureFixture
 ) -> None:
     async with running_server(new_database()) as server:
         run_id = await server.api.ask("flood")
         client = await stalled_client(server, run_id)
         await server.api.wait(run_id, "succeeded")
-        await asyncio.sleep(0.3)
+        # For a while already: the system's buffers are full too.
+        await until(lambda: stalled_for_s(server) > 0.2)
+        assert "stopped reading" not in caplog.text
     assert server.stopped_in_s < 3
+    assert "disconnected a client that stopped reading" in caplog.text
     client[1].close()
 
 
@@ -316,11 +348,15 @@ async def test_shutdown_ends_open_streams_and_keeps_the_run(
     url = new_database()
     async with running_server(url) as server:
         run_id = await server.api.ask("hang")
-        await server.api.read(run_id, limit=4)
-        client = asyncio.create_task(server.api.read(run_id))
-        await until(lambda: server.service.broadcaster.reader_count == 1)
+        received: list[Received] = []
+        client = asyncio.create_task(follow(server.api, run_id, received))
+        # Not reader_count: that says nothing about what this client has got.
+        await until(lambda: shown_text(received) == "Wait")
+        assert not client.done()
+        before = await stored(server, run_id)
     assert server.stopped_in_s < 2
     assert server.provider.closed
-    assert await client
+    await client
+    assert received == before  # and no "end": the client is to reconnect
     async with running_server(url) as server:
         assert (await server.api.call("GET", f"/v1/runs/{run_id}"))["status"] == "running"

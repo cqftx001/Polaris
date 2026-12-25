@@ -272,7 +272,7 @@ async def test_a_queued_run_is_cancelled_at_once(server: Running, api: Api) -> N
     run = await api.call("POST", f"/v1/runs/{run_id}/cancel", 202)
     assert (run["status"], run["status_reason"]) == ("cancelled", "cancelled")
     server.service.worker.submit(run_id)
-    await asyncio.sleep(0.1)
+    await server.service.worker._idle.wait()  # it has looked at the run
     assert server.provider.requests == []
     check_history(await api.messages(session))
 

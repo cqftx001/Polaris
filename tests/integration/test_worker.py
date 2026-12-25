@@ -167,8 +167,7 @@ async def setup(new_database: Callable[[], str]) -> AsyncIterator[Setup]:
 async def test_a_run_that_nobody_submitted_is_found(setup: Setup) -> None:
     """Its request may have failed after the commit."""
     async with setup.running(scan_s=0.05) as worker:
-        await worker.ready.wait()
-        await asyncio.sleep(0.1)
+        await worker._idle.wait()  # the scan at the start is over
         run_id = await setup.new_run()
         await setup.wait(run_id, RunStatus.SUCCEEDED)
 
@@ -603,7 +602,7 @@ async def test_submitting_a_failed_run_again_does_not_use_up_a_resume(setup: Set
             await asyncio.sleep(0.01)
         for _ in range(3):
             worker.submit(run_id)
-        await asyncio.sleep(0.3)
+        await worker._idle.wait()  # it has looked at all of them
     assert len(setup.provider.questions) == 1
     assert (await setup.get(run_id)).resume_count == 0
 
@@ -728,11 +727,8 @@ async def test_a_worker_stopped_while_it_waits_does_not_vouch_for_the_last_one(
     setup: Setup,
 ) -> None:
     await setup.pretend_it_crashed()
-    async with setup.running(takeover_delay_s=30.0):
-        async with asyncio.timeout(5):
-            while not await holds_lock(setup):
-                await asyncio.sleep(0.01)
-            await asyncio.sleep(0.1)
+    async with setup.running(takeover_delay_s=30.0) as worker:
+        await worker.ready.wait()  # it holds the lock and waits
     async with setup.engine.connect() as conn:
         assert (await conn.execute(text("SELECT released FROM worker_state"))).scalar_one() is False
 
