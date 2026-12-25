@@ -14,6 +14,9 @@ from polaris.core._base import DomainModel
 
 # OpenAI-compatible providers (Qwen, DeepSeek) accept this tool-name pattern.
 TOOL_NAME_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
+# Stands in for a requested name that breaks the pattern. No tool may use it, so
+# the executor answers "unknown tool" and the history stays valid for providers.
+INVALID_TOOL_NAME = "invalid_tool_name"
 
 
 class ToolCall(DomainModel):

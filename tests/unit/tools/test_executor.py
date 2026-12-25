@@ -5,7 +5,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from polaris.core.messages import ToolCall
 from polaris.model.gateway import ModelGateway
@@ -168,6 +168,8 @@ async def test_side_effect_with_unclear_outcome(handler: Handler, retry_safe: bo
     )
     result = await tools.execute(call(query="x"), CTX)
     assert (result.error_code == "outcome_unknown") is not retry_safe
+    # Even if recovery may re-run this invocation, a new call would repeat the effect.
+    assert "may already have taken effect" in result.content
 
 
 async def test_cancelling_the_run_propagates() -> None:
@@ -187,14 +189,118 @@ async def test_cancelling_the_run_propagates() -> None:
 
 async def test_long_output_is_truncated() -> None:
     async def handler(args: Args, ctx: ToolContext) -> str:
-        return "a" * 5_000 + "END"
+        return "START" + "a" * 5_000 + "END"
 
     result = await executor(handler, max_output_chars=300).execute(call(query="x"), CTX)
     assert result.truncated
     assert len(result.content) == 300
-    assert "5003 characters in total" in result.content
+    assert "5008 characters in total" in result.content
+    assert result.content.startswith("START")
     assert result.content.endswith("END")
 
 
 def test_truncate_keeps_text_at_the_limit() -> None:
     assert truncate("a" * 200, 200) == ("a" * 200, False)
+
+
+async def test_error_messages_and_raw_argument_previews_are_bounded() -> None:
+    async def handler(args: Args, ctx: ToolContext) -> str:
+        raise ToolError("e" * 10_000)
+
+    failed = await executor(handler).execute(call(query="x"), CTX)
+    assert failed.truncated
+    assert len(failed.content) == 2_000
+
+    bad = ToolCall(id="c1", name="search", invalid_arguments="[" * 10_000)
+    rejected = await executor(must_not_run).execute(bad, CTX)
+    assert rejected.content.count("[") == 200
+
+
+@pytest.mark.parametrize("swallow", [False, True])
+async def test_run_cancellation_wins_over_what_the_handler_does_with_it(swallow: bool) -> None:
+    started = asyncio.Event()
+
+    async def handler(args: Args, ctx: ToolContext) -> str:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            if swallow:
+                return "partial"
+            raise ConnectionError("close failed") from None
+        return "late"
+
+    task = asyncio.create_task(executor(handler).execute(call(query="x"), CTX))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_cancelled_subtask_of_the_handler_does_not_cancel_the_run() -> None:
+    async def handler(args: Args, ctx: ToolContext) -> str:
+        subtask = asyncio.create_task(asyncio.sleep(60))
+        subtask.cancel()
+        await subtask
+        return "done"
+
+    result = await executor(handler).execute(call(query="x"), CTX)
+    assert result.error_code == "internal_error"
+
+
+async def test_tool_error_after_the_deadline_is_not_a_definite_failure() -> None:
+    async def handler(args: Args, ctx: ToolContext) -> str:
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            raise ToolError("request aborted") from None
+        return "late"
+
+    tools = executor(handler, side_effect=SideEffect.EXTERNAL, timeout_s=0.01)
+    assert (await tools.execute(call(query="x"), CTX)).error_code == "outcome_unknown"
+
+
+@pytest.mark.parametrize("output", [None, ToolOutput("saved", data=object())])  # type: ignore[arg-type]
+async def test_unusable_output_still_reports_that_the_tool_completed(output: Any) -> None:
+    async def handler(args: Args, ctx: ToolContext) -> Any:
+        return output
+
+    tools = executor(handler, side_effect=SideEffect.EXTERNAL)
+    result = await tools.execute(call(query="x"), CTX)
+    assert result.error_code == "invalid_output"
+    assert "effect did happen" in result.content
+
+
+async def test_validator_crash_becomes_an_error_result() -> None:
+    class Units(ToolArgs):
+        unit: str
+
+        @field_validator("unit")
+        @classmethod
+        def _expand(cls, value: str) -> str:
+            return {"s": "seconds"}[value]
+
+    async def handler(args: Units, ctx: ToolContext) -> str:
+        raise AssertionError("handler ran")
+
+    tools = ToolExecutor(ToolRegistry([Tool("search", "Search.", Units, handler)]))
+    result = await tools.execute(call(unit="zz"), CTX)
+    assert result.error_code == "invalid_arguments"
+
+
+async def test_output_is_always_storable() -> None:
+    async def handler(args: Args, ctx: ToolContext) -> ToolOutput:
+        return ToolOutput("a\x00b\ud800", data={"k\x00": ["\udfff"]})
+
+    result = await executor(handler).execute(call(query="x"), CTX)
+    assert result.content == "a\ufffdb\ufffd"
+    assert result.data == {"k\ufffd": ["\ufffd"]}
+    result.model_dump_json()
+
+
+@pytest.mark.parametrize("name", ["functions.search", ""])
+async def test_malformed_tool_name_is_answered_as_unknown(name: str) -> None:
+    event = ToolCallComplete("c1", name, {"query": "x"})
+    result = await executor(must_not_run).execute(event.to_tool_call(), CTX)
+    assert result.error_code == "unknown_tool"
+    assert "search" in result.content

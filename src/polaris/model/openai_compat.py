@@ -113,14 +113,18 @@ class _PartialCall:
     arguments: str = ""
 
 
+def _reject_constant(name: str) -> None:
+    raise ValueError(f"{name} is not valid JSON")
+
+
 def _finish_calls(partials: dict[int, _PartialCall]) -> list[ToolCallComplete]:
     done: list[ToolCallComplete] = []
     for index in sorted(partials):
         p = partials[index]
         raw = p.arguments.strip() or "{}"
         try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError:
+            parsed = json.loads(raw, parse_constant=_reject_constant)  # NaN, Infinity
+        except ValueError:
             parsed = None
         if isinstance(parsed, dict):
             done.append(ToolCallComplete(p.call_id, p.name, parsed))

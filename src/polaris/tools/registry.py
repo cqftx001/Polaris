@@ -8,6 +8,7 @@ Permissions (T1.8) and crash recovery (T1.6) read these attributes.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
@@ -17,7 +18,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-from polaris.core.messages import TOOL_NAME_PATTERN
+from polaris.core.messages import INVALID_TOOL_NAME, TOOL_NAME_PATTERN
 
 
 class SideEffect(StrEnum):
@@ -27,9 +28,12 @@ class SideEffect(StrEnum):
 
 
 class ToolArgs(BaseModel):
-    """Base for tool arguments. Unknown arguments are rejected, not ignored."""
+    """Base for tool arguments. Unknown arguments are rejected, not ignored.
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    Models nested inside the arguments must inherit from this class as well.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
 
 @dataclass(frozen=True)
@@ -59,14 +63,18 @@ class Tool[A: ToolArgs]:
     max_output_chars: int = 20_000
 
     def __post_init__(self) -> None:
-        if not re.fullmatch(TOOL_NAME_PATTERN, self.name):
+        if not re.fullmatch(TOOL_NAME_PATTERN, self.name) or self.name == INVALID_TOOL_NAME:
             raise ValueError(f"invalid tool name {self.name!r}")
         if not self.description.strip():
             raise ValueError(f"tool {self.name!r} needs a description")
-        if self.timeout_s <= 0:
-            raise ValueError("timeout_s must be > 0")
+        if not (self.timeout_s > 0 and math.isfinite(self.timeout_s)):
+            raise ValueError("timeout_s must be finite and > 0")
         if self.max_output_chars < 200:
             raise ValueError("max_output_chars must be >= 200")
+        schema = self.args_model.model_json_schema()
+        for name, part in {"arguments": schema, **schema.get("$defs", {})}.items():
+            if "properties" in part and part.get("additionalProperties") is not False:
+                raise ValueError(f"{name} in tool {self.name!r} must reject unknown fields")
 
     @property
     def failure_is_ambiguous(self) -> bool:

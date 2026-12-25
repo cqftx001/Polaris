@@ -1,4 +1,5 @@
 import pytest
+from pydantic import BaseModel
 
 from polaris.tools.registry import SideEffect, Tool, ToolArgs, ToolContext, ToolRegistry
 
@@ -37,7 +38,7 @@ def test_failure_is_ambiguous(side_effect: SideEffect, retry_safe: bool, ambiguo
     assert tool.failure_is_ambiguous is ambiguous
 
 
-@pytest.mark.parametrize("name", ["", "a.b", "a b", "a\n", "x" * 65])
+@pytest.mark.parametrize("name", ["", "a.b", "a b", "a\n", "x" * 65, "invalid_tool_name"])
 def test_invalid_names_are_rejected(name: str) -> None:
     with pytest.raises(ValueError, match="invalid tool name"):
         make(name)
@@ -46,8 +47,9 @@ def test_invalid_names_are_rejected(name: str) -> None:
 def test_invalid_declarations_are_rejected() -> None:
     with pytest.raises(ValueError, match="description"):
         Tool("t", " ", Args, handler)
-    with pytest.raises(ValueError, match="timeout_s"):
-        Tool("t", "d", Args, handler, timeout_s=0)
+    for timeout in (0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="timeout_s"):
+            Tool("t", "d", Args, handler, timeout_s=timeout)
     with pytest.raises(ValueError, match="max_output_chars"):
         Tool("t", "d", Args, handler, max_output_chars=10)
 
@@ -73,3 +75,24 @@ def test_subset() -> None:
     assert registry.names == ["a", "b"]
     with pytest.raises(KeyError, match="nope"):
         registry.subset(["a", "nope"])
+
+
+def test_nested_models_must_reject_unknown_fields() -> None:
+    class Loose(BaseModel):
+        path: str
+
+    class Strict(ToolArgs):
+        path: str
+
+    class LooseArgs(ToolArgs):
+        items: list[Loose]
+
+    class StrictArgs(ToolArgs):
+        items: list[Strict]
+
+    async def run(args: ToolArgs, ctx: ToolContext) -> str:
+        return ""
+
+    with pytest.raises(ValueError, match="Loose in tool 't' must reject unknown fields"):
+        Tool("t", "d", LooseArgs, run)
+    Tool("t", "d", StrictArgs, run)
