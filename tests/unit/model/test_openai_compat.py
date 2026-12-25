@@ -265,3 +265,15 @@ def test_load_provider_config() -> None:
         load_provider_config("deepseek", {"DEEPSEEK_API_KEY": "k"})
     with pytest.raises(ValueError, match="unknown provider"):
         load_provider_config("other", {})
+
+
+async def test_nan_arguments_are_flagged_as_invalid_json() -> None:
+    call = {
+        "index": 0,
+        "id": "a",
+        "type": "function",
+        "function": {"name": "s", "arguments": '{"x": NaN}'},
+    }
+    chunks = [chunk(tool_calls=[call]), chunk(finish_reason="tool_calls")]
+    events = await drain(provider(lambda r: sse_response(chunks)))
+    assert events[0] == ToolCallComplete("a", "s", {}, invalid_arguments='{"x": NaN}')

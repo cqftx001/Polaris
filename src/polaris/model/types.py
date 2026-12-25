@@ -6,11 +6,12 @@ Tool definitions stay plain JSON-schema dicts until the tool registry (T1.3).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from polaris.core.messages import Message
+from polaris.core.messages import INVALID_TOOL_NAME, TOOL_NAME_PATTERN, Message, ToolCall
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,15 @@ class ToolCallComplete:
     # Raw argument text when it was not valid JSON (arguments is then {}).
     # The tool executor turns this into an error result for the model (T1.3).
     invalid_arguments: str | None = None
+
+    def to_tool_call(self) -> ToolCall:
+        """The domain form, for the journal, the message history and the executor."""
+        return ToolCall(
+            id=self.call_id,
+            name=self.name if re.fullmatch(TOOL_NAME_PATTERN, self.name) else INVALID_TOOL_NAME,
+            arguments=self.arguments,
+            invalid_arguments=self.invalid_arguments,
+        )
 
 
 @dataclass(frozen=True)

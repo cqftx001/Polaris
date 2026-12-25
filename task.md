@@ -11,8 +11,8 @@
 | T0.1 | 仓库骨架、依赖核实与锁定、CI | ✅ | t0.1-skeleton / #1 |
 | T0.2 | MockProvider | ✅ | t0.2-mock-provider / #2 |
 | T1.1 | 领域模型：Message、ToolCall、ToolResult、Event、Budget | ✅ | t1.1-domain-models / #3 |
-| T1.2 | Model Gateway：通义、DeepSeek，流式、usage、错误分类、退避重试 | 👀 | t1.2-model-gateway |
-| T1.3 | Tool Registry + Tool Executor | ⬜ | |
+| T1.2 | Model Gateway：通义、DeepSeek，流式、usage、错误分类、退避重试 | ✅ | t1.2-model-gateway / #4 |
+| T1.3 | Tool Registry + Tool Executor | 👀 | claude/project-thread-pnkg1o |
 | T1.4 | Agent Loop：预算、取消、重复调用检测 | ⬜ | |
 | T1.5 | 执行日志与存储 | ⬜ | |
 | T1.6 | 单 Worker 启动恢复 | ⬜ | |
@@ -100,7 +100,7 @@
 
 **已知限制**：Budget 默认值是占位，T1.4 再定。
 
-## T1.2 Model Gateway 👀
+## T1.2 Model Gateway ✅
 
 **步骤**
 1. 核实 openai SDK 3.76.1 的流式接口、错误类型，以及 DeepSeek、DashScope 的官方 base_url。
@@ -124,3 +124,35 @@
 - 没有调用真实的通义或 DeepSeek 接口，行为基于官方文档和模拟响应。
 - DeepSeek 思考模式返回的 `reasoning_content` 暂不处理。
 - finish 之后、usage 到达之前断开，也按流中断整次重试，会多花一次调用。
+
+## T1.3 Tool Registry + Tool Executor 👀
+
+**步骤**
+1. 工具声明 `Tool`：名称、描述、参数模型、处理函数，以及副作用、数据外传、可安全重试、超时、输出上限。
+2. `ToolRegistry`：注册、查重、按名称排序输出工具定义、`subset()` 生成受限工具集。
+3. `ToolExecutor`：查找工具 → 参数校验 → 限时执行 → 截断 → 统一返回 `ToolResult`。
+4. `ToolCall` 增加 `invalid_arguments`，网关标记的非法 JSON 能一路传到执行器和执行日志。
+5. 写单测，包括从模型响应到 ToolMessage 的端到端用例。
+6. 用 Sonnet 5.6（high）在全新上下文里交叉校验，逐条核实后修改。
+
+**设计决策**
+- 工具属性默认取最保守值（外部副作用、会外传、不可重试），漏声明时按危险工具处理。
+- 参数里的未知字段直接拒绝，不静默忽略；嵌套模型在注册时检查，不合格就报错。
+- 工具报错都变成 error 结果回给模型；只有 run 被取消时才向上抛出。是否取消看 task 的取消计数，不看异常类型，因为处理函数可能吞掉或替换 CancelledError。
+- 预期失败用 `ToolError`，消息给模型看；意外异常只给模型异常类型，完整信息写日志，避免泄露连接串等内容。
+- 有副作用且不可安全重试的工具，超时或意外异常时返回 `outcome_unknown`，不说成"失败"，T1.5 存储时对应 InvocationStatus.UNKNOWN。
+- 只要工具有副作用，超时或意外异常的提示都会说明"可能已生效"：`retry_safe` 只保证同一个 invocation 可以重跑，模型重新调用会得到新的幂等键。
+- 处理函数已返回但输出无法处理时，报 `invalid_output` 并说明已执行完成，不报成执行失败。
+- 工具名不合规时换成保留名 `invalid_tool_name`，执行器按未知工具回复。
+- 执行器不重试：参数错误由模型自行修正，崩溃后的重跑由 T1.6 按工具声明决定。
+
+**测试结果**：新增 49 个单测，全部 124 个单测/合约测试通过。
+
+**交叉校验**：Sonnet 指出 3 个 P1（取消被吞或误报、有副作用的工具超时后误导模型重复调用、成功的调用因输出问题被报成失败）和若干 P2，已修复并补了测试。未采纳：`ToolContext` 加 `user_id`、不可信输出声明、把校验和执行拆成两步，分别留到 T1.5 和 T1.8 需要时再加。
+
+**已知限制**
+- 参数模型只支持 Pydantic；MCP 工具自带的 JSON Schema 校验留到 T2.5。
+- 截断会丢弃中间内容；大结果卸载成文件句柄留到 T2.3。
+- 同步阻塞的处理函数无法被超时打断，工具必须写成真正的异步函数。
+- 模型返回空的或重复的 tool call id 时会抛校验错误，由 T1.4 的循环处理。
+- 参数按 Pydantic 宽松模式转换，例如 `true` 会被当成整数 1。

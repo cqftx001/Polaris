@@ -14,6 +14,9 @@ from polaris.core._base import DomainModel
 
 # OpenAI-compatible providers (Qwen, DeepSeek) accept this tool-name pattern.
 TOOL_NAME_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
+# Stands in for a requested name that breaks the pattern. No tool may use it, so
+# the executor answers "unknown tool" and the history stays valid for providers.
+INVALID_TOOL_NAME = "invalid_tool_name"
 
 
 class ToolCall(DomainModel):
@@ -22,6 +25,15 @@ class ToolCall(DomainModel):
     id: str = Field(min_length=1)
     name: str = Field(pattern=TOOL_NAME_PATTERN)
     arguments: dict[str, JsonValue] = Field(default_factory=dict)
+    # Raw argument text when it was not a JSON object. The executor rejects such
+    # a call and tells the model why; ``arguments`` is then empty.
+    invalid_arguments: str | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> ToolCall:
+        if self.invalid_arguments is not None and self.arguments:
+            raise ValueError("a call with invalid_arguments cannot also have arguments")
+        return self
 
 
 class SystemMessage(DomainModel):
