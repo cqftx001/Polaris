@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 DEFAULT_DATABASE_URL = "postgresql+psycopg://polaris:polaris@localhost:5432/polaris"
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
@@ -45,6 +46,7 @@ class ApiSettings:
     port: int
     provider: str
     tokens: Mapping[str, str] = field(repr=False)  # token to user id
+    approval_ttl: timedelta = timedelta(hours=24)
 
 
 def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
@@ -56,11 +58,19 @@ def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
     port = source.get("POLARIS_PORT", "8000")
     if not port.isascii() or not port.isdigit() or not 0 < int(port) < 65536:
         raise ValueError("POLARIS_PORT must be a port number")
+    try:
+        approval_ttl = timedelta(hours=float(source.get("POLARIS_APPROVAL_HOURS", "24")))
+        valid = timedelta(0) < approval_ttl <= timedelta(days=365)
+    except (ValueError, OverflowError):
+        valid = False
+    if not valid:
+        raise ValueError("POLARIS_APPROVAL_HOURS must be a number above 0, at most a year")
     return ApiSettings(
         host=source.get("POLARIS_HOST", "127.0.0.1"),
         port=int(port),
         provider=provider,
         tokens=parse_tokens(source.get("POLARIS_API_TOKENS", "")),
+        approval_ttl=approval_ttl,
     )
 
 

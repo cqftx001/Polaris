@@ -20,7 +20,13 @@ def main() -> int:
         return 2
     # No tools yet: the built-in ones come with T2.
     loop = AgentLoop(ModelGateway(provider), ToolExecutor(ToolRegistry()))
-    app = create_app(load_settings().database_url, loop, settings.tokens, on_stop=provider.aclose)
+    app = create_app(
+        load_settings().database_url,
+        loop,
+        settings.tokens,
+        approval_ttl=settings.approval_ttl,
+        on_stop=provider.aclose,
+    )
     Server(app, settings.host, settings.port).run()  # exits with 3 if the app cannot start
     return 0
 

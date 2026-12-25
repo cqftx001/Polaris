@@ -10,7 +10,9 @@ from pydantic import AwareDatetime, Field, JsonValue, StringConstraints
 from polaris.core._base import DomainModel
 from polaris.core.budget import BudgetUsage
 from polaris.core.events import RunStatus
+from polaris.core.journal import PendingApproval
 from polaris.core.sessions import SessionRecord, StoredMessage
+from polaris.security.permissions import Permission
 
 MAX_MESSAGE_CHARS = 32_000
 
@@ -42,6 +44,27 @@ class OpenCall(DomainModel):
     message: str  # what is known about it
 
 
+class Approval(DomainModel):
+    decision: Literal["approve", "deny"]
+    note: str = Field(default="", max_length=4_000)  # shown to the model with a denial
+
+
+class RuleSet(DomainModel):
+    permission: Permission
+
+
+class RuleView(DomainModel):
+    tool_name: str
+    permission: Permission
+    # False: this server has no such tool now, so the rule has no effect. Is it a typo?
+    registered: bool
+    updated_at: AwareDatetime
+
+
+class RuleList(DomainModel):
+    rules: list[RuleView]
+
+
 class RunView(DomainModel):
     id: UUID
     session_id: UUID | None
@@ -49,7 +72,9 @@ class RunView(DomainModel):
     status_reason: str | None  # set if the run ended without a complete answer
     cancel_requested: bool
     answer: str | None  # set once the run has ended, if the model answered
-    needs_decision: list[OpenCall]
+    needs_decision: list[OpenCall]  # calls with an unknown outcome
+    needs_approval: list[PendingApproval]
+    tainted: bool  # untrusted content has entered the context, so "allow" rules are off
     usage: BudgetUsage
     created_at: AwareDatetime
     updated_at: AwareDatetime

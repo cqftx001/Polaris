@@ -59,10 +59,30 @@ What a client of the event stream has to do:
 - On `waiting`, ask the user. For `"action": "decide"`, `GET /v1/runs/{id}` lists the tool
   calls in `needs_decision`, and
   `POST /v1/runs/{id}/invocations/{invocation_id}/decision` takes
-  `{"decision": "succeeded" | "failed" | "retry"}`.
+  `{"decision": "succeeded" | "failed" | "retry"}`. For `"action": "approve"`, the event
+  itself lists the calls in `approvals`, with their arguments, the reason and the expiry, and
+  `POST /v1/runs/{id}/invocations/{invocation_id}/approval` takes
+  `{"decision": "approve" | "deny", "note": "..."}`.
 - On `end`, stop. Reconnecting after that gives a 204.
 
 A browser's `EventSource` cannot send the `Authorization` header; use `fetch` and read the
 stream. Run one server per database: a second one refuses to start.
+
+## Permissions
+
+Tools that only read, or write locally, run without asking. Tools that change something
+outside ask for your approval each time. Your own rules, per tool, change that:
+
+```bash
+curl -s -X PUT $API/permissions/some_tool -H "$AUTH" --json '{"permission": "allow"}'  # or ask, deny
+curl -s $API/permissions -H "$AUTH"
+curl -s -X DELETE $API/permissions/some_tool -H "$AUTH"
+```
+
+`deny` always holds. `allow` stops holding for tools that change something outside or send
+data out once the conversation has read untrusted content, such as a web page: that content
+may be what caused the call. An approval counts for one call with exactly the arguments shown.
+Without an answer within `POLARIS_APPROVAL_HOURS` (24 by default) the call is denied and the
+run goes on.
 
 Verified dependency versions and APIs are recorded in [docs/dependencies.md](docs/dependencies.md).

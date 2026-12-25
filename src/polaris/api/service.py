@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import timedelta
 from typing import Literal
 from uuid import UUID
 
@@ -18,6 +19,7 @@ from polaris.core.loop import AgentLoop
 from polaris.core.sessions import Sessions
 from polaris.core.worker import Worker
 from polaris.db import schema_problem
+from polaris.security.rules import Rules
 
 logger = logging.getLogger(__name__)
 
@@ -36,10 +38,13 @@ class Service:
         *,
         budget: Budget | None = None,
         stream_options: StreamOptions | None = None,
+        approval_ttl: timedelta = timedelta(hours=24),
     ):
         self._engine = engine
         self.broadcaster = Broadcaster()
-        self.journal = Journal(engine, self.broadcaster.notify)
+        self.journal = Journal(engine, self.broadcaster.notify, approval_ttl=approval_ttl)
+        self.rules = Rules(engine)
+        self.registry = loop.registry
         self.sessions = Sessions(engine, self.journal)
         self.worker = Worker(engine, loop, journal=self.journal)
         self.stream_options = stream_options or StreamOptions()
@@ -97,9 +102,10 @@ class Service:
         *,
         user_id: str,
         note: str,
+        about: InvocationStatus,
     ) -> None:
         status = await self.journal.decide(
-            run_id, invocation_id, decision, user_id=user_id, note=note
+            run_id, invocation_id, decision, user_id=user_id, note=note, about=about
         )
         if status is RunStatus.QUEUED:
             self.worker.submit(run_id)

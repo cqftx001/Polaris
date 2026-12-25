@@ -31,7 +31,7 @@ from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from polaris.core.events import RunStatus
-from polaris.core.journal import Journal, RunNotFound, StaleWorker
+from polaris.core.journal import Journal, JournalError, RunNotFound, StaleWorker
 from polaris.core.loop import AgentLoop, StopReason
 from polaris.db import worker_state
 
@@ -149,6 +149,7 @@ class Worker:
         self._interrupted.clear()
         self._suspects = asyncio.Queue()
         try:
+            await self.journal.expire_approvals()  # these runs are QUEUED then
             unfinished = await self.journal.unfinished_runs()
         except (OperationalError, InterfaceError, OSError) as error:
             # Start again with a new connection, as if the lock were lost. It may be.
@@ -166,7 +167,7 @@ class Worker:
         for _ in range(self._concurrency):
             tasks.create_task(self._consume(tasks))
         tasks.create_task(self._consume_suspects(tasks))
-        tasks.create_task(self._find_forgotten())
+        tasks.create_task(self._housekeeping())
 
     async def _consume(self, tasks: asyncio.TaskGroup) -> None:
         while True:
@@ -174,19 +175,21 @@ class Worker:
             await self._process(run_id, self._queue, tasks)
             self._update_idle()
 
-    async def _find_forgotten(self) -> None:
-        """Submit QUEUED runs that nobody did.
+    async def _housekeeping(self) -> None:
+        """Deny approvals that have expired, and submit QUEUED runs that nobody did.
 
         A request can fail, or be cancelled, after its commit and before ``submit``.
         """
         while True:
             await asyncio.sleep(self._scan_s)
-            if not self._queue.empty():
-                continue  # there is more to do than workers, so they could not start anyway
             try:
+                for run_id in await self.journal.expire_approvals():
+                    self.submit(run_id)
+                if not self._queue.empty():
+                    continue  # there is more to do than workers, so they could not start anyway
                 found = await self.journal.queued_runs()
-            except (SQLAlchemyError, OSError) as error:
-                logger.warning("could not look for queued runs: %s", error)
+            except (SQLAlchemyError, JournalError, OSError) as error:
+                logger.warning("could not look for runs that can go on: %s", error)
                 continue
             for run_id in found:
                 if run_id not in self._running:

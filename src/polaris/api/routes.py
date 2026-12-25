@@ -3,15 +3,19 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
 
 from polaris.api.errors import ApiError
 from polaris.api.schemas import (
+    Approval,
     Decision,
     Health,
     MessageList,
     OpenCall,
+    RuleList,
+    RuleSet,
+    RuleView,
     RunCreate,
     RunView,
     SessionCreate,
@@ -20,7 +24,9 @@ from polaris.api.schemas import (
 from polaris.api.service import Service
 from polaris.api.sse import EventStream, parse_event_id, run_events
 from polaris.core.events import InvocationStatus, RunStatus
+from polaris.core.messages import TOOL_NAME_PATTERN
 from polaris.core.sessions import SessionRecord
+from polaris.security.rules import Rule
 
 
 def get_service(request: Request) -> Service:
@@ -35,6 +41,7 @@ def get_user(request: Request) -> str:
 
 App = Annotated[Service, Depends(get_service)]
 User = Annotated[str, Depends(get_user)]
+ToolName = Annotated[str, Path(pattern=TOOL_NAME_PATTERN)]
 Limit = Annotated[int, Query(ge=1, le=200)]
 
 public = APIRouter()
@@ -125,8 +132,49 @@ async def decide(
 ) -> RunView:
     """Say what became of a tool call with an unknown outcome (NEEDS_ATTENTION)."""
     app.require_worker()
-    await app.decide(run_id, invocation_id, _DECISIONS[body.decision], user_id=user, note=body.note)
+    await app.decide(
+        run_id,
+        invocation_id,
+        _DECISIONS[body.decision],
+        user_id=user,
+        note=body.note,
+        about=InvocationStatus.UNKNOWN,
+    )
     return await _view(app, run_id, user)
+
+
+@router.post("/runs/{run_id}/invocations/{invocation_id}/approval", status_code=202)
+async def answer_approval(
+    run_id: UUID, invocation_id: UUID, body: Approval, app: App, user: User
+) -> RunView:
+    """Approve or deny a tool call that waits for it (PAUSED). It counts for this call only."""
+    app.require_worker()
+    await app.decide(
+        run_id,
+        invocation_id,
+        InvocationStatus.PENDING if body.decision == "approve" else InvocationStatus.DENIED,
+        user_id=user,
+        note=body.note,
+        about=InvocationStatus.AWAITING_APPROVAL,
+    )
+    return await _view(app, run_id, user)
+
+
+@router.get("/permissions")
+async def list_rules(app: App, user: User) -> RuleList:
+    """Your own rules. Tools without one follow the defaults."""
+    return RuleList(rules=[_rule(app, r) for r in await app.rules.list_all(user_id=user)])
+
+
+@router.put("/permissions/{tool_name}")
+async def set_rule(tool_name: ToolName, body: RuleSet, app: App, user: User) -> RuleView:
+    """``deny`` always holds. ``allow`` stops holding once a run has read untrusted content."""
+    return _rule(app, await app.rules.set(tool_name, body.permission, user_id=user))
+
+
+@router.delete("/permissions/{tool_name}", status_code=204)
+async def remove_rule(tool_name: ToolName, app: App, user: User) -> None:
+    await app.rules.remove(tool_name, user_id=user)
 
 
 @router.get(
@@ -169,6 +217,11 @@ async def stream_events(
     return EventStream(content)
 
 
+def _rule(app: Service, rule: Rule) -> RuleView:
+    registered = app.registry.get(rule.tool_name) is not None
+    return RuleView(registered=registered, **rule.model_dump())
+
+
 async def _view(app: Service, run_id: UUID, user_id: str) -> RunView:
     run = await app.journal.get_run(run_id, user_id=user_id)
     answer = None
@@ -196,6 +249,12 @@ async def _view(app: Service, run_id: UUID, user_id: str) -> RunView:
         cancel_requested=run.cancel_requested,
         answer=answer,
         needs_decision=waiting,
+        needs_approval=(
+            await app.journal.pending_approvals(run_id, user_id=user_id)
+            if run.status is RunStatus.PAUSED
+            else []
+        ),
+        tainted=run.tainted,
         usage=run.usage,
         created_at=run.created_at,
         updated_at=run.updated_at,

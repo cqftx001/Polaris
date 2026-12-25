@@ -6,7 +6,11 @@ commits. Otherwise it dies by SIGKILL, right before or after that commit (``when
 die while the last answer is streamed.
 
 ``action`` comes before the worker starts: "run" (nothing), "cancel", "decide:STATUS" for the
-call with an unknown outcome, or "abandon", to give up on an interrupted run.
+call with an unknown outcome, "approve", "deny" or "expire" for the call that waits for an
+approval, or "abandon", to give up on an interrupted run.
+
+A file "untrusted" in the work directory makes the output of ``look`` untrusted. A file
+"insist" adds a Stop hook that always wants the run to go on.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from polaris.core.journal import Journal
 from polaris.core.loop import AgentLoop
 from polaris.core.worker import Worker
 from polaris.db import create_engine
+from polaris.ext.hooks import Continue, Hooks, Stopping
 from polaris.model.gateway import ModelGateway
 from polaris.model.mock import EmitUsage, MockProvider, Text, ToolCall, Turn
 from polaris.model.types import ModelEvent, ModelRequest
@@ -65,7 +70,7 @@ class ScriptedProvider:
         step = sum(message.role == "assistant" for message in request.messages) + 1
         log(self._calls, str(step))
         count = 0
-        async for event in MockProvider([TURNS[step - 1]]).stream(request):
+        async for event in MockProvider([TURNS[min(step, len(TURNS)) - 1]]).stream(request):
             count += 1
             if self._kill_at == "text" and step == len(TURNS) and count == 2:
                 die()  # the first piece of text is stored
@@ -94,9 +99,26 @@ def tools(work_dir: Path, kill_at: str) -> ToolRegistry:
 
     return ToolRegistry(
         [
-            Tool("look", "Look.", Args, look, side_effect=SideEffect.NONE),
-            Tool("save", "Save.", Args, save, side_effect=SideEffect.LOCAL, retry_safe=True),
-            Tool("send", "Send.", Args, send),
+            Tool(
+                "look",
+                "Look.",
+                Args,
+                look,
+                side_effect=SideEffect.NONE,
+                data_egress=False,
+                untrusted_output=(work_dir / "untrusted").exists(),
+            ),
+            Tool(
+                "save",
+                "Save.",
+                Args,
+                save,
+                side_effect=SideEffect.LOCAL,
+                data_egress=False,
+                untrusted_output=False,
+                retry_safe=True,
+            ),
+            Tool("send", "Send.", Args, send, untrusted_output=False),
         ]
     )
 
@@ -104,11 +126,31 @@ def tools(work_dir: Path, kill_at: str) -> ToolRegistry:
 async def act(journal: Journal, run_id: UUID, action: str) -> None:
     if action == "cancel":
         await journal.request_cancel(run_id, user_id=None)
+    elif action in {"approve", "deny"}:
+        decision = InvocationStatus.PENDING if action == "approve" else InvocationStatus.DENIED
+        for pending in await journal.pending_approvals(run_id, user_id=None):
+            await journal.decide(
+                run_id,
+                pending.invocation_id,
+                decision,
+                user_id="u",
+                about=InvocationStatus.AWAITING_APPROVAL,
+            )
     elif action.startswith("decide:"):
         decision = InvocationStatus(action.removeprefix("decide:"))
         for call in await journal.invocations(run_id, user_id=None):
             if call.status is InvocationStatus.UNKNOWN:
                 await journal.decide(run_id, call.id, decision, user_id="u")
+
+
+def hooks(work_dir: Path) -> Hooks:
+    async def insist(stopping: Stopping) -> Continue:
+        return Continue("Go on.")
+
+    found = Hooks()
+    if (work_dir / "insist").exists():
+        found.on_stop("insist", insist)
+    return found
 
 
 async def main(url: str, work_dir: Path, run_id: UUID, kill_at: str, when: str, action: str) -> int:
@@ -147,21 +189,23 @@ async def main(url: str, work_dir: Path, run_id: UUID, kill_at: str, when: str, 
 
     await act(Journal(engine), run_id, action)
     loop = AgentLoop(
-        ModelGateway(ScriptedProvider(work_dir, kill_at)), ToolExecutor(tools(work_dir, kill_at))
+        ModelGateway(ScriptedProvider(work_dir, kill_at)),
+        ToolExecutor(tools(work_dir, kill_at)),
+        hooks=hooks(work_dir),
     )
     max_resumes = 0 if action == "abandon" else 5
     # No delay: the test starts one process after the other.
-    worker = asyncio.create_task(
-        Worker(engine, loop, max_resumes=max_resumes, takeover_delay_s=0).run()
-    )
+    working = Worker(engine, loop, max_resumes=max_resumes, takeover_delay_s=0)
+    worker = asyncio.create_task(working.run())
     # Not through the engine: watching must not add commits.
     plain_url = url.replace("postgresql+psycopg://", "postgresql://")
     async with await psycopg.AsyncConnection.connect(plain_url, autocommit=True) as conn:
         while not worker.done():
+            idle = working._idle.is_set()  # so its sweep at the start is over
             row = await (
                 await conn.execute("SELECT status FROM runs WHERE id = %s", [run_id])
             ).fetchone()
-            if row and row[0] not in ("queued", "running"):
+            if idle and row and row[0] not in ("queued", "running"):
                 break
             await asyncio.sleep(0.01)
     if worker.done():

@@ -58,7 +58,19 @@ class ToolExecutor:
     def registry(self) -> ToolRegistry:
         return self._registry
 
+    def check(self, call: ToolCall) -> ToolResult | None:
+        """The error for a call that cannot run, so that nobody is asked to approve it."""
+        parsed = self._parse(call)
+        return parsed if isinstance(parsed, ToolResult) else None
+
     async def execute(self, call: ToolCall, ctx: ToolContext) -> ToolResult:
+        """Only for calls that the permission check has let through (``start_call``)."""
+        parsed = self._parse(call)
+        if isinstance(parsed, ToolResult):
+            return parsed
+        return await self._run(*parsed, call, ctx)
+
+    def _parse(self, call: ToolCall) -> tuple[Tool[Any], Any] | ToolResult:
         tool = self._registry.get(call.name)
         if tool is None:
             available = ", ".join(self._registry.names) or "none"
@@ -75,7 +87,7 @@ class ToolExecutor:
                 f"Arguments must be a valid JSON object. Received: {preview}",
             )
         try:
-            args = tool.args_model.model_validate(call.arguments)
+            return tool, tool.args_model.model_validate(call.arguments)
         except ValidationError as exc:
             return _error(call, ToolErrorCode.INVALID_ARGUMENTS, _describe(exc))
         except Exception:  # a custom validator raised something pydantic does not wrap
@@ -83,7 +95,6 @@ class ToolExecutor:
             return _error(
                 call, ToolErrorCode.INVALID_ARGUMENTS, "The arguments could not be validated."
             )
-        return await self._run(tool, args, call, ctx)
 
     async def _run(
         self, tool: Tool[Any], args: Any, call: ToolCall, ctx: ToolContext

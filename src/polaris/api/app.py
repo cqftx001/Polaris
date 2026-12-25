@@ -7,6 +7,7 @@ import logging
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
+from datetime import timedelta
 
 import uvicorn
 from fastapi import FastAPI
@@ -38,6 +39,7 @@ def create_app(
     tokens: Mapping[str, str],
     *,
     stream_options: StreamOptions | None = None,
+    approval_ttl: timedelta = timedelta(hours=24),
     on_stop: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
     """``tokens`` maps each API token to its user id. ``on_stop`` runs after the last run."""
@@ -46,7 +48,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = create_engine(database_url)
-        service = Service(engine, loop, stream_options=options)
+        service = Service(engine, loop, stream_options=options, approval_ttl=approval_ttl)
         app.state.service = service
         try:
             await service.start()

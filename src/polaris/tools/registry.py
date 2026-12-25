@@ -2,7 +2,7 @@
 
 A tool declares what it can do to the outside world. The defaults are the
 cautious ones, so a tool that forgets to declare itself is treated as an
-external, data-leaking, non-retryable call instead of a harmless one.
+external, data-leaking, non-retryable call with untrusted output instead of a harmless one.
 Permissions (T1.8) and crash recovery (T1.6) read these attributes.
 """
 
@@ -58,6 +58,9 @@ class Tool[A: ToolArgs]:
     handler: Callable[[A, ToolContext], Awaitable[str | ToolOutput]]
     side_effect: SideEffect = SideEffect.EXTERNAL
     data_egress: bool = True
+    # Its output, or its error text, can hold what someone else wrote (§6.3): web pages,
+    # documents, answers of MCP servers. Such a result taints the run.
+    untrusted_output: bool = True
     retry_safe: bool = False
     max_reruns: int = 2  # how often recovery may run an interrupted call again (§6.2)
     timeout_s: float = 30.0

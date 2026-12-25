@@ -17,6 +17,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from sqlalchemy import text
 
 from polaris.core.budget import Budget
 from polaris.core.events import InvocationStatus, RunStatus, TextDelta, TextReset
@@ -24,6 +25,8 @@ from polaris.core.journal import InvocationRecord, Journal, RunRecord
 from polaris.core.messages import Message, UserMessage
 from polaris.core.sessions import Sessions
 from polaris.db import create_engine
+from polaris.security.permissions import AskReason, Permission
+from polaris.security.rules import Rules
 from tests.integration import crash_child
 from tests.integration.crash_child import TURNS
 
@@ -62,15 +65,25 @@ class Stored:
 class Case:
     """One run in its own database, worked on by one process after another."""
 
-    def __init__(self, new_database: Callable[..., str], work_dir: Path, source: Case | None):
+    def __init__(
+        self,
+        new_database: Callable[..., str],
+        work_dir: Path,
+        source: Case | None,
+        flags: tuple[str, ...],
+    ):
         self.url: str = new_database(source.url if source else None)
         self.dir = work_dir
         if source:
             shutil.copytree(source.dir, work_dir)
             return
         work_dir.mkdir()
+        for flag in flags:  # see crash_child
+            (work_dir / flag).touch()
 
         async def create(journal: Journal) -> None:
+            # So that only taint can lead to a question.
+            await Rules(journal._engine).set("send", Permission.ALLOW, user_id="u")
             sessions = Sessions(journal._engine, journal)
             session = await sessions.create(user_id="u")
             await journal.create_run(
@@ -208,7 +221,7 @@ def new_case(
     """Pass a case to get a copy of it."""
     root = tmp_path_factory.mktemp("crash")
     numbers = count()
-    return lambda source=None: Case(new_database, root / str(next(numbers)), source)
+    return lambda source=None, *flags: Case(new_database, root / str(next(numbers)), source, flags)
 
 
 @pytest.fixture(scope="module")
@@ -334,3 +347,161 @@ def test_a_run_that_never_gets_further_is_given_up(new_case: Callable[..., Case]
     after = case.stored()
     assert (after.run.status, after.run.status_reason) == (RunStatus.FAILED, "recovery_failed")
     assert crashes == 7  # the first start, five resumes, and the one that gave up
+
+
+# --- approvals, taint and Stop hooks (T1.8) ---
+
+
+def approvals(case: Case) -> list[tuple[str, str]]:
+    async def read(journal: Journal) -> list[tuple[str, str]]:
+        async with journal._engine.connect() as conn:
+            rows = await conn.execute(text("SELECT status, reason FROM approvals"))
+            return [(row.status, row.reason) for row in rows]
+
+    found: list[tuple[str, str]] = case._with_journal(read)
+    return found
+
+
+def expire(case: Case) -> None:
+    async def write(journal: Journal) -> None:
+        async with journal._engine.begin() as conn:
+            await conn.execute(text("UPDATE approvals SET expires_at = now()"))
+
+    case._with_journal(write)
+
+
+def check_consistent(case: Case) -> Stored:
+    """What must hold after every commit of a run whose ``look`` returns untrusted text."""
+    stored = case.stored()
+    calls = stored.invocations
+    looked = any(i.tool_name == "look" and i.result and i.attempts for i in calls)
+    assert stored.run.tainted == looked
+    waiting = [i for i in calls if i.status is InvocationStatus.AWAITING_APPROVAL]
+    pending = [a for a in approvals(case) if a[0] == "pending"]
+    paused = stored.run.status is RunStatus.PAUSED
+    assert (len(waiting), pending) == (paused, [("pending", AskReason.TAINT)] * paused)
+    return stored
+
+
+@pytest.fixture(scope="module")
+def paused(new_case: Callable[..., Case]) -> tuple[Case, Stored, int]:
+    """A run that waits for an approval in the middle of its second batch."""
+    case = new_case(None, "untrusted")
+    commits = case.process()
+    assert commits is not None
+    stored = check_consistent(case)
+    assert stored.run.status is RunStatus.PAUSED
+    assert [i.status for i in stored.invocations] == [
+        InvocationStatus.SUCCEEDED,
+        InvocationStatus.SUCCEEDED,
+        InvocationStatus.AWAITING_APPROVAL,
+        InvocationStatus.PENDING,
+    ]
+    return case, stored, commits
+
+
+def test_a_kill_at_every_commit_up_to_the_pause(
+    new_case: Callable[..., Case], paused: tuple[Case, Stored, int]
+) -> None:
+    _, expected, commits = paused
+
+    def check(number: int, when: str) -> None:
+        case = new_case(None, "untrusted")
+        case.crash_and_check(number, when)
+        check_consistent(case)
+        case.process()
+        after = check_consistent(case)
+        assert after.result() == expected.result()
+        assert approvals(case) == [("pending", "taint")]
+        assert case.lines("sent") == []
+
+    Pool().run(
+        {
+            f"{when} commit {number}": partial(check, number, when)
+            for number in range(1, commits + 1)
+            for when in ("before", "after")
+        }
+    )
+
+
+def test_a_restart_while_paused_changes_nothing(
+    new_case: Callable[..., Case], paused: tuple[Case, Stored, int]
+) -> None:
+    case = new_case(paused[0])
+    case.process()
+    assert case.stored() == paused[1]
+
+
+def test_a_kill_at_every_commit_after_the_answer(
+    new_case: Callable[..., Case], paused: tuple[Case, Stored, int]
+) -> None:
+    """Approved, denied or expired: the answer counts exactly once."""
+    pool = Pool()
+    references: dict[str, tuple[Case, Stored, int]] = {}
+
+    def prepare(action: str) -> None:
+        source = new_case(paused[0])
+        if action == "expire":
+            expire(source)
+        reference = new_case(source)
+        commits = reference.process(action=action)
+        assert commits is not None
+        stored = check_consistent(reference)
+        assert stored.run.status is RunStatus.SUCCEEDED
+        assert len(reference.lines("sent")) == (action == "approve")
+        status = {"approve": "approved", "deny": "denied", "expire": "expired"}[action]
+        assert approvals(reference) == [(status, "taint")]
+        references[action] = source, stored, commits
+
+    pool.run({action: partial(prepare, action) for action in ("approve", "deny", "expire")})
+
+    def check(action: str, number: int, when: str) -> None:
+        source, expected, _ = references[action]
+        case = new_case(source)
+        case.crash_and_check(number, when, action)
+        before = check_consistent(case)
+        [send] = [i for i in before.invocations if i.tool_name == "send"]
+        case.process(action=action)  # answers again, if the first answer was lost
+        after = check_consistent(case)
+        if send.status is InvocationStatus.RUNNING:
+            assert action == "approve"
+            assert after.run.status is RunStatus.NEEDS_ATTENTION
+        else:
+            assert after.result() == expected.result()
+        assert len(case.lines("sent")) <= (action == "approve")
+
+    pool.run(
+        {
+            f"{action}, {when} commit {number}": partial(check, action, number, when)
+            for action, (_, _, commits) in references.items()
+            for number in range(1, commits + 1)
+            for when in ("before", "after")
+        }
+    )
+
+
+def test_a_stop_hook_insists_three_times_whatever_dies(new_case: Callable[..., Case]) -> None:
+    source = new_case(None, "insist")
+    source.crash_and_check("text")  # the first answer is being streamed
+    reference = new_case(source)
+    commits = reference.process()
+    assert commits is not None
+    expected = reference.stored()
+    assert expected.run.status is RunStatus.SUCCEEDED
+    assert len(expected.responses) == len(TURNS) + 3
+    said = [m.content for m in expected.history if isinstance(m, UserMessage)]
+    assert len(said) == 3
+    assert all(text.endswith("Go on.") for text in said)
+
+    def check(number: int, when: str) -> None:
+        case = new_case(source)
+        case.crash_and_check(number, when)
+        case.recover_and_check(expected)
+
+    Pool().run(
+        {
+            f"{when} commit {number}": partial(check, number, when)
+            for number in range(1, commits + 1)
+            for when in ("before", "after")
+        }
+    )
