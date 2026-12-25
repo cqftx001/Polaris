@@ -177,13 +177,15 @@ async def test_the_next_run_goes_on_from_the_compaction(setup: Setup) -> None:
     assert len(setup.summaries) >= 1
 
     summaries, last = len(setup.summaries), setup.requests[-1]
-    await setup.ask(session, "second question", DONE)
+    second = await setup.ask(session, "second question", DONE)
     # The request of the next run begins with the last one of the run before.
     assert setup.requests[-1].messages[: len(last.messages)] == last.messages
     assert len(setup.summaries) == summaries
     assert setup.seen().endswith("second question")
-    loaded = await setup.journal.run_input(first)
-    assert len(loaded.entries) < 12
+    loaded = await setup.journal.run_input(second)
+    # Only what is not covered is read from the database.
+    assert not any(loaded.compacted.covered.covers(entry) for entry in loaded.entries)
+    assert len(loaded.compacted.ledger.lines) > 3
 
     # The history of the session still has everything.
     history = await setup.sessions.messages(session, user_id=ANN, limit=100)
@@ -287,7 +289,9 @@ async def test_a_large_result_is_kept_apart_and_can_be_read(setup: Setup) -> Non
     [shown] = setup.results()
     assert str(id_) in shown and len(shown) == 5_000
 
-    await setup.ask(session, "more", read(id_, 14_000), DONE)
+    assert not (await setup.journal.get_run(run_id, user_id=ANN)).tainted
+    reader = await setup.ask(session, "more", read(id_, 14_000), DONE)
+    assert (await setup.journal.get_run(reader, user_id=ANN)).tainted
     part = setup.results()[-1]
     assert part.startswith(
         "Characters 14000 to 29000 of 40000. For the next part, use offset 29000."

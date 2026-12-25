@@ -192,6 +192,13 @@ async def test_endless_output_ends_the_run() -> None:
     assert agent.compactions == []
 
 
+async def test_a_failed_summary_is_not_tried_again_at_every_step() -> None:
+    agent = Agent(steps=25, size=250, readable=False)
+    agent.summary = [Text(" ")]
+    assert (await agent.run()).status is RunStatus.SUCCEEDED
+    assert 1 <= len(agent.summaries) <= 3
+
+
 @pytest.mark.parametrize(
     "failure", ["blocks", "raises", "hangs", "model", "empty", "long", "calls"]
 )

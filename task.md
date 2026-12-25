@@ -20,8 +20,8 @@
 | T1.8 | 权限 + 审批 + Hooks | ✅ | claude/project-thread-pnkg1o / #10 |
 | T1.9 | 基础 OTel trace + 结构化日志 | ✅ | claude/project-thread-pnkg1o / #11 |
 | T2.1 | 文档入库 | ✅ | claude/project-thread-pnkg1o / #12 |
-| T2.2 | Hybrid 检索 + RRF | 👀 | claude/project-thread-pnkg1o |
-| T2.3 | ContextBuilder + 压缩 + 任务账本 | ⬜ | |
+| T2.2 | Hybrid 检索 + RRF | ✅ | claude/project-thread-pnkg1o / #13 |
+| T2.3 | ContextBuilder + 压缩 + 任务账本 | 👀 | claude/project-thread-pnkg1o |
 | T2.4 | Skills | ⬜ | |
 | T2.5 | MCP Host：按配置和工具清单加载多个 server | ⬜ | |
 | T2.6 | Docker 沙箱 `run_python` | ⬜ | |
@@ -539,7 +539,7 @@
 - T2.2：查询用 `rag.terms.terms()`；停用词只需在查询时去掉。按用户过滤时要注意 HNSW 先找近邻再过滤，结果可能不够，考虑迭代扫描。
 - T2.7：引用用片段的 `headings` 和 `page`，原文核对用 `text`。文档内容是不可信内容，检索工具要保持 `untrusted_output=True`。
 
-## T2.2 Hybrid 检索 + RRF 👀
+## T2.2 Hybrid 检索 + RRF ✅
 
 **步骤**
 1. 实测 pgvector 0.8.7 的迭代扫描，以及 OR 查询下 `ts_rank` 和 `ts_rank_cd` 的差别。
@@ -603,3 +603,37 @@
 **留给后续任务**
 - T2.7：引用用 `chunk_id`，工具的结构化结果里有。E1 要比较三种模式，并决定 rerank、每个文档的条数上限和邻近片段合并。
 - T3.4：记忆召回可以直接用 `rag/fusion.py`。
+
+## T2.3 ContextBuilder + 压缩 + 任务账本 👀
+
+**步骤**
+1. `context/`：条目和位置、token 估算、账本、上下文组装、摘要请求。
+2. `core/loop.py`：每次调用模型前检查，两级压缩，`CONTEXT_OVERFLOW`。
+3. 迁移 0006：`compactions`、`tool_outputs`、`runs.input_msg_id`、`messages.step_no`。
+4. `core/history.py`：从 `messages` 和最近一次压缩读出 run 的输入。
+5. `tools/results.py`：`read_tool_result`。
+6. 模型错误分出 REJECTED 和 CONTEXT_TOO_LONG。
+
+**设计决策**
+- 两次压缩之间，请求只在末尾增长，前缀不变，服务商的前缀缓存可以命中。账本因此只覆盖被压缩的部分，system 里也没有日期。
+- 第一级：较早的大结果换成占位说明，附上可以重新读取的 id。第二级：同一个模型给最旧的部分写摘要，不带工具。清理后仍高于上限的 50% 时才写摘要；清理得太少，很快又要压缩。
+- 账本由程序根据记录生成，不经过模型，不会漏掉或编造调用。
+- 账本和摘要可能带有不可信文字，所以放在 user 消息里，并包在 `<untrusted>` 中。污点记在 run 上，压缩后仍然有效。
+- 摘要为空、过长、被截断，或者 PreCompact 拒绝、失败、超时，都放弃这次摘要，什么都不丢。每次最多试 2 轮（先保留最近 3 步，再只保留 1 步）；之后上下文要再增长 10% 才重试。仍超过上限就以 `context_overflow` 结束。
+- 摘要计入 run 的预算，但不算一步；取消和超时对它同样有效。
+- 压缩结果、事件（只有数量）和用量在同一个事务里保存，恢复时直接使用，不会再写一次摘要。
+- 消息从不删除或修改，压缩只记录"覆盖到哪里"。会话里的 run 不再复制历史，只引用自己的提问。
+- 过长结果的全文只在 `tool_outputs` 里，不进事件、SSE、日志和 span。`read_tool_result` 只能读同一用户、同一会话的结果，其他 id 一律回答"没有这个结果"。它的输出按不可信处理，因为它不知道原来的工具是否可信。
+- 请求因内容被拒绝的 run，之后的上下文里只留一句说明，历史接口里仍能看到。它之前紧挨着的未成功 run 也一并去掉，因为问题可能出在那里。欠费等账号问题在百炼也可能是 400，按错误文字识别，不会去掉消息。
+
+**测试结果**：全部 497 个单测/合约测试和 279 个集成测试通过。17 个变异全部被测试发现；最初漏掉 3 个，改强了断言。没有调用真实模型。
+
+**已知限制**
+- token 数是估算。估算偏低、服务商说上下文太长时，会强制压缩一次再试；识别靠错误文字，DeepSeek 的文档没有写明，没有实测。
+- 最近一步的结果不会被清理，所以一步里同时返回多个很大的结果，会直接 `context_overflow`。
+- 默认的 run 预算是 20 万 token；上下文接近上限时，几步就会用完。
+- 摘要的质量没有用真实模型验证过。摘要失败、之后又没有成功的步骤时，它的用量可能没有存进数据库。
+- 升级前的消息没有 `step_no`，其中的大结果不会被清理，只能被摘要。
+
+**留给后续任务**
+- T2.4 的技能索引和 T3.4 的记忆召回，在 `context.builder.Layers` 里已有位置。
