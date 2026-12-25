@@ -13,7 +13,7 @@
 3. 涉及 LangGraph、MCP SDK、pgvector 的 API 或版本时，请对照官方文档核实，无法核实的标注"未验证"。
 4. 判断个人开发者在约 5–6 周内能否完成 V0–V5，指出可以再砍或必须保留的部分。
 
-修订记录：v1（Kevin 原始方案）→ v2（架构复核）→ v3（三层记忆、LangGraph 分工、采纳 Codex 对 v2 的 9 条意见）→ v3.1（Codex 复核有条件通过，冻结架构，补充 §14 七条工程约束；不新增核心模块）。
+修订记录：v1（Kevin 原始方案）→ v2（架构复核）→ v3（三层记忆、LangGraph 分工、采纳 Codex 对 v2 的 9 条意见）→ v3.1（Codex 复核有条件通过，冻结架构，补充 §14 七条工程约束；不新增核心模块）→ v3.1.1（T0.1 后：数据库驱动改为 psycopg 3，集成测试改用 compose / CI 服务容器）。
 
 ---
 
@@ -93,16 +93,16 @@ Learn Copilot 的记忆设计很成熟，三层记忆的思路值得借鉴。但
 |---|---|
 | 工程 | Python 3.12+，uv，ruff，mypy，pytest + pytest-asyncio |
 | Web | FastAPI + SSE，Pydantic v2 |
-| 数据库 | PostgreSQL 16 + pgvector，SQLAlchemy 2（async）+ asyncpg，Alembic |
+| 数据库 | PostgreSQL 16 + pgvector，SQLAlchemy 2（async）+ psycopg 3，Alembic |
 | 缓存 | Redis：embedding 缓存、会话热数据、SSE 多连接转发 |
 | 模型 | 官方 `openai` SDK 调通义（DashScope 兼容接口）和 DeepSeek；MockProvider；embedding 用 text-embedding-v4 或本地 bge-m3 |
 | 工作流 | LangGraph（`StateGraph`、`Send`、`interrupt`、PostgreSQL checkpointer） |
 | MCP | 官方 `mcp` Python SDK（stdio 客户端） |
 | 沙箱 | Docker：无网络、只读根目录、CPU/内存/时间限制、非 root |
 | 可观测性 | OpenTelemetry trace + 结构化 JSON 日志；选配 Langfuse 或 Jaeger |
-| 测试 | testcontainers、respx、MockProvider |
+| 测试 | docker compose（本地）/ CI service containers、respx、MockProvider |
 
-所有版本在 T0.1 用 `uv lock` 固定；LangGraph 和 checkpointer 包的 API 在 T0.1 对照官方文档核实一遍。不用 LangChain、LlamaIndex、Celery。
+所有版本在 T0.1 用 `uv lock` 固定，核实记录见 `docs/dependencies.md`；T0.1 决定用 psycopg 3 替代 asyncpg（LangGraph checkpointer 必须用 psycopg 3，统一成一个驱动），集成测试用 compose / CI 服务容器替代 testcontainers；LangGraph 和 checkpointer 包的 API 在 T0.1 对照官方文档核实一遍。不用 LangChain、LlamaIndex、Celery。
 
 ## 4. Harness 和 LangGraph 的分工
 
