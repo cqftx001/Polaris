@@ -35,6 +35,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from polaris.core._base import DomainModel
@@ -421,8 +422,15 @@ class Journal:
             try:
                 if await self._expire(run_id, invocation, overdue) is RunStatus.QUEUED:
                     ready.append(run_id)
-            except JournalError:  # must not keep the others waiting
-                logger.exception("could not expire the approval of invocation %s", invocation)
+            except (SQLAlchemyError, OSError):
+                raise
+            except Exception as error:  # one unreadable run must not keep the others waiting
+                # Without the text of the error, which can quote messages.
+                logger.error(
+                    "could not expire the approval of invocation %s: %s",
+                    invocation,
+                    type(error).__name__,
+                )
         return ready
 
     async def _expire(
@@ -1020,10 +1028,19 @@ def _stored_arguments(call: ToolCall) -> Any:
 async def _approval_state(
     conn: AsyncConnection, invocation: UUID, args_hash: str
 ) -> ApprovalStatus | None:
-    """What the approval is worth now, for these arguments. None if it is for others."""
-    query = select(
-        approvals.c.status, (approvals.c.expires_at <= func.clock_timestamp()).label("over")
-    ).where(approvals.c.invocation_id == invocation, approvals.c.args_hash == args_hash)
+    """What the approval is worth now, for these arguments. None if it is for others.
+
+    The deadline is for the start of the call. Recovery can still repeat one that was
+    interrupted.
+    """
+    over = (approvals.c.expires_at <= func.clock_timestamp()) & (
+        tool_invocations.c.status != InvocationStatus.RUNNING
+    )
+    query = (
+        select(approvals.c.status, over.label("over"))
+        .join_from(approvals, tool_invocations)
+        .where(approvals.c.invocation_id == invocation, approvals.c.args_hash == args_hash)
+    )
     row = (await conn.execute(query)).one_or_none()
     if row is None:
         return None

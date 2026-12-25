@@ -183,7 +183,8 @@ class Worker:
         while True:
             await asyncio.sleep(self._scan_s)
             try:
-                await self.journal.expire_approvals()
+                for run_id in await self.journal.expire_approvals():
+                    self.submit(run_id)
                 if not self._queue.empty():
                     continue  # there is more to do than workers, so they could not start anyway
                 found = await self.journal.queued_runs()

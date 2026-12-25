@@ -214,6 +214,8 @@ class _Run:
     last_call: str | None = None
     continuations: int = 0
     tool_ran: bool = False  # the current call reached its tool
+    # Results in ``closing`` that the PostToolUse hooks get once they are stored.
+    unwatched: list[tuple[ToolUse, ToolResult]] = field(default_factory=list)
     streak: int = 0  # consecutive calls identical to last_call, itself included
 
     def __post_init__(self) -> None:
@@ -330,6 +332,8 @@ class AgentLoop:
                 run_usage=outcome.usage,
             ),
         )
+        for use, result in run.unwatched:
+            await self._hooks.post_tool_use(use, result)
         return outcome
 
     async def _steps(self, run: _Run) -> _Stop | None:
@@ -507,12 +511,15 @@ class AgentLoop:
             if known and known.status in _FINISHED:
                 continue
             update = _update(run, step_no, index, call, _status(result), result)
+            use = _use(run, step_no, index, call)
             if stop is None:
                 await run.emit(update)
+                if run.tool_ran:
+                    await self._hooks.post_tool_use(use, result)
             else:
                 run.closing.append(update)
-            if run.tool_ran:
-                await self._hooks.post_tool_use(_use(run, step_no, index, call), result)
+                if run.tool_ran:
+                    run.unwatched.append((use, result))
         return stop
 
     async def _admit(

@@ -1214,3 +1214,23 @@ async def test_a_stop_hook_is_not_asked_if_the_run_cannot_go_on() -> None:
     assert (ending(outcome), asked) == ((RunStatus.SUCCEEDED, None, None), [])
     outcome = await h.run([[Fail(ModelErrorKind.FATAL)]])
     assert (outcome.status, asked) == (RunStatus.FAILED, [])
+
+
+async def test_a_watching_hook_learns_of_the_last_call_after_the_run_has_ended() -> None:
+    """The result of a call that ends the run is stored with the final status."""
+    h = Harness()
+
+    async def watch(use: ToolUse, result: ToolResult) -> None:
+        h.timeline.append(f"told {result.error_code}")
+
+    h.hooks.on_post_tool_use("watch", watch)
+    loop = AgentLoop(
+        ModelGateway(MockProvider([[ToolCall("send"), look()]])),
+        ToolExecutor(ToolRegistry([Tool("send", "S.", Args, h.crash)])),
+        hooks=h.hooks,
+    )
+    outcome = await loop.run(RUN_ID, [QUESTION], budget=Budget(), emit=h.emit)
+    assert outcome.status is RunStatus.NEEDS_ATTENTION
+    assert isinstance(h.timeline[-2], RunStatusChanged)
+    assert h.timeline[-1] == "told outcome_unknown"
+    assert len(h.ran) == 1
