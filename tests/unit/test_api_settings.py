@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 
 from polaris.api import __main__ as entry
@@ -34,6 +36,20 @@ def test_bad_ports_are_refused(port: str) -> None:
         load_api_settings(
             {"POLARIS_PROVIDER": "qwen", "POLARIS_API_TOKENS": f"me:{GOOD}", "POLARIS_PORT": port}
         )
+
+
+def test_approvals_expire_after_a_day_by_default() -> None:
+    env = {"POLARIS_PROVIDER": "qwen", "POLARIS_API_TOKENS": f"me:{GOOD}"}
+    assert load_api_settings(env).approval_ttl == timedelta(hours=24)
+    env["POLARIS_APPROVAL_HOURS"] = "0.5"
+    assert load_api_settings(env).approval_ttl == timedelta(minutes=30)
+
+
+@pytest.mark.parametrize("hours", ["", "x", "0", "-1", "nan", "inf", "1e300", "9000"])
+def test_bad_expiry_times_are_refused(hours: str) -> None:
+    env = {"POLARIS_PROVIDER": "qwen", "POLARIS_API_TOKENS": f"me:{GOOD}"}
+    with pytest.raises(ValueError, match="POLARIS_APPROVAL_HOURS"):
+        load_api_settings({**env, "POLARIS_APPROVAL_HOURS": hours})
 
 
 def test_an_authenticator_needs_a_token() -> None:

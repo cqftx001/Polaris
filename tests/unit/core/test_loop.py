@@ -14,6 +14,7 @@ from polaris.core.events import (
     EventPayload,
     InvocationStatus,
     ModelResponseRecorded,
+    RunContinued,
     RunStatus,
     RunStatusChanged,
     TextDelta,
@@ -26,11 +27,15 @@ from polaris.core.loop import (
     RecordedCall,
     RepeatPolicy,
     RunOutcome,
+    Start,
+    Started,
     StopReason,
     invocation_id,
 )
 from polaris.core.messages import AssistantMessage, Message, ToolMessage, ToolResult, UserMessage
 from polaris.core.messages import ToolCall as DomainCall
+from polaris.core.messages import ToolCall as ToolCallMessage
+from polaris.ext.hooks import Block, Continue, Hooks, Stopping, ToolUse
 from polaris.model.gateway import ModelGateway
 from polaris.model.mock import Delay, EmitUsage, Fail, MockProvider, Text, ToolCall, Turn
 from polaris.model.provider import ModelProvider
@@ -65,6 +70,30 @@ class RawProvider:
             yield event
 
 
+class Sink:
+    """Records everything. Whether a call may start is up to ``Harness.starts``."""
+
+    def __init__(self, harness: Harness):
+        self._harness = harness
+
+    async def __call__(self, *payloads: EventPayload) -> None:
+        await self._harness.record(*payloads)
+
+    async def start_call(
+        self,
+        call: ToolCallMessage,
+        running: ToolInvocationUpdated,
+        waiting: ToolInvocationUpdated | None,
+    ) -> Started:
+        started = self._harness.starts.get(call.name, Started(Start.STARTED))
+        if started.start is Start.STARTED:
+            await self._harness.record(running)
+        if started.start is Start.PAUSED:
+            assert waiting
+            await self._harness.record(waiting)
+        return started
+
+
 @dataclass
 class Harness:
     """Runs the loop with a ``look`` tool and records everything in one timeline."""
@@ -76,8 +105,15 @@ class Harness:
     timeline: list[EventPayload | str] = field(default_factory=list)
     contexts: list[ToolContext] = field(default_factory=list)
 
-    async def emit(self, *payloads: EventPayload) -> None:
+    starts: dict[str, Started] = field(default_factory=dict)  # by tool name; STARTED if missing
+    hooks: Hooks = field(default_factory=Hooks)
+
+    async def record(self, *payloads: EventPayload) -> None:
         self.timeline.extend(payloads)
+
+    @property
+    def emit(self) -> Sink:
+        return Sink(self)
 
     async def look(self, args: Args, ctx: ToolContext) -> str:
         self.timeline.append(f"ran {args.q}")
@@ -119,6 +155,7 @@ class Harness:
             ToolExecutor(registry),
             pricing=pricing,
             repeats=repeats,
+            hooks=self.hooks,
             clock=lambda: self.now,
         )
         outcome = await loop.run(
@@ -135,6 +172,9 @@ class Harness:
     def check_invariants(self, outcome: RunOutcome, history: Sequence[Message]) -> None:
         """What must hold however a run ends."""
         assert outcome.messages[: len(history)] == tuple(history)
+        if outcome.status is RunStatus.PAUSED:
+            assert self.updates()[-1].status is InvocationStatus.AWAITING_APPROVAL
+            return
         assert_every_call_is_answered(outcome.messages)
         assert (outcome.reason is None) == (outcome.status is RunStatus.SUCCEEDED)
         last = self.timeline[-1]
@@ -227,9 +267,9 @@ async def test_response_and_its_intents_reach_the_sink_together() -> None:
     batches: list[list[str]] = []
 
     class Recording(Harness):
-        async def emit(self, *payloads: EventPayload) -> None:
+        async def record(self, *payloads: EventPayload) -> None:
             batches.append([p.type for p in payloads])
-            await super().emit(*payloads)
+            await super().record(*payloads)
 
     await Recording().run([[look()], [Text("done")]])
     assert batches[0] == ["model_response", "tool_invocation"]
@@ -237,7 +277,7 @@ async def test_response_and_its_intents_reach_the_sink_together() -> None:
 
 async def test_no_tool_runs_if_the_response_could_not_be_recorded() -> None:
     class Failing(Harness):
-        async def emit(self, *payloads: EventPayload) -> None:
+        async def record(self, *payloads: EventPayload) -> None:
             raise OSError("database is down")
 
     h = Failing()
@@ -358,8 +398,8 @@ async def test_cancelled_before_the_first_step() -> None:
 
 async def test_cancel_interrupts_a_model_call() -> None:
     class CancelOnText(Harness):
-        async def emit(self, *payloads: EventPayload) -> None:
-            await super().emit(*payloads)
+        async def record(self, *payloads: EventPayload) -> None:
+            await super().record(*payloads)
             if isinstance(payloads[0], TextDelta):
                 self.cancel.set()
 
@@ -386,8 +426,8 @@ async def test_task_cancellation_propagates_without_a_final_status(turn: Turn) -
     started = asyncio.Event()
 
     class Hanging(Harness):
-        async def emit(self, *payloads: EventPayload) -> None:
-            await super().emit(*payloads)
+        async def record(self, *payloads: EventPayload) -> None:
+            await super().record(*payloads)
             if isinstance(payloads[0], TextDelta):
                 started.set()
 
@@ -547,6 +587,9 @@ async def test_tool_results_map_to_invocation_states(
         async def execute(self, call: DomainCall, ctx: ToolContext) -> ToolResult:
             return ToolResult(call_id=call.id, name=call.name, content="", **result)
 
+        def check(self, call: DomainCall) -> None:
+            return None
+
     h = Harness()
     loop = AgentLoop(ModelGateway(MockProvider([[look()], [Text("done")]])), Fixed(ToolRegistry()))
     outcome = await loop.run(RUN_ID, [QUESTION], budget=Budget(), emit=h.emit)
@@ -608,7 +651,7 @@ class SlowSink(Harness):
     written = False
     error: Exception | None = None
 
-    async def emit(self, *payloads: EventPayload) -> None:
+    async def record(self, *payloads: EventPayload) -> None:
         if isinstance(payloads[0], TextDelta):
             if not self.budget_only:
                 self.cancel.set()
@@ -616,7 +659,7 @@ class SlowSink(Harness):
             if self.error:
                 raise self.error
             self.written = True
-        await super().emit(*payloads)
+        await super().record(*payloads)
 
 
 @pytest.mark.parametrize("budget_only", [False, True])
@@ -911,9 +954,9 @@ async def test_closing_calls_and_the_final_status_reach_the_sink_together() -> N
     batches: list[list[str]] = []
 
     class Recording(Harness):
-        async def emit(self, *payloads: EventPayload) -> None:
+        async def record(self, *payloads: EventPayload) -> None:
             batches.append([p.type for p in payloads])
-            await super().emit(*payloads)
+            await super().record(*payloads)
 
     await Recording().run([[ToolCall("send"), look(), look("b")]])
     assert batches[-1] == ["tool_invocation"] * 3 + ["run_status_changed"]
@@ -1005,3 +1048,169 @@ async def test_a_definite_failure_of_a_retry_does_not_vouch_for_the_first_attemp
     assert tool_messages(outcome)[0].content == (
         "The server refused. An earlier attempt may already have taken effect."
     )
+
+
+# --- permissions, approvals and hooks (T1.8) ---
+
+
+def outcomes(h: Harness) -> list[tuple[int, InvocationStatus]]:
+    return [(e.call_index, e.status) for e in h.updates() if e.status is not S.PENDING]
+
+
+S = InvocationStatus
+
+
+async def test_an_approval_pauses_the_run_in_the_middle_of_a_batch() -> None:
+    h = Harness(tool_seconds=2, starts={"send": Started(Start.PAUSED)})
+    outcome = await h.run([[look("a"), ToolCall("send", call_id="s"), look("b")]])
+    assert ending(outcome) == (RunStatus.PAUSED, StopReason.APPROVAL_NEEDED, "send")
+    assert outcomes(h) == [(0, S.RUNNING), (0, S.SUCCEEDED), (1, S.AWAITING_APPROVAL)]
+    assert h.ran == ["ran a"]
+    assert [m.content for m in tool_messages(outcome)] == ["saw a"]  # the others are open
+    waiting = h.updates()[-1]
+    assert waiting.run_usage
+    assert waiting.run_usage.tool_calls == 1  # not counted until it runs
+    assert waiting.run_usage.wall_seconds == 2
+
+
+async def test_a_call_refused_by_the_rules_is_answered_and_the_batch_goes_on() -> None:
+    h = Harness(starts={"send": Started(Start.REFUSED, "Not allowed.")})
+    outcome = await h.run([[ToolCall("send"), look("b")], [Text("ok")]])
+    assert outcome.status is RunStatus.SUCCEEDED
+    assert [m.content for m in tool_messages(outcome)] == ["Not allowed.", "saw b"]
+    assert outcomes(h) == [(0, S.DENIED), (1, S.RUNNING), (1, S.SUCCEEDED)]
+    assert outcome.usage.tool_calls == 2  # or the model could ask for ever
+
+
+async def test_a_cancel_seen_when_a_call_starts_ends_the_run() -> None:
+    h = Harness(starts={"send": Started(Start.CANCELLED)})
+    outcome = await h.run([[ToolCall("send"), look()]])
+    assert outcome.status is RunStatus.CANCELLED
+    assert outcomes(h) == [(0, S.FAILED), (1, S.FAILED)]
+
+
+async def test_nobody_is_asked_about_a_call_that_cannot_run() -> None:
+    h = Harness(starts={"send": Started(Start.PAUSED), "nope": Started(Start.PAUSED)})
+    asked: list[str] = []
+
+    async def note(use: ToolUse) -> None:
+        asked.append(use.call.name)
+
+    h.hooks.on_pre_tool_use("note", note)
+    outcome = await h.run([[ToolCall("send", {"x": 1}), ToolCall("nope")], [Text("ok")]])
+    assert outcomes(h) == [(0, S.FAILED), (1, S.FAILED)]
+    assert (outcome.status, asked) == (RunStatus.SUCCEEDED, [])
+
+
+async def test_a_rerun_that_would_need_a_new_approval_is_not_made() -> None:
+    known = RecordedCall(S.RUNNING, 1, NONE, False)
+    h = Harness(starts={"look": Started(Start.REFUSED, "It would need approval.")})
+    outcome = await h.run([[Text("ok")]], progress=one_call(known, "look"))
+    assert (outcome.status, h.ran) == (RunStatus.SUCCEEDED, [])
+    [message] = tool_messages(outcome)
+    assert message.content.endswith("was not run again. It would need approval.")
+
+
+async def test_a_refused_retry_of_an_unsafe_call_stays_unknown() -> None:
+    h = Harness(starts={"send": Started(Start.REFUSED, "Not allowed.")})
+    outcome = await h.run([], progress=one_call(retried()))
+    assert outcome.status is RunStatus.NEEDS_ATTENTION
+    assert outcomes(h) == [(0, S.UNKNOWN)]
+
+
+@pytest.mark.parametrize("start", list(Start))
+async def test_a_hook_blocks_a_call_before_permissions_are_checked(start: Start) -> None:
+    """And without an objection, the permission check decides as if there were no hook."""
+    h = Harness(starts={"look": Started(start, "Refused.")})
+    watched: list[ToolResult] = []
+
+    async def block(use: ToolUse) -> Block | None:
+        return Block("bad\x00 q") if use.call.arguments["q"] == "bad" else None
+
+    async def watch(use: ToolUse, result: ToolResult) -> None:
+        watched.append(result)
+
+    h.hooks.on_pre_tool_use("policy", block)
+    h.hooks.on_post_tool_use("watch", watch)
+    outcome = await h.run([[look("bad"), look("good")], [Text("ok")]])
+    assert outcomes(h)[0] == (0, S.DENIED)
+    assert "Blocked by policy" in tool_messages(outcome)[0].content
+    assert "\x00" not in tool_messages(outcome)[0].content
+    assert h.ran == (["ran good"] if start is Start.STARTED else [])
+    assert [r.content for r in watched] == (["saw good"] if start is Start.STARTED else [])
+
+
+async def test_a_watching_hook_learns_of_failures_after_they_are_stored() -> None:
+    h = Harness()
+
+    async def watch(use: ToolUse, result: ToolResult) -> None:
+        h.timeline.append(f"told {result.error_code}")
+        raise RuntimeError("bug in the hook")
+
+    h.hooks.on_post_tool_use("watch", watch)
+    crash = Tool("crash", "C.", Args, h.crash, side_effect=SideEffect.NONE)
+    loop = AgentLoop(
+        ModelGateway(MockProvider([[ToolCall("crash")], [Text("ok")]])),
+        ToolExecutor(ToolRegistry([crash])),
+        hooks=h.hooks,
+    )
+    outcome = await loop.run(RUN_ID, [QUESTION], budget=Budget(), emit=h.emit)
+    assert outcome.status is RunStatus.SUCCEEDED
+    told = next(i for i, e in enumerate(h.timeline) if isinstance(e, str))
+    stored = h.timeline[told - 1]
+    assert isinstance(stored, ToolInvocationUpdated)
+    assert stored.status is S.FAILED
+    assert h.timeline[told] == "told internal_error"
+
+
+def insisting(h: Harness) -> list[Stopping]:
+    """A Stop hook that is never content. Returns what it is asked."""
+    asked: list[Stopping] = []
+
+    async def go_on(stopping: Stopping) -> Continue:
+        asked.append(stopping)
+        return Continue("Add a source.")
+
+    h.hooks.on_stop("sources", go_on)
+    return asked
+
+
+async def test_a_stop_hook_can_keep_the_run_going_three_times() -> None:
+    h = Harness()
+    asked = insisting(h)
+    provider = MockProvider([[Text(str(n))] for n in range(4)])
+    outcome = await h.run(provider)
+    assert (outcome.status, outcome.text) == (RunStatus.SUCCEEDED, "3")
+    assert [(s.answer, s.continuations) for s in asked] == [("0", 0), ("1", 1), ("2", 2)]
+    last = provider.requests[1].messages[-1]
+    assert isinstance(last, UserMessage)
+    assert last.content.endswith("Add a source.")
+    continued = [e.step_no for e in h.timeline if isinstance(e, RunContinued)]
+    assert continued == [1, 2, 3]
+
+
+async def test_the_count_of_the_stop_hook_survives_an_interruption() -> None:
+    responses = tuple(
+        recorded(content=str(n)).model_copy(update={"step_no": n, "finish_reason": "stop"})
+        for n in (1, 2, 3)
+    )
+    progress = Progress(
+        responses, {}, BudgetUsage(steps=3), continued={1: "Add a source.", 2: "Add a source."}
+    )
+    h = Harness()
+    asked = insisting(h)
+    provider = MockProvider([[Text("4")]])
+    outcome = await h.run(provider, progress=progress)
+    assert (outcome.status, outcome.text) == (RunStatus.SUCCEEDED, "4")
+    assert [(s.answer, s.continuations) for s in asked] == [("3", 2)]
+    roles = [m.role for m in provider.requests[0].messages]
+    assert roles == ["user", *["assistant", "user"] * 3]
+
+
+async def test_a_stop_hook_is_not_asked_if_the_run_cannot_go_on() -> None:
+    h = Harness()
+    asked = insisting(h)
+    outcome = await h.run([[Text("a")]], budget=Budget(max_steps=1))
+    assert (ending(outcome), asked) == ((RunStatus.SUCCEEDED, None, None), [])
+    outcome = await h.run([[Fail(ModelErrorKind.FATAL)]])
+    assert (outcome.status, asked) == (RunStatus.FAILED, [])

@@ -9,6 +9,7 @@ import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 import httpx2
@@ -36,6 +37,11 @@ SCRIPTS: dict[str, list[Turn]] = {
     "slow": [[step for i in range(25) for step in (Text(f"{i} "), Delay(0.02))]],
     "hang": [[Text("Wait"), Delay(600)]],
     "send": [[ToolCall("send"), ToolCall("look")], [Text("Done.")]],
+    "mail": [
+        [ToolCall("look"), ToolCall("mail", {"to": "ann"}), ToolCall("look")],
+        [Text("Mailed.")],
+    ],
+    "browse and mail": [[ToolCall("browse"), ToolCall("mail", {"to": "ann"})], [Text("Ok.")]],
     "refused": [[Fail(ModelErrorKind.FATAL, "secret provider message")]],
     "flood": [[Text("x" * 30_000 * 200, chunk_size=30_000)]],
 }
@@ -71,6 +77,10 @@ class NoArgs(ToolArgs):
     pass
 
 
+class MailArgs(ToolArgs):
+    to: str = ""
+
+
 async def look(args: NoArgs, ctx: ToolContext) -> str:
     return "seen"
 
@@ -79,11 +89,31 @@ async def send(args: NoArgs, ctx: ToolContext) -> str:
     raise RuntimeError("no answer from the other side")  # so its outcome is unknown
 
 
-def build_app(database_url: str, provider: ScriptedProvider, options: StreamOptions) -> FastAPI:
+async def mail(args: MailArgs, ctx: ToolContext) -> str:
+    return f"sent to {args.to}"
+
+
+def build_app(
+    database_url: str,
+    provider: ScriptedProvider,
+    options: StreamOptions,
+    approval_ttl: timedelta = timedelta(hours=1),
+) -> FastAPI:
     registry = ToolRegistry(
         [
-            Tool("look", "Look.", NoArgs, look, side_effect=SideEffect.NONE),
-            Tool("send", "Send.", NoArgs, send),
+            Tool(
+                "look",
+                "Look.",
+                NoArgs,
+                look,
+                side_effect=SideEffect.NONE,
+                data_egress=False,
+                untrusted_output=False,
+            ),
+            # Local, so that nobody is asked before it runs.
+            Tool("send", "Send.", NoArgs, send, side_effect=SideEffect.LOCAL),
+            Tool("browse", "Read a web page.", NoArgs, look, side_effect=SideEffect.NONE),
+            Tool("mail", "Send an e-mail.", MailArgs, mail, untrusted_output=False),
         ]
     )
     gateway = ModelGateway(provider, RetryPolicy(base_delay_s=0.0))
@@ -92,6 +122,7 @@ def build_app(database_url: str, provider: ScriptedProvider, options: StreamOpti
         AgentLoop(gateway, ToolExecutor(registry)),
         TOKENS,
         stream_options=options,
+        approval_ttl=approval_ttl,
         on_stop=provider.aclose,
     )
 
@@ -254,10 +285,12 @@ class Running:
 
 @asynccontextmanager
 async def running_server(
-    database_url: str, options: StreamOptions | None = None
+    database_url: str,
+    options: StreamOptions | None = None,
+    approval_ttl: timedelta = timedelta(hours=1),
 ) -> AsyncIterator[Running]:
     provider = ScriptedProvider()
-    app = build_app(database_url, provider, options or StreamOptions())
+    app = build_app(database_url, provider, options or StreamOptions(), approval_ttl)
     port = free_port()
     server = Server(app, "127.0.0.1", port)
     task = asyncio.create_task(server.serve())

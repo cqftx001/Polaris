@@ -85,6 +85,15 @@ class ModelResponseRecorded(DomainModel):
     run_usage: BudgetUsage | None = None
 
 
+class RunContinued(DomainModel):
+    """A Stop hook did not accept the answer of this step, so the model goes on."""
+
+    type: Literal["run_continued"] = "run_continued"
+    step_no: PositiveInt
+    message: str = Field(min_length=1)  # what the model is told
+    run_usage: BudgetUsage | None = None
+
+
 class ToolInvocationUpdated(DomainModel):
     type: Literal["tool_invocation"] = "tool_invocation"
     invocation_id: UUID
@@ -102,6 +111,7 @@ EventPayload = Annotated[
     | TextDelta
     | TextReset
     | ModelResponseRecorded
+    | RunContinued
     | ToolInvocationUpdated,
     Field(discriminator="type"),
 ]

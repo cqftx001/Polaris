@@ -340,11 +340,14 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
         "session_id": run["session_id"],
         "run_id": run_id,
         "invocation_id": run["needs_decision"][0]["invocation_id"],
+        "tool_name": "send",
     }
     bodies = {
         "/v1/sessions": {},
         "/v1/sessions/{session_id}/runs": {"content": "hello"},
         "/v1/runs/{run_id}/invocations/{invocation_id}/decision": {"decision": "retry"},
+        "/v1/runs/{run_id}/invocations/{invocation_id}/approval": {"decision": "approve"},
+        "/v1/permissions/{tool_name}": {"permission": "deny"},
     }
     found = []
     schema = server.app.openapi()["paths"]
@@ -352,9 +355,9 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
         if path.startswith("/v1"):
             for method in methods:
                 url = re.sub(r"\{(\w+)\}", lambda match: str(ids[match[1]]), path)
-                body = bodies[path] if method == "post" and path in bodies else None
+                body = bodies[path] if method in {"post", "put"} and path in bodies else None
                 found.append((method.upper(), url, body))
-    assert len(found) == 9
+    assert len(found) == 13
     return found
 
 
@@ -376,6 +379,8 @@ async def test_every_route_needs_a_valid_token(server: Running, api: Api) -> Non
 async def test_other_users_see_and_change_nothing(server: Running, api: Api) -> None:
     run_id = await api.ask("send")
     before = await api.wait(run_id, "needs_attention")
+    await api.call("PUT", "/v1/permissions/send", json={"permission": "ask"})
+    rules = await api.call("GET", "/v1/permissions")
     for method, url, body in await requests_to_every_route(server, run_id):
         answer = await server.bob.http.request(method, url, json=body)
         if url == "/v1/sessions":
@@ -383,6 +388,8 @@ async def test_other_users_see_and_change_nothing(server: Running, api: Api) -> 
             if method == "GET":
                 assert run_id not in answer.text
                 assert before["session_id"] not in answer.text
+        elif url.startswith("/v1/permissions"):  # Bob's own rules
+            assert answer.is_success
         else:
             assert answer.status_code == 404, (method, url)
             missing = re.sub(r"[0-9a-f-]{36}", str(uuid4()), url)
@@ -390,6 +397,7 @@ async def test_other_users_see_and_change_nothing(server: Running, api: Api) -> 
                 answer.json()
             )
     assert await api.call("GET", f"/v1/runs/{run_id}") == before
+    assert await api.call("GET", "/v1/permissions") == rules
 
 
 # --- input and errors ---

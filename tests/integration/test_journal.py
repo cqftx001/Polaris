@@ -49,6 +49,8 @@ from polaris.model.gateway import ModelGateway
 from polaris.model.mock import EmitUsage, Fail, MockProvider, Text, Turn
 from polaris.model.mock import ToolCall as ScriptedCall
 from polaris.model.types import ModelErrorKind
+from polaris.security.permissions import Permission
+from polaris.security.rules import Rules
 from polaris.tools.executor import ToolExecutor
 from polaris.tools.registry import (
     SideEffect,
@@ -58,6 +60,7 @@ from polaris.tools.registry import (
     ToolOutput,
     ToolRegistry,
 )
+from tests.integration.writing import ALLOWED, Writer
 
 pytestmark = pytest.mark.integration
 
@@ -66,7 +69,7 @@ QUESTION: list[Message] = [
     SystemMessage(content="Be brief."),
     UserMessage(content="B+ 树是什么 🌲"),
 ]
-NO_TOOLS = ToolRegistry()
+NO_TOOLS = ALLOWED
 
 
 class Args(ToolArgs):
@@ -259,7 +262,7 @@ async def test_every_event_type_round_trips(journal: Journal) -> None:
             from_status=RunStatus.RUNNING, to_status=RunStatus.FAILED, reason="budget:steps"
         ),
     ]
-    await journal.sink(run_id, NO_TOOLS)(*payloads)
+    await Writer(journal, run_id, NO_TOOLS)(*payloads)
 
     events = await journal.events_after(run_id, seq=3, user_id=USER)
     assert [e.payload for e in events] == payloads
@@ -272,7 +275,7 @@ async def test_a_response_needs_exactly_one_matching_invocation_per_call(
     journal: Journal,
 ) -> None:
     run_id = await new_run(journal)
-    emit = journal.sink(run_id, NO_TOOLS)
+    emit = Writer(journal, run_id, NO_TOOLS)
     before = await stored(journal, run_id)
     second = ToolCall(id="c2", name="look")
     pending = update(run_id, InvocationStatus.PENDING)
@@ -292,10 +295,12 @@ async def test_a_response_needs_exactly_one_matching_invocation_per_call(
 
 async def test_a_run_cannot_change_the_invocation_of_another(journal: Journal) -> None:
     victim, other = await new_run(journal), await new_run(journal)
-    await journal.sink(victim, NO_TOOLS)(response(CALL), update(victim, InvocationStatus.PENDING))
+    await Writer(journal, victim, NO_TOOLS)(
+        response(CALL), update(victim, InvocationStatus.PENDING)
+    )
     before = await stored(journal, victim)
     with pytest.raises(JournalError):
-        await journal.sink(other, NO_TOOLS)(update(victim, InvocationStatus.RUNNING))
+        await Writer(journal, other, NO_TOOLS)(update(victim, InvocationStatus.RUNNING))
     assert await stored(journal, victim) == before
 
 
@@ -309,7 +314,7 @@ async def test_a_failure_in_the_middle_stores_nothing(journal: Journal, bad: str
         "illegal": update(run_id, InvocationStatus.SUCCEEDED),
     }[bad]
     with pytest.raises((IntegrityError, JournalError)):
-        await journal.sink(run_id, NO_TOOLS)(
+        await Writer(journal, run_id, NO_TOOLS)(
             TextDelta(step_no=1, text="x"),
             response(CALL).model_copy(update={"run_usage": BudgetUsage(steps=1)}),
             update(run_id, InvocationStatus.PENDING),
@@ -320,7 +325,7 @@ async def test_a_failure_in_the_middle_stores_nothing(journal: Journal, bad: str
 
 async def test_concurrent_writers_get_gapless_numbers(journal: Journal) -> None:
     run_id = await new_run(journal)
-    emit = journal.sink(run_id, NO_TOOLS)
+    emit = Writer(journal, run_id, NO_TOOLS)
 
     async def write(n: int) -> None:
         await emit(TextDelta(step_no=1, text=f"{n}a"), TextDelta(step_no=1, text=f"{n}b"))
@@ -345,7 +350,7 @@ async def test_unusable_numbers_in_tool_data_do_not_break_the_write(journal: Jou
     result = ToolResult(
         call_id="c1", name="look", status="ok", content="", data={"x": float("nan")}
     )
-    await journal.sink(run_id, NO_TOOLS)(
+    await Writer(journal, run_id, NO_TOOLS)(
         response(CALL),
         update(run_id, InvocationStatus.PENDING),
         update(run_id, InvocationStatus.RUNNING),
@@ -478,7 +483,7 @@ async def test_a_stale_status_change_is_rejected(journal: Journal) -> None:
     run_id = await new_run(journal)
     stale = RunStatusChanged(from_status=RunStatus.QUEUED, to_status=RunStatus.FAILED)
     with pytest.raises(JournalError):
-        await journal.sink(run_id, NO_TOOLS)(stale)
+        await Writer(journal, run_id, NO_TOOLS)(stale)
 
 
 @pytest.mark.parametrize("status", [RunStatus.QUEUED, RunStatus.CANCELLED])
@@ -487,7 +492,7 @@ async def test_a_run_that_is_not_running_takes_no_events(
 ) -> None:
     run_id = await new_run(journal, status)
     with pytest.raises(JournalError):
-        await journal.sink(run_id, NO_TOOLS)(TextDelta(step_no=1, text="late"))
+        await Writer(journal, run_id, NO_TOOLS)(TextDelta(step_no=1, text="late"))
 
 
 S = InvocationStatus
@@ -501,14 +506,15 @@ S = InvocationStatus
         [S.RUNNING, S.AWAITING_APPROVAL],
         [S.RUNNING, S.SUCCEEDED, S.RUNNING],
         [S.FAILED, S.RUNNING],
-        [S.AWAITING_APPROVAL, S.DENIED, S.RUNNING],
+        [S.DENIED, S.RUNNING],
+        [S.AWAITING_APPROVAL, S.DENIED],  # only the user can answer, not the loop
     ],
 )
 async def test_illegal_invocation_transitions_are_rejected(
     journal: Journal, path: list[InvocationStatus]
 ) -> None:
     run_id = await new_run(journal)
-    emit = journal.sink(run_id, NO_TOOLS)
+    emit = Writer(journal, run_id, NO_TOOLS)
     await emit(response(CALL), *(update(run_id, s) for s in [S.PENDING, *path[:-1]]))
     before = await stored(journal, run_id)
     with pytest.raises(JournalError):
@@ -529,7 +535,7 @@ async def test_the_version_increases_with_every_change(journal: Journal) -> None
     versions.append(await version())
     assert await journal.request_cancel(run_id, user_id=USER)
     versions.append(await version())
-    await journal.sink(run_id, NO_TOOLS)(
+    await Writer(journal, run_id, NO_TOOLS)(
         response().model_copy(update={"run_usage": BudgetUsage(steps=1)})
     )
     versions.append(await version())
@@ -599,10 +605,19 @@ async def test_stored_state_matches_the_outcome_of_a_run(journal: Journal) -> No
 
     tools = ToolRegistry(
         [
-            Tool("look", "Look.", Args, look, side_effect=SideEffect.NONE, data_egress=False),
+            Tool(
+                "look",
+                "Look.",
+                Args,
+                look,
+                side_effect=SideEffect.NONE,
+                data_egress=False,
+                untrusted_output=False,
+            ),
             Tool("send", "Send.", Args, send),
         ]
     )
+    await Rules(journal._engine).set("send", Permission.ALLOW, user_id=USER)
     run_id, outcome = await run_agent(
         journal,
         [
@@ -644,14 +659,14 @@ async def test_stored_state_matches_the_outcome_of_a_run(journal: Journal) -> No
     ]
     assert [(i.status, i.attempts) for i in invocations] == [
         (S.SUCCEEDED, 1),
-        (S.FAILED, 1),
+        (S.FAILED, 0),  # there is no such tool, so it never started
         (S.UNKNOWN, 1),
         (S.FAILED, 0),
     ]
     assert [i.arguments for i in invocations] == [{"q": "树"}, {"a": 2, "b": 1}, {}, {}]
     assert invocations[2].args_hash == invocations[3].args_hash != invocations[0].args_hash
     assert all(i.finished_at for i in invocations)
-    assert [i.started_at is None for i in invocations] == [False, False, False, True]
+    assert [i.started_at is None for i in invocations] == [False, True, False, True]
 
 
 async def test_the_intent_and_usage_are_stored_before_the_tool_runs(journal: Journal) -> None:
@@ -681,7 +696,7 @@ async def test_deleting_a_run_deletes_everything_about_it(
     journal: Journal, engine: AsyncEngine
 ) -> None:
     run_id = await new_run(journal)
-    await journal.sink(run_id, NO_TOOLS)(response(CALL), update(run_id, S.PENDING))
+    await Writer(journal, run_id, NO_TOOLS)(response(CALL), update(run_id, S.PENDING))
     async with engine.begin() as conn:
         await conn.execute(text("DELETE FROM runs WHERE id = :id"), {"id": run_id})
         for table in ("run_events", "steps", "tool_invocations"):

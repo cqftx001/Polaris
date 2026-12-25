@@ -33,14 +33,16 @@ from polaris.core.events import (
     EventPayload,
     InvocationStatus,
     ModelResponseRecorded,
+    RunContinued,
     RunStatus,
     RunStatusChanged,
     TextDelta,
     TextReset,
     ToolInvocationUpdated,
 )
-from polaris.core.messages import AssistantMessage, Message, ToolCall, ToolResult
+from polaris.core.messages import AssistantMessage, Message, ToolCall, ToolResult, UserMessage
 from polaris.core.text import storable
+from polaris.ext.hooks import MAX_CONTINUATIONS, Hooks, Stopping, ToolUse
 from polaris.model.gateway import IncompleteResponse, ModelGateway, ModelResponse
 from polaris.model.types import (
     GatewayEvent,
@@ -73,6 +75,24 @@ def invocation_id(run_id: UUID, step_no: int, call_index: int) -> UUID:
     return uuid5(INVOCATION_NAMESPACE, f"{run_id}:{step_no}:{call_index}")
 
 
+def continue_message(text: str) -> UserMessage:
+    """How the model is told that a Stop hook did not accept its answer."""
+    return UserMessage(content=f"[Automatic check, not written by the user] {text}")
+
+
+class Start(StrEnum):
+    STARTED = "started"  # the call is RUNNING: execute it now
+    REFUSED = "refused"
+    PAUSED = "paused"  # the call waits for the user's approval, and so does the run
+    CANCELLED = "cancelled"  # the user has cancelled the run
+
+
+@dataclass(frozen=True)
+class Started:
+    start: Start
+    message: str = ""  # why it was refused
+
+
 class EventSink(Protocol):
     async def __call__(self, *payloads: EventPayload) -> None:
         """Record the payloads in order. Payloads passed together belong in one transaction.
@@ -81,6 +101,20 @@ class EventSink(Protocol):
         a write: the loop waits for it to finish first. Only cancelling the asyncio
         task (worker shutdown) can, and only for events other than streamed text.
         Payloads hold no characters that JSON or PostgreSQL cannot store.
+        """
+        ...
+
+    async def start_call(
+        self,
+        call: ToolCall,
+        running: ToolInvocationUpdated,
+        waiting: ToolInvocationUpdated | None,
+    ) -> Started:
+        """Check the permission for ``call`` and record what follows from it (§6.3).
+
+        The only way to get a call to RUNNING, and so to its execution. Check and record
+        are one transaction. If the call needs an approval it does not have, that stores
+        ``waiting`` and pauses the run. Without ``waiting`` the call is refused instead.
         """
         ...
 
@@ -97,6 +131,7 @@ class StopReason(StrEnum):
     OUTPUT_TRUNCATED = "output_truncated"  # the response hit the output token limit
     CONTENT_FILTERED = "content_filtered"
     UNEXPECTED_FINISH = "unexpected_finish"  # detail: the provider's finish reason
+    APPROVAL_NEEDED = "approval_needed"  # detail: the tool name. The run is PAUSED
     # Set by the worker: the run kept failing without getting any further.
     RECOVERY_FAILED = "recovery_failed"
 
@@ -105,6 +140,7 @@ class StopReason(StrEnum):
 class RunOutcome:
     status: RunStatus
     reason: StopReason | None  # None only for SUCCEEDED
+    # If PAUSED, ``messages`` ends with calls that have no answer yet.
     detail: str | None
     text: str  # the answer; if the final response was cut off, the part that arrived
     messages: tuple[Message, ...]  # the input messages plus everything this run added
@@ -142,6 +178,7 @@ class Progress:
     responses: tuple[ModelResponseRecorded, ...] = ()
     calls: Mapping[tuple[int, int], RecordedCall] = field(default_factory=dict)
     usage: BudgetUsage = field(default_factory=BudgetUsage)
+    continued: Mapping[int, str] = field(default_factory=dict)  # by step: Stop hook messages
     partial_text: bool = False  # text of the step after ``responses`` was streamed
 
 
@@ -175,6 +212,8 @@ class _Run:
     # final status, so a crash never leaves a run that is half stopped.
     closing: list[ToolInvocationUpdated] = field(default_factory=list)
     last_call: str | None = None
+    continuations: int = 0
+    tool_ran: bool = False  # the current call reached its tool
     streak: int = 0  # consecutive calls identical to last_call, itself included
 
     def __post_init__(self) -> None:
@@ -220,12 +259,14 @@ class AgentLoop:
         *,
         pricing: Pricing | None = None,
         repeats: RepeatPolicy | None = None,
+        hooks: Hooks | None = None,
         clock: Callable[[], float] = time.monotonic,
     ):
         self._gateway = gateway
         self._executor = executor
         self._pricing = pricing
         self._repeats = repeats or RepeatPolicy()
+        self._hooks = hooks or Hooks()
         self._clock = clock
 
     @property
@@ -248,6 +289,9 @@ class AgentLoop:
         running tool finishes, and the run ends CANCELLED. Cancelling the asyncio
         task instead (worker shutdown) propagates and emits nothing, so the run
         stays RUNNING in the journal and recovery can pick it up.
+
+        If a tool call needs an approval, the run is PAUSED and this returns. To go on,
+        call it again with the progress, as after an interruption.
 
         The caller moves the run to RUNNING; the loop emits the final status. An
         exception from the sink, or a bug, propagates without a final status.
@@ -275,6 +319,8 @@ class AgentLoop:
             messages=tuple(run.messages),
             usage=run.current_usage(),
         )
+        if outcome.status is RunStatus.PAUSED:
+            return outcome  # start_call has stored it
         await emit(
             *run.closing,
             RunStatusChanged(
@@ -291,7 +337,9 @@ class AgentLoop:
         cancelled = run.cancel.is_set()
         for recorded in run.progress.responses:
             finished, stop = await self._finish_step(run, recorded)
-            if finished:  # only the final status was missing
+            if finished and stop is None and await self._goes_on(run, recorded):
+                continue
+            if finished:  # e.g. only the final status was missing
                 return _CANCELLED if cancelled else stop  # §14.2
         restarted = run.progress.partial_text
         while True:
@@ -323,8 +371,30 @@ class AgentLoop:
                 ),
             )
             finished, stop = await self._finish_step(run, recorded)
-            if finished:
+            if finished and (stop or not await self._goes_on(run, recorded)):
                 return stop
+
+    async def _goes_on(self, run: _Run, answered: ModelResponseRecorded) -> bool:
+        """The model has answered. Let the Stop hooks decide whether that is enough.
+
+        They are not asked if the run could not go on anyway: then the answer stands.
+        """
+        text = run.progress.continued.get(answered.step_no)
+        if text is None:
+            if run.continuations >= MAX_CONTINUATIONS or run.stop_before_step():
+                return False
+            wanted = await self._hooks.stop(
+                Stopping(run.run_id, answered.content, run.continuations)
+            )
+            if wanted is None:
+                return False
+            text = storable(wanted)
+            await run.emit(
+                RunContinued(step_no=answered.step_no, message=text, run_usage=run.current_usage())
+            )
+        run.continuations += 1
+        run.messages.append(continue_message(text))
+        return True
 
     async def _finish_step(
         self, run: _Run, response: ModelResponseRecorded
@@ -382,8 +452,12 @@ class AgentLoop:
     async def _run_tools(
         self, run: _Run, step_no: int, calls: tuple[ToolCall, ...], stop: _Stop | None
     ) -> _Stop | None:
-        """Answer every call. With ``stop`` already set, none of them is executed."""
+        """Answer every call. With ``stop`` already set, none of them is executed.
+
+        If a call needs an approval, it and the ones after it stay as they are.
+        """
         for index, call in enumerate(calls):
+            run.tool_ran = False
             known = run.progress.calls.get((step_no, index))
             if known and known.status in _FINISHED:
                 assert known.result is not None  # the journal stores both together
@@ -395,13 +469,21 @@ class AgentLoop:
                     stop = _CANCELLED  # §14.2: cancelling wins over an unknown outcome here
                 elif stop is None and known.status is InvocationStatus.PENDING:
                     stop = run.stop_before_step()  # the user has already been asked
-                result = await self._run_again(run, step_no, index, call, known, stop)
+                result, stop = await self._run_again(run, step_no, index, call, known, stop)
             else:
                 stop = stop or run.stop_before_tool()
                 if stop is None and known and known.status is InvocationStatus.AWAITING_APPROVAL:
                     raise RuntimeError(f"{call.name} still needs approval, so the run cannot go on")
                 if stop is None and run.count_repeat(call) > self._repeats.stop_after:
                     stop = _Stop(RunStatus.FAILED, StopReason.REPEATED_CALLS, call.name)
+                if stop is None and run.streak <= self._repeats.refuse_after:
+                    admitted = await self._admit(run, step_no, index, call)
+                    if isinstance(admitted, _Stop):
+                        stop = admitted
+                        if stop.status is RunStatus.PAUSED:
+                            return stop
+                    else:
+                        result = admitted or await self._execute(run, step_no, index, call)
                 if stop is not None:
                     result = _refused(
                         call,
@@ -416,9 +498,6 @@ class AgentLoop:
                         "the earlier results, try different arguments or another tool, or "
                         "answer now.",
                     )
-                else:
-                    run.usage = run.usage.add(tool_calls=1)
-                    result = await self._execute(run, step_no, index, call)
 
             run.messages.append(result.to_message())
             if result.error_code == ToolErrorCode.OUTCOME_UNKNOWN:
@@ -432,10 +511,43 @@ class AgentLoop:
                 await run.emit(update)
             else:
                 run.closing.append(update)
+            if run.tool_ran:
+                await self._hooks.post_tool_use(_use(run, step_no, index, call), result)
         return stop
 
+    async def _admit(
+        self, run: _Run, step_no: int, index: int, call: ToolCall, *, again: bool = False
+    ) -> ToolResult | _Stop | None:
+        """Everything that decides whether a call may run. None: execute it now.
+
+        ``again``: it was started before, so it counts as a tool call already, and the
+        run does not pause for it.
+        """
+        before = run.usage
+        if not again:
+            run.usage = before.add(tool_calls=1)
+        if error := self._executor.check(call):
+            return error
+        if objection := await self._hooks.pre_tool_use(_use(run, step_no, index, call)):
+            return _denied(call, objection)
+        running = _update(run, step_no, index, call, InvocationStatus.RUNNING)
+        run.usage = before
+        # The hooks may have taken a while.
+        if stop := run.stop_before_step() if again else run.stop_before_tool():
+            return stop
+        waiting = _update(run, step_no, index, call, InvocationStatus.AWAITING_APPROVAL)
+        started = await run.emit.start_call(call, running, None if again else waiting)
+        match started.start:
+            case Start.PAUSED:
+                return _Stop(RunStatus.PAUSED, StopReason.APPROVAL_NEEDED, call.name)
+            case Start.CANCELLED:
+                return _CANCELLED
+        if not again:
+            run.usage = before.add(tool_calls=1)
+        return None if started.start is Start.STARTED else _denied(call, started.message)
+
     async def _execute(self, run: _Run, step_no: int, index: int, call: ToolCall) -> ToolResult:
-        await run.emit(_update(run, step_no, index, call, InvocationStatus.RUNNING))
+        run.tool_ran = True
         ctx = ToolContext(run.run_id, invocation_id(run.run_id, step_no, index))
         return await self._executor.execute(call, ctx)
 
@@ -447,7 +559,7 @@ class AgentLoop:
         call: ToolCall,
         known: RecordedCall,
         stop: _Stop | None,
-    ) -> ToolResult:
+    ) -> tuple[ToolResult, _Stop | None]:
         """Deal with a call that was started before and has no result (§6.2).
 
         Either the process died while it was running. Then it is executed again, with the
@@ -466,28 +578,31 @@ class AgentLoop:
         if not chosen:
             repeatable = not tool.failure_is_ambiguous if tool else harmless
             if not repeatable or not (harmless or known.retry_safe):
-                return _refused(
-                    call,
-                    ToolErrorCode.OUTCOME_UNKNOWN,
-                    "The process stopped while the tool was running. "
-                    "It may already have taken effect.",
-                )
-        stop = stop or run.stop_before_step()
-        if stop is None and tool and (chosen or known.attempts <= tool.max_reruns):
-            result = await self._execute(run, step_no, index, call)
-            if result.error_code != ToolErrorCode.INVALID_ARGUMENTS:  # so the tool did run
+                message = "The process stopped while the tool was running. "
+                message += "It may already have taken effect."
+                return _refused(call, ToolErrorCode.OUTCOME_UNKNOWN, message), stop
+        over = stop or run.stop_before_step()
+        why = ""
+        if over is None and tool and (chosen or known.attempts <= tool.max_reruns):
+            admitted = await self._admit(run, step_no, index, call, again=True)
+            if isinstance(admitted, _Stop):
+                stop = admitted if admitted is _CANCELLED else stop
+            elif admitted:
+                why = f" {admitted.content}"
+            else:
+                result = await self._execute(run, step_no, index, call)
                 if result.error_code == ToolErrorCode.TOOL_FAILED and not harmless:
                     # It vouches for this attempt only.
                     note = " An earlier attempt may already have taken effect."
                     result = result.model_copy(update={"content": result.content + note})
-                return result
+                return result, stop
         message = f"The tool was started {known.attempts} time(s) without a known result"
-        message += " and was not run again."
+        message += f" and was not run again.{why}"
         if harmless:
-            return _refused(call, ToolErrorCode.INTERRUPTED, message)
+            return _refused(call, ToolErrorCode.INTERRUPTED, message), stop
         message += " It may already have taken effect. Check before calling it again."
         code = ToolErrorCode.OUTCOME_UNKNOWN if chosen else ToolErrorCode.INTERRUPTED
-        return _refused(call, code, message)
+        return _refused(call, code, message), stop
 
 
 async def _finish_write(write: Coroutine[Any, Any, None]) -> None:
@@ -558,6 +673,14 @@ def _refused(call: ToolCall, code: ToolErrorCode, message: str) -> ToolResult:
     return ToolResult(
         call_id=call.id, name=call.name, status="error", content=message, error_code=code.value
     )
+
+
+def _denied(call: ToolCall, message: str) -> ToolResult:
+    return ToolResult(call_id=call.id, name=call.name, status="denied", content=storable(message))
+
+
+def _use(run: _Run, step_no: int, index: int, call: ToolCall) -> ToolUse:
+    return ToolUse(run.run_id, invocation_id(run.run_id, step_no, index), call)
 
 
 def _status(result: ToolResult) -> InvocationStatus:

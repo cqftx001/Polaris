@@ -13,7 +13,6 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from polaris.core import journal as journal_module
 from polaris.core import worker as worker_module
 from polaris.core.budget import Budget, BudgetUsage
 from polaris.core.events import (
@@ -33,6 +32,7 @@ from polaris.model.types import Finish, ModelEvent, ModelRequest
 from polaris.model.types import TextDelta as ModelText
 from polaris.tools.executor import ToolExecutor
 from polaris.tools.registry import SideEffect, Tool, ToolArgs, ToolContext, ToolRegistry
+from tests.integration.writing import Writer
 
 pytestmark = pytest.mark.integration
 
@@ -80,7 +80,7 @@ class Setup:
 
         self.tools = ToolRegistry(
             [
-                Tool("send", "Send.", Args, send),
+                Tool("send", "Send.", Args, send, side_effect=SideEffect.LOCAL),
                 Tool("look", "Look.", Args, look, side_effect=SideEffect.NONE),
             ]
         )
@@ -124,7 +124,7 @@ class Setup:
                 status=status,
             )
 
-        await self.journal.sink(run_id, self.tools)(
+        await Writer(self.journal, run_id, self.tools)(
             ModelResponseRecorded(
                 step_no=1,
                 tool_calls=tuple(calls),
@@ -660,7 +660,7 @@ async def test_a_tool_result_counts_as_getting_further(setup: Setup) -> None:
     run_id = await setup.interrupted(S.RUNNING, tool="look")
     async with setup.engine.begin() as conn:
         await conn.execute(text("UPDATE runs SET resume_count = 4"))
-    await setup.journal.sink(run_id, setup.tools)(
+    await Writer(setup.journal, run_id, setup.tools)(
         ToolInvocationUpdated(
             invocation_id=invocation_id(run_id, 1, 0),
             step_no=1,
@@ -688,21 +688,6 @@ async def test_losing_the_lock_for_good_is_reported_as_such(setup: Setup) -> Non
         with pytest.raises(WorkerAlreadyRunning):
             await old
         await conn.invalidate()
-
-
-async def test_a_decision_works_for_a_call_without_a_result(
-    setup: Setup, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """T1.8 will use it for calls that await approval. These have no result yet."""
-    run_id = await setup.interrupted(S.AWAITING_APPROVAL)
-    await setup.journal.set_status(run_id, RunStatus.PAUSED)
-    waiting = journal_module._Waiting(S.AWAITING_APPROVAL, {S.DENIED: "Denied."})
-    monkeypatch.setitem(journal_module._DECISIONS, RunStatus.PAUSED, waiting)
-    call = invocation_id(run_id, 1, 0)
-    await setup.journal.decide(run_id, call, S.DENIED, user_id=USER)
-    [stored] = await setup.journal.invocations(run_id, user_id=None)
-    assert stored.result
-    assert (stored.status, stored.result.call_id) == (S.DENIED, "c0")
 
 
 async def test_a_worker_stops_its_runs_before_a_successor_starts_them(setup: Setup) -> None:
@@ -737,7 +722,7 @@ async def test_a_worker_that_was_taken_over_cannot_write(setup: Setup) -> None:
     run_id = await setup.interrupted(S.PENDING)
     journal = setup.journal
     assert await journal.claim_run(run_id, epoch=1) == 1
-    old = journal.sink(run_id, setup.tools, epoch=1)
+    old = Writer(journal, run_id, setup.tools, epoch=1)
     assert await journal.claim_run(run_id, epoch=2) == 2
     running = ToolInvocationUpdated(
         invocation_id=invocation_id(run_id, 1, 0),
@@ -753,7 +738,7 @@ async def test_a_worker_that_was_taken_over_cannot_write(setup: Setup) -> None:
     with pytest.raises(StaleWorker):
         await journal.abandon_run(run_id, "x", epoch=1)
     assert await setup.call_statuses(run_id) == [S.PENDING]
-    await journal.sink(run_id, setup.tools, epoch=2)(running)
+    await Writer(journal, run_id, setup.tools, epoch=2)(running)
 
 
 async def test_a_worker_stopped_while_it_waits_does_not_vouch_for_the_last_one(
@@ -817,4 +802,4 @@ async def test_a_call_that_never_started_cannot_have_an_unknown_outcome(setup: S
         status=S.UNKNOWN,
     )
     with pytest.raises(JournalError):
-        await setup.journal.sink(run_id, setup.tools)(unknown)
+        await Writer(setup.journal, run_id, setup.tools)(unknown)

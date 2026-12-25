@@ -33,6 +33,7 @@ from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from polaris.core.events import InvocationStatus, RunStatus
+from polaris.security.permissions import ApprovalStatus, AskReason, Permission
 
 metadata = MetaData(
     naming_convention={
@@ -46,7 +47,7 @@ metadata = MetaData(
 
 
 # The newest migration, which this code needs. A test compares it with migrations/.
-SCHEMA_REVISION = "0003"
+SCHEMA_REVISION = "0004"
 
 
 def create_engine(database_url: str) -> AsyncEngine:
@@ -175,6 +176,7 @@ steps = Table(
     Column("step_no", Integer, primary_key=True, autoincrement=False),
     Column("model_response_json", JSONB, nullable=False),
     Column("usage_json", JSONB, nullable=False),
+    Column("continue_message", Text),  # a Stop hook did not accept this answer
     _timestamp("created_at"),
 )
 
@@ -202,4 +204,33 @@ tool_invocations = Table(
     ),
     UniqueConstraint("run_id", "step_no", "call_index"),
     _one_of("status", InvocationStatus),
+)
+
+# One per invocation: what the user was asked, and what came of it.
+approvals = Table(
+    "approvals",
+    metadata,
+    Column(
+        "invocation_id", ForeignKey("tool_invocations.id", ondelete="CASCADE"), primary_key=True
+    ),
+    Column("args_hash", Text, nullable=False),  # it holds for these arguments only
+    Column("reason", Text, nullable=False),
+    Column("status", Text, nullable=False),
+    # While pending: until when the user can decide. Once approved: until when it can start.
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    _timestamp("created_at"),
+    Column("decided_at", DateTime(timezone=True)),
+    _one_of("status", ApprovalStatus),
+    _one_of("reason", AskReason),
+    Index("ix_approvals_pending", "expires_at", postgresql_where=text("status = 'pending'")),
+)
+
+permission_rules = Table(
+    "permission_rules",
+    metadata,
+    Column("user_id", Text, primary_key=True),
+    Column("tool_name", Text, primary_key=True),
+    Column("permission", Text, nullable=False),
+    _timestamp("updated_at"),
+    _one_of("permission", Permission),
 )

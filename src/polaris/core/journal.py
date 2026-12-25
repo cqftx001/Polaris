@@ -17,6 +17,7 @@ import logging
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -42,15 +43,23 @@ from polaris.core.events import (
     EventPayload,
     InvocationStatus,
     ModelResponseRecorded,
+    RunContinued,
     RunCreated,
     RunEvent,
     RunStatus,
     RunStatusChanged,
-    TextDelta,
-    TextReset,
     ToolInvocationUpdated,
 )
-from polaris.core.loop import EventSink, Progress, RecordedCall, StopReason, invocation_id
+from polaris.core.loop import (
+    EventSink,
+    Progress,
+    RecordedCall,
+    Start,
+    Started,
+    StopReason,
+    continue_message,
+    invocation_id,
+)
 from polaris.core.messages import (
     MESSAGE_LIST,
     AssistantMessage,
@@ -59,7 +68,18 @@ from polaris.core.messages import (
     ToolResult,
 )
 from polaris.core.text import storable
-from polaris.db import messages, run_events, runs, sessions, steps, tool_invocations
+from polaris.db import (
+    approvals,
+    messages,
+    run_events,
+    runs,
+    sessions,
+    steps,
+    tool_invocations,
+)
+from polaris.security import permissions
+from polaris.security.permissions import ApprovalStatus, AskReason, Permission
+from polaris.security.rules import rule_for
 from polaris.tools.executor import ToolErrorCode
 from polaris.tools.registry import SideEffect, ToolRegistry
 
@@ -85,9 +105,8 @@ _RUN_MOVES: Mapping[RunStatus, frozenset[RunStatus]] = {
 _INVOCATION_SOURCES: Mapping[InvocationStatus, frozenset[InvocationStatus]] = {
     InvocationStatus.AWAITING_APPROVAL: frozenset({InvocationStatus.PENDING}),
     # RUNNING again: recovery repeats a call that was interrupted (§6.2).
-    InvocationStatus.RUNNING: frozenset(
-        {InvocationStatus.PENDING, InvocationStatus.AWAITING_APPROVAL, InvocationStatus.RUNNING}
-    ),
+    # Not from AWAITING_APPROVAL: the user's approval makes it PENDING again first.
+    InvocationStatus.RUNNING: frozenset({InvocationStatus.PENDING, InvocationStatus.RUNNING}),
     InvocationStatus.SUCCEEDED: frozenset({InvocationStatus.RUNNING}),
     # PENDING: the user chose to run it again, and that did not happen.
     InvocationStatus.UNKNOWN: frozenset({InvocationStatus.RUNNING, InvocationStatus.PENDING}),
@@ -155,6 +174,16 @@ class InvocationRecord(DomainModel):
     finished_at: AwareDatetime | None
 
 
+class PendingApproval(DomainModel):
+    """A call the user has to approve before it can run."""
+
+    invocation_id: UUID
+    tool_name: str
+    arguments: dict[str, JsonValue]
+    reason: AskReason
+    expires_at: AwareDatetime  # then it counts as denied
+
+
 @dataclass(frozen=True)
 class _Waiting:
     """What a waiting run waits for, and the user's options with their default note."""
@@ -163,7 +192,6 @@ class _Waiting:
     options: Mapping[InvocationStatus, str]
 
 
-# Approvals (T1.8) add PAUSED runs with AWAITING_APPROVAL calls here.
 _DECISIONS: Mapping[RunStatus, _Waiting] = {
     RunStatus.NEEDS_ATTENTION: _Waiting(
         InvocationStatus.UNKNOWN,
@@ -172,7 +200,14 @@ _DECISIONS: Mapping[RunStatus, _Waiting] = {
             InvocationStatus.FAILED: "The user confirmed that the call did not take effect.",
             InvocationStatus.PENDING: "",
         },
-    )
+    ),
+    RunStatus.PAUSED: _Waiting(
+        InvocationStatus.AWAITING_APPROVAL,
+        {
+            InvocationStatus.PENDING: "",
+            InvocationStatus.DENIED: "The user did not allow this call.",
+        },
+    ),
 }
 
 
@@ -201,8 +236,16 @@ class Journal:
     It must not fail or block. It can be called without anything having changed.
     """
 
-    def __init__(self, engine: AsyncEngine, on_write: Callable[[UUID], None] | None = None):
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        on_write: Callable[[UUID], None] | None = None,
+        *,
+        approval_ttl: timedelta = timedelta(hours=24),
+    ):
+        """``approval_ttl``: how long the user can decide, and then how long a yes holds."""
         self._engine = engine
+        self._approval_ttl = approval_ttl
         self._on_write = on_write
         # Shares the connections. For single queries, which need no BEGIN and ROLLBACK.
         self._autocommit = engine.execution_options(isolation_level="AUTOCOMMIT")
@@ -323,63 +366,139 @@ class Journal:
         *,
         user_id: str,
         note: str = "",
+        about: InvocationStatus = InvocationStatus.UNKNOWN,
     ) -> RunStatus:
         """Store the user's decision about a call the run is waiting for (§14.2).
 
-        For a call with an unknown outcome: SUCCEEDED (it took effect), FAILED (it did
-        not), or PENDING (run it again). ``note`` is shown to the model as the result.
-        The run goes back to QUEUED, unless another call still needs a decision. The
-        caller then gives it to the worker.
+        ``about`` says which question the user has answered, so that an answer to the one
+        can never count for the other:
+
+        - UNKNOWN, a call with an unknown outcome: SUCCEEDED (it took effect), FAILED (it
+          did not), or PENDING (run it again, which approves it too).
+        - AWAITING_APPROVAL: PENDING (approved, so it can run) or DENIED.
+
+        ``note`` is shown to the model with the result. The run goes back to QUEUED, unless
+        another call still needs a decision. The caller then gives it to the worker.
         """
         async with self.writing(run_id) as conn:
             current = await _lock_run(conn, run_id, user_id)
             waiting = _DECISIONS.get(current)
-            if waiting is None or decision not in waiting.options:
+            if waiting is None or waiting.on is not about or decision not in waiting.options:
                 raise JournalError(f"run {run_id} is {current} and cannot take {decision}")
-            table = tool_invocations.c
-            open_calls = (
-                (
-                    await conn.execute(
-                        _calls_with_response().where(
-                            table.run_id == run_id, table.status == waiting.on
-                        )
-                    )
+            if about is InvocationStatus.AWAITING_APPROVAL:
+                await self._answer_approval(conn, run_id, invocation, decision)
+            text = waiting.options[decision]
+            if decision is InvocationStatus.DENIED:
+                text += f" They said: {storable(note)}" if note else ""
+            else:
+                text = storable(note) or text
+            status = await _settle(conn, run_id, current, about, invocation, decision, text)
+            if about is InvocationStatus.UNKNOWN and decision is InvocationStatus.PENDING:
+                await self._save_approval(
+                    conn, invocation, AskReason.RETRY, ApprovalStatus.APPROVED
                 )
-                .mappings()
-                .all()
+            return status
+
+    async def expire_approvals(self) -> list[UUID]:
+        """Deny the calls that nobody decided about in time (§14.2).
+
+        Returns the runs that can go on, for the worker. Safe to call at any time, also
+        by several processes: each approval is checked again under the lock of its run.
+        """
+        overdue = (approvals.c.status == ApprovalStatus.PENDING) & (
+            approvals.c.expires_at <= func.clock_timestamp()
+        )
+        query = (
+            select(tool_invocations.c.run_id, approvals.c.invocation_id)
+            .join_from(approvals, tool_invocations)
+            .where(overdue)
+            .order_by(approvals.c.expires_at)
+        )
+        async with self._engine.connect() as conn:
+            found = (await conn.execute(query)).all()
+        ready = []
+        for run_id, invocation in found:
+            try:
+                if await self._expire(run_id, invocation, overdue) is RunStatus.QUEUED:
+                    ready.append(run_id)
+            except JournalError:  # must not keep the others waiting
+                logger.exception("could not expire the approval of invocation %s", invocation)
+        return ready
+
+    async def _expire(
+        self, run_id: UUID, invocation: UUID, overdue: ColumnElement[bool]
+    ) -> RunStatus | None:
+        async with self.writing(run_id) as conn:
+            current = await _lock_run(conn, run_id)
+            expired = await conn.execute(
+                update(approvals)
+                .where(approvals.c.invocation_id == invocation, overdue)
+                .values(status=ApprovalStatus.EXPIRED)
             )
-            row = next((row for row in open_calls if row["id"] == invocation), None)
-            if row is None:
-                raise JournalError(f"invocation {invocation} is not waiting for a decision")
-            result = None
-            if decision is not InvocationStatus.PENDING:
-                ok = decision is InvocationStatus.SUCCEEDED
-                text = storable(note) or waiting.options[decision]
-                result = ToolResult(
-                    call_id=_call_id(row),
-                    name=row["tool_name"],
-                    status="ok" if ok else "error",
-                    content=text,
-                    error_code=None if ok else ToolErrorCode.TOOL_FAILED,
-                )
-            await conn.execute(
-                update(tool_invocations)
-                .where(table.id == invocation)
-                .values(
-                    status=decision,
-                    result_json=_json(result) if result else null(),
-                    finished_at=func.now() if result else None,
-                )
+            if expired.rowcount == 0:
+                return None  # decided or cancelled in the meantime
+            return await _settle(
+                conn,
+                run_id,
+                current,
+                InvocationStatus.AWAITING_APPROVAL,
+                invocation,
+                InvocationStatus.DENIED,
+                "The user did not answer the request for approval in time.",
             )
-            events: list[EventPayload] = [_invocation_event(row, decision, result)]
-            if len(open_calls) == 1:
-                change = RunStatusChanged(from_status=current, to_status=RunStatus.QUEUED)
-                await _change_status(conn, run_id, current, change)
-                await _update_run(conn, run_id, resume_count=0)
-                events.append(change)
-                current = RunStatus.QUEUED
-            await _write_events(conn, run_id, events)
-            return current
+
+    async def _answer_approval(
+        self, conn: AsyncConnection, run_id: UUID, invocation: UUID, decision: InvocationStatus
+    ) -> None:
+        """Raises if there is nothing to approve, or it is too late."""
+        approved = decision is InvocationStatus.PENDING
+        now = func.clock_timestamp()
+        answered = await conn.execute(
+            update(approvals)
+            .where(
+                approvals.c.invocation_id == invocation,
+                approvals.c.status == ApprovalStatus.PENDING,
+                approvals.c.expires_at > now,
+                exists().where(
+                    tool_invocations.c.id == approvals.c.invocation_id,
+                    tool_invocations.c.run_id == run_id,
+                    # What the user has seen is what the approval was asked for.
+                    tool_invocations.c.args_hash == approvals.c.args_hash,
+                ),
+            )
+            .values(
+                status=ApprovalStatus.APPROVED if approved else ApprovalStatus.DENIED,
+                decided_at=now,
+                expires_at=now + self._approval_ttl if approved else approvals.c.expires_at,
+            )
+        )
+        if answered.rowcount != 1:
+            raise JournalError(f"invocation {invocation} has no approval to decide, or it expired")
+
+    async def _save_approval(
+        self,
+        conn: AsyncConnection,
+        invocation: UUID,
+        reason: AskReason,
+        status: ApprovalStatus,
+    ) -> None:
+        """For the arguments stored with the invocation. Replaces an earlier approval."""
+        now = func.clock_timestamp()
+        values = {
+            "args_hash": select(tool_invocations.c.args_hash)
+            .where(tool_invocations.c.id == invocation)
+            .scalar_subquery(),
+            "reason": reason,
+            "status": status,
+            "expires_at": now + self._approval_ttl,
+            "created_at": now,
+            "decided_at": null() if status is ApprovalStatus.PENDING else now,
+        }
+        await conn.execute(
+            pg_insert(approvals)
+            .values(invocation_id=invocation, **values)
+            .on_conflict_do_update(index_elements=[approvals.c.invocation_id], set_=values)
+        )
 
     def sink(self, run_id: UUID, registry: ToolRegistry, *, epoch: int = 0) -> EventSink:
         """The sink to pass to ``AgentLoop.run``. The run must be RUNNING.
@@ -390,10 +509,72 @@ class Journal:
         ``registry`` supplies the declared side effects stored with each invocation.
         """
 
-        async def emit(*payloads: EventPayload) -> None:
-            await self._append(run_id, payloads, registry, epoch)
+        return _Sink(self, run_id, registry, epoch)
 
-        return emit
+    async def start_call(
+        self,
+        run_id: UUID,
+        call: ToolCall,
+        running: ToolInvocationUpdated,
+        waiting: ToolInvocationUpdated | None,
+        registry: ToolRegistry,
+        epoch: int,
+    ) -> Started:
+        """See ``EventSink.start_call``.
+
+        Holding the lock of the run, so its taint and its cancellation cannot change until
+        the call is recorded as started, refused or waiting.
+        """
+        tool = registry.get(call.name)
+        if tool is None:
+            raise JournalError(f"there is no tool {call.name}")
+        invocation = running.invocation_id
+        async with self.writing(run_id) as conn:
+            status = await _lock_run(conn, run_id, epoch=epoch)
+            if status is not RunStatus.RUNNING:
+                raise JournalError(f"run {run_id} is {status}, so it cannot start a call")
+            query = select(runs.c.user_id, runs.c.tainted, runs.c.cancel_requested)
+            run = (await conn.execute(query.where(runs.c.id == run_id))).one()
+            if run.cancel_requested:  # a pause now would last until the user cancels again
+                return Started(Start.CANCELLED)
+            rule = await rule_for(conn, run.user_id, call.name)
+            verdict = permissions.decide(tool, rule, tainted=run.tainted)
+            if verdict.permission is Permission.DENY:
+                return Started(Start.REFUSED, "The user's rules do not allow this tool.")
+            if verdict.permission is Permission.ASK:
+                assert verdict.reason is not None
+                arguments = _stored_arguments(call)
+                args_hash = content_hash(arguments)
+                approved = await _approval_state(conn, invocation, args_hash)
+                if approved is ApprovalStatus.EXPIRED:
+                    return Started(Start.REFUSED, "The approval expired before the call started.")
+                if approved is not ApprovalStatus.APPROVED:
+                    if waiting is None:
+                        return Started(Start.REFUSED, "It would need the user's approval again.")
+                    # The user must see what would run now.
+                    await conn.execute(
+                        update(tool_invocations)
+                        .where(tool_invocations.c.id == invocation)
+                        .values(args_json=arguments, args_hash=args_hash)
+                    )
+                    await _update_invocation(conn, run_id, waiting)
+                    await self._save_approval(
+                        conn, invocation, verdict.reason, ApprovalStatus.PENDING
+                    )
+                    change = RunStatusChanged(
+                        from_status=RunStatus.RUNNING,
+                        to_status=RunStatus.PAUSED,
+                        reason=f"{StopReason.APPROVAL_NEEDED}:{call.name}",
+                        run_usage=waiting.run_usage,
+                    )
+                    await _change_status(conn, run_id, status, change)
+                    await _update_usage(conn, run_id, waiting)
+                    await _write_events(conn, run_id, [waiting, change])
+                    return Started(Start.PAUSED)
+            await _update_invocation(conn, run_id, running)
+            await _update_usage(conn, run_id, running)
+            await _write_events(conn, run_id, [running])
+            return Started(Start.STARTED)
 
     async def _append(
         self, run_id: UUID, payloads: Sequence[EventPayload], registry: ToolRegistry, epoch: int
@@ -428,10 +609,20 @@ class Journal:
                                 "a PENDING invocation needs a tool call recorded just before it"
                             )
                         await _insert_invocation(conn, run_id, payload, call_or_none, registry)
+                    case ToolInvocationUpdated(
+                        status=InvocationStatus.RUNNING | InvocationStatus.AWAITING_APPROVAL
+                    ):
+                        raise JournalError("only start_call can start a call or ask about it")
                     case ToolInvocationUpdated():
-                        await _update_invocation(conn, run_id, payload)
+                        ran = await _update_invocation(conn, run_id, payload)
                         if payload.result is not None:
                             await _update_run(conn, run_id, resume_count=0)
+                            # Also if it failed: an error can quote what the tool has read.
+                            tool = registry.get(payload.tool_name)
+                            if ran and (tool is None or tool.untrusted_output):
+                                await _update_run(conn, run_id, tainted=True)
+                    case RunContinued():
+                        await _store_continuation(conn, run_id, payload)
                     case RunStatusChanged():
                         await _change_status(conn, run_id, status, payload)
                         status = payload.to_status
@@ -439,8 +630,7 @@ class Journal:
                         raise JournalError("runs are created with create_run")
                     case _:
                         pass  # streamed text lives only in the event log
-                if not isinstance(payload, TextDelta | TextReset) and payload.run_usage:
-                    await _update_run(conn, run_id, usage_json=_json(payload.run_usage))
+                await _update_usage(conn, run_id, payload)
             if calls:
                 raise JournalError("every tool call needs a PENDING invocation in the same write")
             await _write_events(conn, run_id, payloads)
@@ -513,6 +703,28 @@ class Journal:
         async with self._engine.connect() as conn:
             return list((await conn.execute(query.order_by(runs.c.created_at))).scalars())
 
+    async def pending_approvals(
+        self, run_id: UUID, *, user_id: str | None
+    ) -> list[PendingApproval]:
+        """What the user has to approve before the run can go on. Empty unless it is PAUSED."""
+        call = tool_invocations.c
+        query = (
+            select(
+                call.id.label("invocation_id"),
+                call.tool_name,
+                call.args_json.label("arguments"),
+                approvals.c.reason,
+                approvals.c.expires_at,
+            )
+            .join_from(tool_invocations, approvals)
+            .where(call.run_id == run_id, approvals.c.status == ApprovalStatus.PENDING)
+            .order_by(call.step_no, call.call_index)
+        )
+        async with self._engine.connect() as conn:
+            await _check_visible(conn, run_id, user_id)
+            rows = (await conn.execute(query)).mappings().all()
+        return [PendingApproval.model_validate(dict(row)) for row in rows]
+
     async def progress(self, run_id: UUID) -> Progress:
         """What the agent loop needs to continue the run (§6.1)."""
         event = run_events.c
@@ -528,6 +740,13 @@ class Journal:
         )
         async with self._engine.connect() as conn:
             partial = (await conn.execute(partial_text)).scalar_one()
+            continued = (
+                await conn.execute(
+                    select(steps.c.step_no, steps.c.continue_message).where(
+                        steps.c.run_id == run_id, steps.c.continue_message.is_not(None)
+                    )
+                )
+            ).all()
         return Progress(
             responses=tuple(await self.responses(run_id, user_id=None)),
             calls={
@@ -541,6 +760,7 @@ class Journal:
                 for i in await self.invocations(run_id, user_id=None)
             },
             usage=(await self.get_run(run_id, user_id=None)).usage,
+            continued={row.step_no: row.continue_message for row in continued},
             partial_text=partial,
         )
 
@@ -629,6 +849,29 @@ class Journal:
             )
             for row in rows
         ]
+
+
+class _Sink:
+    """What the agent loop of one run writes to."""
+
+    def __init__(self, journal: Journal, run_id: UUID, registry: ToolRegistry, epoch: int):
+        self._journal = journal
+        self._run_id = run_id
+        self._registry = registry
+        self._epoch = epoch
+
+    async def __call__(self, *payloads: EventPayload) -> None:
+        await self._journal._append(self._run_id, payloads, self._registry, self._epoch)
+
+    async def start_call(
+        self,
+        call: ToolCall,
+        running: ToolInvocationUpdated,
+        waiting: ToolInvocationUpdated | None,
+    ) -> Started:
+        return await self._journal.start_call(
+            self._run_id, call, running, waiting, self._registry, self._epoch
+        )
 
 
 async def insert_run(
@@ -770,6 +1013,100 @@ async def _update_run(conn: AsyncConnection, run_id: UUID, **values: Any) -> Non
     )
 
 
+def _stored_arguments(call: ToolCall) -> Any:
+    return storable(_json(call)["arguments"])
+
+
+async def _approval_state(
+    conn: AsyncConnection, invocation: UUID, args_hash: str
+) -> ApprovalStatus | None:
+    """What the approval is worth now, for these arguments. None if it is for others."""
+    query = select(
+        approvals.c.status, (approvals.c.expires_at <= func.clock_timestamp()).label("over")
+    ).where(approvals.c.invocation_id == invocation, approvals.c.args_hash == args_hash)
+    row = (await conn.execute(query)).one_or_none()
+    if row is None:
+        return None
+    if row.status != ApprovalStatus.APPROVED or not row.over:
+        return ApprovalStatus(row.status)
+    await conn.execute(
+        update(approvals)
+        .where(approvals.c.invocation_id == invocation)
+        .values(status=ApprovalStatus.EXPIRED)
+    )
+    return ApprovalStatus.EXPIRED
+
+
+async def _settle(
+    conn: AsyncConnection,
+    run_id: UUID,
+    current: RunStatus,
+    about: InvocationStatus,
+    invocation: UUID,
+    decision: InvocationStatus,
+    text: str,
+) -> RunStatus:
+    """Store what became of a call the run waits for. QUEUED if it was the last one."""
+    table = tool_invocations.c
+    query = _calls_with_response().where(table.run_id == run_id, table.status == about)
+    open_calls = (await conn.execute(query)).mappings().all()
+    row = next((row for row in open_calls if row["id"] == invocation), None)
+    if row is None:
+        raise JournalError(f"invocation {invocation} is not waiting for a decision")
+    result = None
+    if decision is InvocationStatus.DENIED:
+        result = ToolResult(
+            call_id=_call_id(row), name=row["tool_name"], status="denied", content=text
+        )
+    elif decision is not InvocationStatus.PENDING:
+        ok = decision is InvocationStatus.SUCCEEDED
+        result = ToolResult(
+            call_id=_call_id(row),
+            name=row["tool_name"],
+            status="ok" if ok else "error",
+            content=text,
+            error_code=None if ok else ToolErrorCode.TOOL_FAILED,
+        )
+    await conn.execute(
+        update(tool_invocations)
+        .where(table.id == invocation)
+        .values(
+            status=decision,
+            result_json=_json(result) if result else null(),
+            finished_at=func.now() if result else None,
+        )
+    )
+    events: list[EventPayload] = [_invocation_event(row, decision, result)]
+    if len(open_calls) == 1:
+        change = RunStatusChanged(from_status=current, to_status=RunStatus.QUEUED)
+        await _change_status(conn, run_id, current, change)
+        await _update_run(conn, run_id, resume_count=0)
+        events.append(change)
+        current = RunStatus.QUEUED
+    await _write_events(conn, run_id, events)
+    return current
+
+
+async def _update_usage(conn: AsyncConnection, run_id: UUID, payload: EventPayload) -> None:
+    usage = getattr(payload, "run_usage", None)
+    if usage is not None:
+        await _update_run(conn, run_id, usage_json=_json(usage))
+
+
+async def _store_continuation(conn: AsyncConnection, run_id: UUID, payload: RunContinued) -> None:
+    stored = await conn.execute(
+        update(steps)
+        .where(
+            steps.c.run_id == run_id,
+            steps.c.step_no == payload.step_no,
+            steps.c.continue_message.is_(None),
+        )
+        .values(continue_message=payload.message)
+    )
+    if stored.rowcount != 1:
+        raise JournalError(f"step {payload.step_no} is missing or was continued already")
+
+
 async def _insert_invocation(
     conn: AsyncConnection,
     run_id: UUID,
@@ -781,7 +1118,7 @@ async def _insert_invocation(
     if payload.invocation_id != expected or payload.tool_name != call.name:
         raise JournalError(f"invocation {payload.invocation_id} does not match its tool call")
     tool = registry.get(call.name)
-    arguments = storable(_json(call)["arguments"])
+    arguments = _stored_arguments(call)
     await conn.execute(
         insert(tool_invocations).values(
             id=payload.invocation_id,
@@ -833,6 +1170,14 @@ async def _close_calls(
         event = _invocation_event(row, status, result)
         await _update_invocation(conn, run_id, event)
         events.append(event)
+        await conn.execute(
+            update(approvals)
+            .where(
+                approvals.c.invocation_id == row["id"],
+                approvals.c.status == ApprovalStatus.PENDING,
+            )
+            .values(status=ApprovalStatus.CANCELLED)
+        )
     return events, uncertain
 
 
@@ -879,7 +1224,9 @@ async def _add_to_session(conn: AsyncConnection, run_id: UUID, change: RunStatus
 
 async def _produced_messages(conn: AsyncConnection, run_id: UUID) -> list[Message]:
     """The messages the run added to its input, as the agent loop had them."""
-    query = select(steps.c.step_no, steps.c.model_response_json).where(steps.c.run_id == run_id)
+    query = select(steps.c.step_no, steps.c.model_response_json, steps.c.continue_message).where(
+        steps.c.run_id == run_id
+    )
     responses = (await conn.execute(query.order_by(steps.c.step_no))).all()
     calls = tool_invocations.c
     answers = select(calls.step_no, calls.result_json).where(calls.run_id == run_id)
@@ -887,13 +1234,15 @@ async def _produced_messages(conn: AsyncConnection, run_id: UUID) -> list[Messag
     for step_no, result in await conn.execute(answers.order_by(calls.step_no, calls.call_index)):
         results.setdefault(step_no, []).append(ToolResult.model_validate(result))
     produced: list[Message] = []
-    for step_no, stored in responses:
+    for step_no, stored, continued in responses:
         response = ModelResponseRecorded.model_validate(stored)
         if response.content or response.tool_calls:
             produced.append(
                 AssistantMessage(content=response.content, tool_calls=response.tool_calls)
             )
         produced.extend(result.to_message() for result in results.get(step_no, []))
+        if continued is not None:
+            produced.append(continue_message(continued))
     return produced
 
 
@@ -912,7 +1261,8 @@ def _invocation_event(
 
 async def _update_invocation(
     conn: AsyncConnection, run_id: UUID, payload: ToolInvocationUpdated
-) -> None:
+) -> bool:
+    """Returns whether the tool was ever started."""
     values: dict[str, Any] = {"status": payload.status}
     if payload.status is InvocationStatus.RUNNING:
         values["attempts"] = tool_invocations.c.attempts + 1
@@ -931,8 +1281,11 @@ async def _update_invocation(
             tool_invocations.c.attempts >= int(payload.status is InvocationStatus.UNKNOWN),
         )
         .values(values)
+        .returning(tool_invocations.c.attempts)
     )
-    if updated.rowcount != 1:
+    attempts = updated.scalar_one_or_none()
+    if attempts is None:
         raise JournalError(
             f"invocation {payload.invocation_id} is missing or cannot become {payload.status}"
         )
+    return bool(attempts)

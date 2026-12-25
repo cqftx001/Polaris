@@ -16,7 +16,8 @@ wake-up would have to go through Redis (Plan.md §3).
 Events with an ``id`` are the run's events. Two others have none, because they are not
 stored and a client must not resume from them:
 
-- ``waiting``: the run needs the user (see ``action``). The stream stays open.
+- ``waiting``: the run needs the user (see ``action``). The stream stays open. For
+  ``approve`` it says which calls wait, for how long and why.
 - ``end``: the run has ended and there is nothing more to come.
 """
 
@@ -123,9 +124,15 @@ async def run_events(
                 return
             # The status is the one after the last event, so nothing has resolved it yet.
             if status in _ACTIONS and status is not announced:
-                announced = status
-                yield _format("waiting", json.dumps({"status": status, "action": _ACTIONS[status]}))
-                last_sent = clock()
+                waiting: dict[str, Any] = {"status": status, "action": _ACTIONS[status]}
+                if status is RunStatus.PAUSED:
+                    calls = await journal.pending_approvals(run_id, user_id=user_id)
+                    waiting["approvals"] = [call.model_dump(mode="json") for call in calls]
+                if waiting.get("approvals") != []:
+                    announced = status
+                    yield _format("waiting", json.dumps(waiting))
+                    last_sent = clock()
+                # Otherwise it was decided since the read above, which has woken us.
             try:
                 async with asyncio.timeout(options.poll_s):
                     await wake.wait()
