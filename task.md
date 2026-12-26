@@ -26,7 +26,7 @@
 | T2.5 | MCP Host：按配置和工具清单加载多个 server | ✅ | claude/project-thread-pnkg1o / #17 |
 | T2.6 | Docker 沙箱 `run_python` | ✅ | claude/project-thread-pnkg1o / #20 |
 | T2.7 | `save_note` + 带引用讲解 + E1 数据集 | 👀 第 1 部分已合并，第 2 部分未完成 | claude/project-thread-pnkg1o / #21 |
-| T2.8 | Ollama provider + 本地向量 | 👀 | claude/project-thread-pnkg1o |
+| T2.8 | Ollama provider + 本地向量 | ✅ | claude/project-thread-pnkg1o / #22 |
 | T2.9 | study MCP server（在 T2.5 之后做） | ✅ | claude/project-thread-pnkg1o / #18 |
 | T3.1 | 记忆表与 Repository | ⬜ | |
 | T3.2 | PreCompact 归档 + 每日汇总 | ⬜ | |
@@ -827,7 +827,7 @@
 - 被模型服务拒绝的 run 里搜索到的片段也算展示过，尽管模型没有看到它们。
 - 文档里的恶意文字可能诱导模型多存几条笔记；笔记不会外发，也没有工具会读回来，但目前看不出它来自读过不可信内容的 run。
 
-## T2.8 Ollama：本地向量和本地聊天 👀
+## T2.8 Ollama：本地向量和本地聊天 ✅
 
 比 Plan.md 的范围多了本地向量：百炼的向量模型没有免费额度，没有向量就不能上传文档。
 
