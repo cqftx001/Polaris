@@ -13,9 +13,10 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from sqlalchemy import text
 
+from polaris.core.budget import Budget
+from polaris.core.messages import UserMessage
 from polaris.model.mock import Text, ToolCall
 from polaris.observability import tracing
-from polaris.rag.citations import Citations
 from polaris.rag.retrieve import MAX_RESULTS
 from tests.integration.api_server import ALICE, SCRIPTS, Api, Running, running_server
 from tests.integration.test_search import gateway, upload
@@ -177,28 +178,53 @@ async def test_huge_numbers(server: Running) -> None:
     assert [citation.status for citation in found] == ["unknown"] * 3
 
 
-async def test_only_counts_are_traced(
+async def test_a_run_does_not_depend_on_the_check(
     server: Running, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    async def broken(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("secret address")
+
+    worker = server.service.worker
+    monkeypatch.setattr(worker._citations, "of_answer", broken)
+    for _ in range(2):
+        run = await answer(server, monkeypatch, "[c1]", search=False)
+        assert (run["status"], marks(run["citations"])) == ("succeeded", {"c1": "unknown"})
+        await worker._idle.wait()
+    messages = [r.getMessage() for r in caplog.records if "citations" in r.getMessage()]
+    assert messages == ["could not check the citations: OSError"] * 2
+
+
+async def test_subtasks_are_not_part_of_the_conversation(
+    server: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await upload(server, server.api, NOTES)
+    says = f"[c{(await chunk_ids(server, server.api))['事务']}]"
+    run = await answer(server, monkeypatch, says, search=False)
+    monkeypatch.setitem(SCRIPTS, "subtask", [[SEARCH], [Text(says)]])
+    subtask = uuid4()
+    await server.service.journal.create_run(
+        subtask,
+        [UserMessage(content="subtask")],
+        user_id=ALICE,
+        budget=Budget(),
+        session_id=UUID(run["session_id"]),
+        parent_ref="graph:1",
+    )
+    server.service.worker.submit(subtask)
+    done = await server.api.wait(str(subtask), "succeeded", "failed")
+    assert [citation["status"] for citation in done["citations"]] == ["valid"]
+    stored = await server.api.call("GET", f"/v1/sessions/{run['session_id']}/messages")
+    assert [c["status"] for m in stored["messages"] for c in m["citations"]] == ["unknown"]
+
+
+async def test_only_counts_are_traced(server: Running, monkeypatch: pytest.MonkeyPatch) -> None:
     await upload(server, server.api, NOTES)
     id_ = (await chunk_ids(server, server.api))["事务"]
     exporter = InMemorySpanExporter()
     provider = tracing.create_provider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     tracing.use(provider)
-    checks = 0
-    original = Citations.of_answer
-
-    async def flaky(self: Any, *args: Any, **kwargs: Any) -> Any:
-        nonlocal checks
-        checks += 1
-        if checks == broken:
-            raise OSError("the database is gone")
-        return await original(self, *args, **kwargs)
-
-    monkeypatch.setattr(Citations, "of_answer", flaky)
     try:
-        broken = 0
         await answer(server, monkeypatch, f"[c{id_}] [c998] [c999]")
         await server.service.worker._idle.wait()
         spans = exporter.get_finished_spans()

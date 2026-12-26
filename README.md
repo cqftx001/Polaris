@@ -106,7 +106,7 @@ returned in this conversation. `citations` in `GET /v1/runs/{id}`, and in each m
 
 - `valid`: with the document, headings, page and the beginning of the passage. Also after the
   document was deleted.
-- `unknown`: no such passage was shown before this answer. Do not trust that statement.
+- `unknown`: no search in this conversation had returned such a passage. Do not trust the statement.
 - `gone`: it was shown before Polaris kept what is needed to say more.
 
 This says where a statement is from, not that the passage supports it. The answer itself is not

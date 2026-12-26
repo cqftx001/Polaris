@@ -53,6 +53,20 @@ def test_marks(text: str, ids: list[int]) -> None:
         ("a stray ` here [c1]\n\nand one ` there [c2]", [1, 2]),
         ("a ` b `` c [c1]", [1]),
         ("```inline``` [c1]", [1]),
+        # Fences that begin on the line of a list item, or end with their quote.
+        ("1. ```sql\n   a[c5]\n   ```\n\nafter [c1]，[c999]", [1, 999]),
+        ("- ```\n  a[c5]\n  ```\nafter [c1]", [1]),
+        ("> ```\n> a[c5]\n\nafter [c1]", [1]),
+        # A code span ends with its list item, table cell or heading.
+        ("- the ` char [c1]\n- also ` here [c2]", [1, 2]),
+        ("| a | b |\n|---|---|\n| ` [c1] | ` [c2] |", [1, 2]),
+        ("# the ` char [c1]\nand ` here [c2]", [1, 2]),
+        # Not links, formulas or indented code.
+        ("text [c1]\n\n[c1]: notes.md\n[c2]: other.md", [1, 2]),
+        ("[c1](page 3) ![c2](x)", [1, 2]),
+        ("\\[c1\\]", []),
+        ("text\n\n    indented [c1]", [1]),
+        ("> " * 50 + "deep [c1]", [1]),
     ],
 )
 def test_code_has_no_marks(text: str, ids: list[int]) -> None:

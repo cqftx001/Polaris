@@ -17,7 +17,8 @@ import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from functools import cache
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -29,6 +30,9 @@ from polaris.core.events import InvocationStatus
 from polaris.db import runs, tool_invocations
 from polaris.tools.registry import SEARCH_TOOL
 
+if TYPE_CHECKING:
+    from markdown_it import MarkdownIt
+
 MAX_CITED = 200  # different passages in one text; what comes after them is not checked
 EXCERPT_CHARS = 200
 
@@ -36,7 +40,6 @@ EXCERPT_CHARS = 200
 # than any id has; a longer number is no mark.
 _NUMBER = r"[cC][0-9]{1,30}"
 _MARK = re.compile(rf"[\[【]\s*({_NUMBER}(?:[\s,，、;；]+{_NUMBER})*)\s*[\]】]")
-_FENCE = re.compile(r"[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})(.*)")
 
 
 class Shown(DomainModel):
@@ -134,45 +137,28 @@ def _excerpt(text: str) -> str:
 
 def _prose(text: str) -> Iterable[str]:
     """The text without code, in pieces."""
-    paragraph: list[str] = []
-    fence = ""
-    for line in text.splitlines():
-        marker = _FENCE.match(line)
-        if fence:
-            # It ends with at least as many of the same characters, and nothing after them.
-            if marker and marker[1].startswith(fence) and not marker[2].strip():
-                fence = ""
-        elif marker and not (marker[1][0] == "`" and "`" in marker[2]):
-            fence = marker[1]
-            yield from _without_code_spans("\n".join(paragraph))
-            paragraph = []
-        elif line.strip():
-            paragraph.append(line)
-        else:  # a code span ends with its paragraph
-            yield from _without_code_spans("\n".join(paragraph))
-            paragraph = []
-    yield from _without_code_spans("\n".join(paragraph))
+    if not _MARK.search(text):  # as in most answers
+        return
+    for token in _markdown().parse(text):
+        if token.type == "inline":
+            pieces = (
+                "\0" if part.type == "code_inline" else part.content or "\n"
+                for part in token.children or []
+            )
+            yield "".join(pieces)
 
 
-def _without_code_spans(paragraph: str) -> Iterable[str]:
-    """A span goes from some backticks to the next run of exactly as many."""
-    ticks = list(re.finditer("`+", paragraph))
-    following: dict[int, int] = {}  # length -> the next run with it
-    closing: list[int | None] = [None] * len(ticks)
-    for i in reversed(range(len(ticks))):
-        length = len(ticks[i][0])
-        closing[i] = following.get(length)
-        following[length] = i
-    start = i = 0
-    while i < len(ticks):
-        end = closing[i]
-        if end is None:
-            i += 1
-            continue
-        yield paragraph[start : ticks[i].start()]
-        start = ticks[end].end()
-        i = end + 1
-    yield paragraph[start:]
+@cache
+def _markdown() -> MarkdownIt:
+    """Finds code, and leaves everything else as it is. Indented text counts as text: a model
+    that means code writes a fence."""
+    from markdown_it import MarkdownIt
+
+    parser = MarkdownIt("commonmark", {"maxNesting": 200}).enable("table")
+    parser.disable(["reference", "code", "html_block"])
+    return parser.disable(
+        ["escape", "emphasis", "link", "image", "autolink", "html_inline", "entity"]
+    )
 
 
 class Citations:
@@ -203,7 +189,9 @@ class Citations:
         ids = {id_ for _, text in texts for id_ in cited(text)}
         if not ids:
             return [[] for _ in texts]
-        found = await self._shown(ids, runs.c.session_id == session_id, user_id)
+        # Subtasks (parent_ref) are not part of the conversation, and have no question in it.
+        of_session = and_(runs.c.session_id == session_id, runs.c.input_msg_id.is_not(None))
+        found = await self._shown(ids, of_session, user_id)
         return [
             check(
                 text,
