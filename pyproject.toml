@@ -73,7 +73,9 @@ select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "SIM", "RUF"]
 "src/polaris/rag/*" = ["RUF001"]  # Chinese punctuation is meant
 "src/polaris/security/untrusted.py" = ["RUF001"]  # so are lookalikes
 "eval/report.py" = ["RUF001"]  # a report in Chinese
-"eval/report_e2.py" = ["RUF001"]
+"eval/report_e[23].py" = ["RUF001"]
+"eval/e3.py" = ["RUF001"]  # where a Chinese sentence ends
+"eval/e3_groups.py" = ["ASYNC110"]  # polls the database, as a client would
 "tests/*" = ["ASYNC110", "RUF001"]  # tests poll the database, which has no event to wait for
 
 [tool.mypy]

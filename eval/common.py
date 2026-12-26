@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 import subprocess
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,7 @@ from psycopg import sql
 from sqlalchemy import make_url
 
 from polaris.config import load_settings
+from polaris.db import create_engine
 from polaris.model.connect import embedder_for, provider_for
 from polaris.model.embedding import (
     EmbeddingGateway,
@@ -25,6 +28,10 @@ from polaris.model.embedding import (
 )
 from polaris.model.gateway import ModelGateway
 from polaris.model.openai_compat import load_provider_config
+from polaris.rag.documents import Documents
+from polaris.rag.ingest import Ingester
+from polaris.rag.parsing import Format
+from polaris.rag.status import DocumentStatus
 
 ROOT = Path(__file__).parents[1]
 RUNS = ROOT / "eval" / "runs"
@@ -38,13 +45,23 @@ def sha256(data: bytes) -> str:
 def read(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
-    # Not splitlines: it also divides at characters that JSON leaves as they are.
-    return [json.loads(line) for line in path.read_text().split("\n") if line]
+    # Not splitlines: it also divides at characters that JSON leaves as they are. What comes after
+    # the last line is a row that a killed process has not written to its end.
+    return [json.loads(line) for line in path.read_bytes().split(b"\n")[:-1] if line]
 
 
 def append(path: Path, row: dict[str, Any]) -> None:
+    if path.exists() and not (data := path.read_bytes()).endswith(b"\n") and data:
+        write(path, data[: data.rfind(b"\n") + 1].decode())
     with path.open("a") as file:
         file.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def write(path: Path, text: str) -> None:
+    """All of it or nothing, also if the process is killed."""
+    new = path.with_name(path.name + ".new")
+    new.write_text(text)
+    new.replace(path)
 
 
 def settings(dataset: Path, prompts: dict[str, str]) -> dict[str, Any]:
@@ -71,7 +88,7 @@ def record(folder: Path, new: dict[str, Any]) -> None:
     path = folder / "config.json"
     if not path.exists():
         folder.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(new, indent=2, ensure_ascii=False) + "\n")
+        write(path, json.dumps(new, indent=2, ensure_ascii=False) + "\n")
         return
     old = json.loads(path.read_text())
     for name, model in new["models"].items():
@@ -86,7 +103,7 @@ def record(folder: Path, new: dict[str, Any]) -> None:
         old.setdefault("later_git_shas", [])
         if new["git_sha"] not in old["later_git_shas"]:
             old["later_git_shas"].append(new["git_sha"])
-    path.write_text(json.dumps(old, indent=2, ensure_ascii=False) + "\n")
+    write(path, json.dumps(old, indent=2, ensure_ascii=False) + "\n")
 
 
 def eval_database(name: str) -> str:
@@ -115,6 +132,36 @@ def check_owner(name: str, owner: str) -> None:
         found = conn.execute(query, [name]).fetchone()
     if not found or found[0] != owner:
         raise ValueError(f"the database {name} is not of this run: begin one with a new name")
+
+
+async def add_files(
+    database_url: str, files: Sequence[tuple[str, str, bytes]], embeddings: EmbeddingGateway
+) -> int:
+    """Markdown files with their owner and name. Those that are there already are left as they
+    are. Returns the number of chunks. Raises RuntimeError if one failed."""
+    engine = create_engine(database_url)
+    try:
+        documents = Documents(engine)
+        ids = [
+            (user, (await documents.add(data, user_id=user, title=name, format=Format.MARKDOWN))[0])
+            for user, name, data in files
+        ]
+        worker = asyncio.create_task(Ingester(documents, embeddings, scan_s=1.0).run())
+        try:
+            while True:
+                found = [await documents.get(added.id, user_id=user) for user, added in ids]
+                if failed := [d.title for d in found if d.status is DocumentStatus.FAILED]:
+                    raise RuntimeError(f"could not be read or embedded: {', '.join(failed)}")
+                if all(d.status is DocumentStatus.READY for d in found):
+                    return sum(d.chunks for d in found)
+                if worker.done():
+                    worker.result()
+                await asyncio.sleep(0.5)
+        finally:
+            worker.cancel()
+            await asyncio.wait({worker})
+    finally:
+        await engine.dispose()
 
 
 def embedding_gateway(*, cached: bool) -> EmbeddingGateway:
