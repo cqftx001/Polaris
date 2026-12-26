@@ -154,21 +154,17 @@ def _is_cut(heading: str) -> bool:
 
 _FRONT_MATTER = re.compile(r"\A---\n(.*?\n)---(?:\n|\Z)", re.DOTALL)
 _EMBEDDED_DATA = re.compile(r"(data:[\w.+/-]{1,100};base64,)[A-Za-z0-9+/=]+")
-_TAG = re.compile(r"<[^<>]*>")  # or a comment
+# Not every tag: text files are read as Markdown too, and there a reader sees them.
+_UNSEEN = re.compile(r"<!--.*?-->|<a\s[^<>]*>\s*</a>|</(?:details|div|p|center)\s*>", re.DOTALL)
+_MAX_UNSEEN_CHARS = 2000  # the pattern takes long for many comments that do not end
 
 
-def _shows_nothing(token: Any, following: list[Any]) -> bool:
+def _shows_nothing(kind: str, block: str) -> bool:
     """A line, a comment or an anchor. A chunk of these has only its headings to be embedded,
     so vector search ranks it first for questions that the heading fits, with nothing to read."""
-    if token.type == "html_block":
-        return not _TAG.sub("", token.content).strip()
-    if token.type == "paragraph_open":
-        return not any(
-            part.type == "image" or (part.type != "html_inline" and part.content.strip())
-            for inline in following
-            for part in inline.children
-        )
-    return bool(token.type == "hr")
+    if kind in {"html_block", "paragraph_open"} and len(block) <= _MAX_UNSEEN_CHARS:
+        return not _UNSEEN.sub("", block).strip()
+    return kind == "hr"
 
 
 def _markdown(data: bytes) -> Parsed:
@@ -205,7 +201,7 @@ def _markdown(data: bytes) -> Parsed:
             continue
         source = lines[token.map[0] : token.map[1]]
         block = "\n".join(source).strip("\n")
-        if not block.strip() or _shows_nothing(token, tokens[i + 1 : i + 2]):
+        if not block.strip() or _shows_nothing(token.type, block):
             continue
         table = token.type == "table_open"
         sections[-1].blocks.append(

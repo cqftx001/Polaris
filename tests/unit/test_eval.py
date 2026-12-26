@@ -206,3 +206,32 @@ def test_the_models_are_those_of_polaris_but_the_judge_is_another(
         e1._chat("POLARIS_JUDGE_MODEL")
     monkeypatch.setenv("POLARIS_JUDGE_MODEL", "judge")
     assert e1._chat("POLARIS_JUDGE_MODEL").model == "judge"
+
+
+def test_results_are_read_as_they_were_written(tmp_path: Path) -> None:
+    rows = [{"answer": "a\u2028b\u0085c\nd"}, {"answer": ""}]
+    for row in rows:
+        e1.append(tmp_path / "x.jsonl", row)
+    assert e1.read(tmp_path / "x.jsonl") == rows
+
+
+def test_a_run_does_not_mix_settings(tmp_path: Path) -> None:
+    index = {"chunks": 1, "chunks_sha256": "x"}
+    e1.record(tmp_path, index, embedding="e", answer="a")
+    e1.record(tmp_path, index, embedding="e", answer="a")
+    with pytest.raises(ValueError, match="index"):
+        e1.record(tmp_path, {**index, "chunks_sha256": "y"}, embedding="e")
+    with pytest.raises(ValueError, match="another embedding model"):
+        e1.record(tmp_path, index, embedding="f")
+    with pytest.raises(ValueError, match="judge must be another"):
+        e1.record(tmp_path, judge="a")
+    e1.record(tmp_path, judge="b")
+    config = json.loads((tmp_path / "config.json").read_text())
+    assert config["models"] == {"embedding": "e", "answer": "a", "judge": "b"}
+    assert config["index"] == index
+
+
+def test_p95_is_not_the_slowest_of_twenty() -> None:
+    rows = [searched("a", "hybrid", 1) | {"seconds": n / 100} for n in range(1, 21)]
+    report = render(CONFIG, QUESTIONS, rows, [], [], [])
+    assert row_of(report, "测试集", "混合")[-1] == "190 ms"

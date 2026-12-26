@@ -99,3 +99,23 @@ async def test_documents_without_vectors_stop_the_run(
         await e1.search(
             database, QUESTIONS, e1.Models(EmbeddingGateway(other)), tmp_path / "search.jsonl"
         )
+
+
+async def test_an_incomplete_index_is_not_used(new_database: Callable[..., str]) -> None:
+    database = new_database()
+    refused = ModelProviderError(ModelErrorKind.FATAL, "quota")
+    embeddings = EmbeddingGateway(MockEmbedder(None, refused), policy=RetryPolicy(max_attempts=1))
+    with pytest.raises(RuntimeError, match="could not be read or embedded"):
+        await e1.index(database, CORPUS, embeddings)
+    with pytest.raises(RuntimeError, match="not complete"):
+        await e1.indexed(database, CORPUS)
+
+    database = new_database()
+    with pytest.raises(RuntimeError, match="not complete"):
+        await e1.indexed(database, CORPUS)
+    await e1.index(database, CORPUS, EmbeddingGateway(MockEmbedder()))
+    first = await e1.indexed(database, CORPUS)
+    assert first["chunks"] == 2
+    assert await e1.indexed(database, CORPUS) == first
+    with pytest.raises(RuntimeError, match="not complete"):
+        await e1.indexed(database, ["a.md"])

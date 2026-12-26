@@ -21,23 +21,24 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
+from uuid import UUID
 
 import psycopg
 from alembic import command
 from alembic.config import Config
 from pydantic import ValidationError
-from sqlalchemy import make_url
+from sqlalchemy import make_url, select
 
 from eval.report import render
 from polaris.config import load_settings
 from polaris.core._base import DomainModel
 from polaris.core.messages import SystemMessage, UserMessage
-from polaris.db import create_engine
+from polaris.db import chunks, create_engine
 from polaris.model.connect import embedder_for, provider_for
 from polaris.model.embedding import (
     EmbeddingGateway,
@@ -164,6 +165,22 @@ async def index(database_url: str, corpus: dict[str, bytes], embeddings: Embeddi
         finally:
             worker.cancel()
             await asyncio.wait({worker})
+    finally:
+        await engine.dispose()
+
+
+async def indexed(database_url: str, names: Collection[str]) -> dict[str, Any]:
+    """What identifies the index. Raises RuntimeError if it does not have exactly these files."""
+    engine = create_engine(database_url)
+    try:
+        found = await Documents(engine).list_recent(user_id=USER, limit=len(names) + 1)
+        ready = [d.title for d in found if d.status is DocumentStatus.READY]
+        if sorted(ready) != sorted(names) or len(found) != len(ready):
+            raise RuntimeError("the index is not complete: run the step index again")
+        async with engine.connect() as conn:
+            rows = await conn.execute(select(chunks.c.headings, chunks.c.text))
+            texts = sorted(json.dumps([list(h), t], ensure_ascii=False) for h, t in rows)
+        return {"chunks": len(texts), "chunks_sha256": sha256("\n".join(texts).encode())}
     finally:
         await engine.dispose()
 
@@ -362,7 +379,10 @@ def sha256(data: bytes) -> str:
 
 
 def read(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    if not path.exists():
+        return []
+    # Not splitlines: it also divides at characters that JSON leaves as they are.
+    return [json.loads(line) for line in path.read_text().split("\n") if line]
 
 
 def append(path: Path, row: dict[str, Any]) -> None:
@@ -370,8 +390,28 @@ def append(path: Path, row: dict[str, Any]) -> None:
         file.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def configuration(**models: str | None) -> dict[str, Any]:
-    """What is needed to repeat a run."""
+def _sample_prompts() -> tuple[str, str]:
+    """Complete prompts for a made-up question, to notice a change of any part."""
+    question = Question(
+        id="x",
+        split="dev",
+        answerable=True,
+        category="x",
+        type="x",
+        language="en",
+        question="Q",
+        evidence=(),
+        sources=(),
+        key_points=("P",),
+    )
+    given = {"answer": "A", "passages": {"c1": "T"}}
+    hit = Hit(1, UUID(int=0), "D", ("H",), None, "T", 1.0)
+    return ANSWER_PROMPT + _question(question, [hit]), JUDGE_PROMPT + _case(question, given)
+
+
+def configuration(index: dict[str, Any] | None, **models: str | None) -> dict[str, Any]:
+    """What is needed to repeat a run. ``index``: from ``indexed``, None if a step has no use
+    for it."""
 
     def git(*args: str) -> str:
         return subprocess.run(
@@ -389,9 +429,10 @@ def configuration(**models: str | None) -> dict[str, Any]:
             "corpus_sha256": sha256((DATASET / "corpus.sha256").read_bytes()),
         },
         "prompts_sha256": {
-            "answer": sha256(ANSWER_PROMPT.encode()),
-            "judge": sha256(JUDGE_PROMPT.encode()),
+            name: sha256(prompt.encode())
+            for name, prompt in zip(("answer", "judge"), _sample_prompts(), strict=True)
         },
+        **({"index": index} if index else {}),
         "search": {
             "chunk_chars": MAX_CHARS,
             "overlap_chars": OVERLAP_CHARS,
@@ -404,10 +445,10 @@ def configuration(**models: str | None) -> dict[str, Any]:
     }
 
 
-def record(folder: Path, **models: str | None) -> None:
+def record(folder: Path, index: dict[str, Any] | None = None, **models: str | None) -> None:
     """Writes the configuration, or raises ValueError if the run was begun with another one."""
     path = folder / "config.json"
-    new = configuration(**models)
+    new = configuration(index, **models)
     if not path.exists():
         folder.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(new, indent=2, ensure_ascii=False) + "\n")
@@ -416,6 +457,8 @@ def record(folder: Path, **models: str | None) -> None:
     for name, model in models.items():
         if old["models"].setdefault(name, model) != model:
             raise ValueError(f"this run was begun with another {name} model: use a new name")
+    if (judge := old["models"].get("judge")) and judge == old["models"].get("answer"):
+        raise ValueError("the judge must be another model than the one that answered")
     ignored = {"started", "git_sha", "git_changes", "models"}
     if changed := [key for key in new if key not in ignored and old.get(key) != new[key]]:
         raise ValueError(f"this run was begun with other settings ({', '.join(changed)})")
@@ -490,6 +533,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def _index() -> dict[str, Any]:
+    lines = (DATASET / "corpus.sha256").read_text().splitlines()
+    return asyncio.run(indexed(eval_database(), [line.split("  ", 1)[1] for line in lines]))
+
+
 def _step(args: argparse.Namespace) -> None:
     questions = [q for q in load_questions() if args.split in ("all", q.split)][: args.limit]
     if args.step == "index":
@@ -501,11 +549,11 @@ def _step(args: argparse.Namespace) -> None:
     folder = RUNS / args.run
     if args.step == "search":
         embeddings = _embeddings(cached=False)  # so that the times are real
-        record(folder, embedding=embeddings.model)
+        record(folder, _index(), embedding=embeddings.model)
         asyncio.run(search(eval_database(), questions, Models(embeddings), folder / "search.jsonl"))
     elif args.step == "answer":
         embeddings, chat = _embeddings(cached=True), _chat()
-        record(folder, embedding=embeddings.model, answer=chat.model)
+        record(folder, _index(), embedding=embeddings.model, answer=chat.model)
         models = Models(embeddings, chat)
         out = folder / "answers.jsonl"
         asyncio.run(answer(eval_database(), questions, models, out, args.repeats))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from math import ceil
 from statistics import mean, median
 from typing import Any
 
@@ -163,7 +164,7 @@ def _answers(by_id: dict[str, Row], answers: Sequence[Row], judgements: Sequence
             known = [(row, v) for row, answerable, v in graded if answerable and v]
             unknown = [(row, v) for row, answerable, v in graded if not answerable and v]
             marks = [(row, s == "valid") for row, _, _ in graded for s in row["citations"].values()]
-            supported = [(row, ok) for row, v in known for ok in v["citations"].values()]
+            supported = [(row, ok) for row, v in known + unknown for ok in v["citations"].values()]
             points = [(row, ok) for row, v in known for ok in v["points"]]
             silent = [(row, not row["citations"]) for row, answerable, _ in graded if answerable]
             cells = [
@@ -256,4 +257,4 @@ def _spread(flags: Sequence[tuple[Row, bool]], repeats: Sequence[int]) -> str:
 
 
 def _p95(ordered: Sequence[float]) -> float:
-    return ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))]
+    return ordered[ceil(0.95 * len(ordered)) - 1]

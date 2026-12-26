@@ -375,5 +375,5 @@ uv run python -m eval.e1 report --run NAME                    # eval/reports/e1-
 ```
 
 It uses the models that Polaris is set up with. If a quota runs out, run the same step again later:
-it goes on where it stopped. Use the questions of `--split dev` to try out changes, and those of
+it goes on where it stopped. Only `index` starts from the beginning. Use the questions of `--split dev` to try out changes, and those of
 `test` only for a report.

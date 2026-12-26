@@ -60,7 +60,7 @@ def test_embedded_pictures_are_left_out() -> None:
 def test_what_a_reader_does_not_see_is_left_out() -> None:
     text = (
         '# One\n\ntext\n\n---\n\n<a id="x"></a><!-- topic: x -->\n<a id="y"></a>\n\n'
-        "<!-- a\n\ncomment -->\n\n# Two\n\n<!-- c --> seen\n\n<b>bold</b>\n\n"
+        "<!-- a -> b\n\ncomment -->\n\n</details>\n\n# Two\n\n<!-- c --> seen\n\n<b>bold</b>\n\n"
         "<details><summary>More</summary>\n\n![](a.png)\n\n`<a>`\n\n```\n---\n```\n"
     )
     parsed = parse(text.encode(), Format.MARKDOWN)
@@ -81,6 +81,12 @@ def test_what_a_reader_does_not_see_is_left_out() -> None:
         ),
     ]
     assert reason(b"<!-- only this -->\n", Format.MARKDOWN) is DocumentError.NO_TEXT
+
+
+def test_tags_that_a_reader_may_want_are_kept() -> None:
+    for block in ['<beans>\n  <bean id="ds" class="DataSource"/>\n</beans>', '<img alt="架构图">']:
+        [(_, _, blocks)] = outline(parse(f"配置：\n\n{block}\n".encode(), Format.MARKDOWN))
+        assert blocks == ["配置：", block]
 
 
 def test_pdf() -> None:
