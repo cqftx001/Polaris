@@ -441,7 +441,10 @@ async def in_order(
     engine: AsyncEngine, user: str, *calls: Callable[[], Awaitable[Any]]
 ) -> list[Any]:
     """All wait for the lock of the user, and get it in this order."""
-    waiting = text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+    waiting = text(
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+        "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+    )
     tasks: list[asyncio.Future[Any]] = []
     async with engine.begin() as holder, engine.connect() as watcher:
         await lock(holder, user)
