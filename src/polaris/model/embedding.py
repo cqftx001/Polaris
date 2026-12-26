@@ -53,9 +53,8 @@ class Embedder(Protocol):
     query_prefix: str  # what the model wants in front of a query, but not of a document
     max_texts: int  # in one request
     query_timeout_s: float  # with retries. Someone is waiting for the answer.
-    # Cosine similarities of two statements. From ``same_meaning`` on they say the same. From
-    # ``related_meaning`` on they may do so, and someone has to compare them.
-    same_meaning: float
+    # Two statements with at least this cosine similarity may say the same. Someone who
+    # understands them has to compare them.
     related_meaning: float
 
     async def embed(self, texts: Sequence[str]) -> Embedded:
@@ -110,8 +109,7 @@ class OpenAICompatEmbedder:
     query_prefix = ""
     max_texts = 10  # the limit of text-embedding-v4
     query_timeout_s = 5.0
-    same_meaning = 0.96  # not measured: those of qwen3-embedding:8b, see ollama
-    related_meaning = 0.7
+    related_meaning = 0.7  # not measured: that of qwen3-embedding:8b, see ollama
 
     def __init__(self, config: ProviderConfig, *, http_client: httpx2.AsyncClient | None = None):
         self.name = config.name
@@ -174,7 +172,6 @@ class EmbeddingGateway:
         self._no_cache_until = 0.0
         self.model = f"{embedder.model}@{DIMENSIONS}"
         self.query_timeout_s = embedder.query_timeout_s
-        self.same_meaning = embedder.same_meaning
         self.related_meaning = embedder.related_meaning
 
     async def embed(self, texts: Sequence[str], tokens: Sequence[int]) -> list[array[float]]:

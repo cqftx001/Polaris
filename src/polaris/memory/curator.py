@@ -20,7 +20,7 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import exists, func, select, true
+from sqlalchemy import and_, exists, func, select, true
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from polaris.context.tokens import estimate_tokens
@@ -161,7 +161,7 @@ class Curator:
     async def _add_vectors(self) -> None:
         if self._embeddings is None:
             return
-        current = memory_facts.c.superseded_by.is_(None) & memory_facts.c.deleted_at.is_(None)
+        current = and_(*self._facts.current)
         forgotten = memory_tombstones.c.fact_id == memory_facts.c.id
         for store, table, text, shown in (
             (self._episodes.set_vector, episodes, episodes.c.summary, true()),
@@ -203,7 +203,8 @@ class Curator:
                 return
         for (id_, user_id, _), vector in zip(found, vectors, strict=True):
             embedding = Embedding(self._embeddings.model, vector)
-            await store(id_, embedding, user_id=user_id)
+            if not await store(id_, embedding, user_id=user_id):
+                self._later.postpone(id_)  # it is gone. If not, do not go round in circles.
 
     # --- facts ---
 

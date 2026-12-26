@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
@@ -139,3 +139,31 @@ INSERT INTO messages (session_id, run_id, role, content_json) VALUES
     ('{_ID}8', '{_ID}2', 'user', '{_USER.format("two")}'),
     ('{_ID}9', '{_ID}5', 'user', '{_USER.format("three")}');
 """
+
+
+def test_retired_facts_do_not_come_back_with_a_downgrade(empty_schema: str) -> None:
+    config = alembic_config(empty_schema)
+    command.upgrade(config, "head")
+    engine = create_engine(empty_schema)
+    first, second, again, other = (uuid4() for _ in range(4))
+    with engine.begin() as conn:
+        for id_, content, successor, retired in (
+            (second, "b", None, True),
+            (first, "a", second, False),
+            (again, "b", None, False),  # learned once more
+            (other, "c", None, False),
+        ):
+            conn.execute(
+                text(
+                    "INSERT INTO memory_facts (id, user_id, kind, content, content_hash, version,"
+                    " source_episode_ids, tsv, superseded_by, retired_at) VALUES (:i, 'u', 'weak',"
+                    " :c, :c, 1, '{}', '', :s, CASE WHEN :r THEN now() END)"
+                ),
+                {"i": id_, "c": content, "s": successor, "r": retired},
+            )
+    query = text("SELECT id FROM memory_facts WHERE deleted_at IS NOT NULL")
+    command.downgrade(config, "0009")
+    with engine.connect() as conn:
+        assert set(conn.execute(query).scalars()) == {first, second}
+    command.upgrade(config, "head")
+    engine.dispose()

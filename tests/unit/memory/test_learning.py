@@ -56,7 +56,7 @@ def test_decisions() -> None:
 
     def read(*answer: tuple[int, str, int | None]) -> list[tuple[Action, int | None]]:
         items = [{"candidate": c, "action": a, "fact": f} for c, a, f in answer]
-        return read_decisions(json.dumps(items), [now, past], 3)
+        return read_decisions(json.dumps(items), [(now, frozenset({1, 2})), (past, frozenset({3}))])
 
     assert read((2, "delete", 3), (1, "add", 7)) == [(Action.ADD, None), (Action.DELETE, 3)]
     assert read((1, "noop", 1), (2, "skip", None)) == [(Action.NOOP, 1), (Action.SKIP, None)]
@@ -66,6 +66,7 @@ def test_decisions() -> None:
         [(1, "update", 1), (1, "add", None), skip],
         [(1, "update", 1), skip, (3, "add", None)],
         [(1, "update", 4), skip],
+        [(1, "update", 3), skip],  # that one is near the other candidate
         [(1, "update", 0), skip],
         [(1, "noop", None), skip],
         [(1, "delete", 1), skip],  # that the user prefers something deletes nothing
@@ -74,3 +75,16 @@ def test_decisions() -> None:
     ):
         with pytest.raises(ValueError):
             read(*answer)
+
+
+def test_no_guessing_what_a_type_means() -> None:
+    past = Candidate(kind=FactKind.WEAK, content="b", ended=True)
+    for answer in (
+        '[{"candidate": true, "action": "delete", "fact": 1}]',
+        '[{"candidate": 1, "action": "delete", "fact": true}]',
+        '[{"candidate": 1, "action": "delete", "fact": "1"}]',
+    ):
+        with pytest.raises(ValueError):
+            read_decisions(answer, [(past, frozenset({1}))])
+    with pytest.raises(ValueError):
+        read_candidates(json.dumps([{**GO, "ended": "yes"}]))

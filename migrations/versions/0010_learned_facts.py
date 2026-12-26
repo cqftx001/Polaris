@@ -37,8 +37,19 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Without the column a retired fact would be current again.
-    op.execute("UPDATE memory_facts SET deleted_at = retired_at WHERE deleted_at IS NULL")
+    # Without the column a retired fact would be current again. It goes with all its versions.
+    op.execute(
+        """
+        WITH RECURSIVE family AS (
+            SELECT id, retired_at FROM memory_facts WHERE retired_at IS NOT NULL
+            UNION ALL
+            SELECT old.id, family.retired_at
+            FROM memory_facts AS old JOIN family ON old.superseded_by = family.id
+        )
+        UPDATE memory_facts SET deleted_at = coalesce(deleted_at, family.retired_at)
+        FROM family WHERE memory_facts.id = family.id
+        """
+    )
     op.drop_index("uq_memory_facts_current", table_name="memory_facts")
     op.drop_column("memory_facts", "retired_at")
     op.create_index(

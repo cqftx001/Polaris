@@ -53,8 +53,7 @@ class OllamaEmbedder:
     query_timeout_s = 20.0  # the model may have to be loaded first
     # Measured with qwen3-embedding:8b on 26 pairs of short statements about a user (task.md,
     # T3.3): the same in other words 0.74 to 0.96, different ones 0.72 to 0.96. "First the
-    # result, then the reasons" and the reverse have 0.956. So a number alone decides little.
-    same_meaning = 0.96
+    # result, then the reasons" and the reverse have 0.956. So no number can tell them apart.
     related_meaning = 0.7
 
     def __init__(self, config: ProviderConfig, *, http_client: httpx2.AsyncClient | None = None):

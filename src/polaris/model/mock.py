@@ -135,7 +135,6 @@ class MockEmbedder:
     query_prefix = ""
     max_texts = 10
     query_timeout_s = 5.0
-    same_meaning = 0.96
     related_meaning = 0.7
 
     def __init__(self, *errors: ModelProviderError | None) -> None:

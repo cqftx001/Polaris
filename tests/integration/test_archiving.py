@@ -53,7 +53,7 @@ class Memory(Setup):
         super().__init__(engine)
         self.written: list[Turn] = []
         self.asked: list[str] = []
-        self.learned: list[Turn] = []
+        self.learned: list[Turn | Callable[[], Turn]] = []
         self.questions: list[str] = []
         self.pause_learning: Callable[[], Any] | None = None
         self.pause: Callable[[], Any] | None = None  # awaited during the call
@@ -93,7 +93,8 @@ class Memory(Setup):
             self.questions.append(request.messages[1].content)
             if self.pause_learning:
                 await self.pause_learning()
-            turn = self.learned.pop(0) if self.learned else [Text("[]")]
+            answer = self.learned.pop(0) if self.learned else [Text("[]")]
+            turn = answer() if callable(answer) else answer
             async for event in MockProvider([turn]).stream(request):
                 yield event
             return
@@ -280,9 +281,6 @@ async def test_all_at_once(memory: Memory) -> None:
             memory.curator.round(),
         )
         assert made[0] + made[1] <= 1
-        # Those who share an archiver, as in the server, do not pay twice.
-        assert len(memory.asked) <= 2
-        memory.asked.clear()
         [episode] = await memory.stored(session)
         ids = await memory.ids(session)
         assert (episode.first_msg_id, episode.last_msg_id) == (ids[0], ids[-1])
@@ -301,6 +299,14 @@ async def test_a_run_that_starts_meanwhile(memory: Memory) -> None:
     first, second = await memory.stored(session)
     ids = await memory.ids(session)
     assert [first.last_msg_id, second.first_msg_id] == ids[1:3]
+
+
+async def test_those_who_share_an_archiver_do_not_pay_twice(memory: Memory) -> None:
+    session = await memory.talk("one")
+    memory.pause = lambda: asyncio.sleep(0.05)
+    calls = (memory.archiver.archive(session, user_id=ANN) for _ in range(3))
+    assert sorted(await asyncio.gather(*calls)) == [0, 0, 1]
+    assert len(memory.asked) == 1
 
 
 async def test_the_hook_waits_for_all_parts(memory: Memory) -> None:
