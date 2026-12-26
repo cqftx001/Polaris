@@ -50,6 +50,10 @@ Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.
 - Result fields are snake_case in v2: `result.is_error`, `result.structured_content`.
 - v2 also has a high-level `mcp.Client`; Polaris uses `ClientSession` because T2.5 needs explicit control over tool listing and namespacing.
 - Checked by `tests/contract/test_mcp_contract.py`.
+- From the source (T2.5): `stdio_client` closes stdin, waits 2 s, then stops the process group (SIGTERM, 2 s, SIGKILL). It is shielded against anyio's cancellation but not against `task.cancel()`, so `ext/mcp_host` ends a connection with a `CancelScope`. If the server itself has died, its own children are not stopped, but their stdin is closed.
+- `ClientSession` tells nobody that the connection has ended unless a request is waiting; `ext/mcp_host/connection.py` watches the read stream. A crash before and after the server acted raises the same `ConnectionClosedError`.
+- `stdio_client` has no limit for the length of a line, and a line nested deeper than about 200 levels is dropped, so the request gets no answer.
+- mcp-server-fetch 2026.12.25 (MIT; the current version on PyPI on 2026-12-26) runs through `uvx`, in an environment of its own.
 
 **pgvector 0.8.7**
 - `CREATE EXTENSION vector`; column `vector(1024)`; `CREATE INDEX ... USING hnsw (e vector_cosine_ops)`; cosine distance operator `<=>`.
@@ -86,6 +90,7 @@ Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.
 | pyyaml | 6.0.5 | MIT | front matter of skills, only `safe_load` (T2.4; was already installed) |
 | reportlab (tests only) | 5.2.0 | BSD | generated PDF files |
 
+- jsonschema 4.26.0 (MIT), referencing 0.37.0 (MIT) and anyio 4.16.0 (MIT) are direct dependencies since T2.5; `mcp` had installed them already. jsonschema checks the arguments of MCP tools. With an empty `referencing.Registry` it never fetches a `$ref`.
 - PyMuPDF was left out because of its AGPL licence.
 - PDFium reports a wrong or missing password as error 4 and a damaged file as error 3. A word divided at the end of a line comes back with U+FFFE in place of the hyphen.
 - python-pptx sets `resolve_entities=False`, so external entities are not read. It does not limit the size of what it unpacks; `rag/parsing.py` checks that first.

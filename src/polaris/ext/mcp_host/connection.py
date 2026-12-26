@@ -139,25 +139,29 @@ class Connection:
         self._config = config
         self._session: ClientSession | None = None
         self._changed: frozenset[str] = frozenset()
-        self._scope = anyio.CancelScope()
+        self._scope: anyio.CancelScope | None = None  # needs a running event loop
+        self._stopped = False
 
     @property
     def state(self) -> ServerState:
         if self._session:
             return ServerState.READY
-        return ServerState.UNAVAILABLE if self.settled.is_set() else ServerState.STARTING
+        waiting = self.tools and not self.settled.is_set()
+        return ServerState.STARTING if waiting else ServerState.UNAVAILABLE
 
     def available(self, tool: str) -> bool:
         return self._session is not None and tool not in self._changed
 
     def stop(self) -> None:
         """``run`` ends once the process has. Cancelling its task could leave the process."""
-        self._scope.cancel()
+        self._stopped = True
+        if self._scope:
+            self._scope.cancel()
 
     async def run(self) -> None:
-        with self._scope:
+        with anyio.CancelScope() as self._scope:
             failures = 0
-            while True:
+            while not self._stopped:
                 began = time.monotonic()
                 try:
                     await self._serve()

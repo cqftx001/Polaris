@@ -69,7 +69,9 @@ class ServerConfig(_Model):
 
 
 class _ConfigFile(_Model):
-    servers: dict[Annotated[str, Field(pattern=f"^{SERVER_NAME}$", max_length=32)], ServerConfig]
+    servers: dict[
+        Annotated[str, Field(pattern=f"^{SERVER_NAME}$", max_length=32)], ServerConfig
+    ] = Field(default_factory=dict)
 
 
 class LockedTool(_Model):

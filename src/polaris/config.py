@@ -110,9 +110,9 @@ def _skills_dir(value: str | None) -> Path:
 
 
 def mcp_config_path(env: Mapping[str, str] | None = None) -> Path:
-    """The lock file is next to it."""
+    """The lock file is next to it. ``/dev/null`` is a way to have no servers."""
     value = (os.environ if env is None else env).get("POLARIS_MCP_CONFIG")
-    if value and not Path(value).is_file():
+    if value and (not Path(value).exists() or Path(value).is_dir()):
         raise ValueError("POLARIS_MCP_CONFIG is not a file")
     return Path(value or "config/mcp_servers.toml")
 

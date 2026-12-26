@@ -268,6 +268,14 @@ async def test_tools_that_are_not_locked_do_not_exist(setup: Setup) -> None:
         assert (await call(running, "mcp__test__removed")).error_code == "unavailable"
 
 
+async def test_a_server_without_locked_tools_is_not_started(setup: Setup) -> None:
+    setup.config.write_text(server())
+    async with setup.running() as running:
+        assert running.tools == []
+        assert running.status[0].state == ServerState.UNAVAILABLE
+    assert setup.pids == []
+
+
 async def test_servers_that_do_not_start_stop_nothing(
     setup: Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -65,7 +65,11 @@ class McpHost:
         for name, server in self._config.items():
             known = self._connections[name].tools
             if not known:
-                logger.warning("MCP server %s has no tools in the lock file: `make mcp-lock`", name)
+                logger.warning(
+                    "MCP server %s is not started, as the lock file has no tools of it: "
+                    "run `make mcp-lock`",
+                    name,
+                )
             for tool in server.tools.keys() - known.keys():
                 logger.warning("MCP server %s: configured tool %s is not locked", name, tool)
             for tool, locked in sorted(known.items()):
@@ -107,8 +111,9 @@ class McpHost:
     async def start(self) -> None:
         """Give the servers a moment, so that resumed runs can use them. None is required."""
         logging.getLogger("mcp.client.stdio").addFilter(_no_noise)
-        self._tasks = {asyncio.create_task(c.run()) for c in self._connections.values()}
-        waiting = [asyncio.create_task(c.settled.wait()) for c in self._connections.values()]
+        useful = [c for c in self._connections.values() if c.tools]
+        self._tasks = {asyncio.create_task(c.run()) for c in useful}
+        waiting = [asyncio.create_task(c.settled.wait()) for c in useful]
         if waiting:
             try:
                 await asyncio.wait(waiting, timeout=START_WAIT_S)

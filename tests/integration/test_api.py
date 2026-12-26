@@ -8,6 +8,7 @@ import os
 import re
 import sys
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -26,6 +27,7 @@ from polaris.core.journal import JournalError
 from polaris.core.loop import AgentLoop
 from polaris.core.messages import UserMessage
 from polaris.core.worker import WorkerAlreadyRunning
+from polaris.ext.mcp_host import lock
 from polaris.model.gateway import ModelGateway
 from polaris.rag.parsing import Format
 from polaris.tools.executor import ToolExecutor
@@ -39,6 +41,7 @@ from tests.integration.api_server import (
     running_server,
 )
 from tests.integration.conftest import alembic_config
+from tests.unit.ext.test_mcp_host import server as mcp_server
 
 pytestmark = pytest.mark.integration
 
@@ -367,7 +370,7 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
                 url = re.sub(r"\{(\w+)\}", lambda match: str(ids[match[1]]), path)
                 body = bodies[path] if method in {"post", "put"} and path in bodies else None
                 found.append((method.upper(), url, body))
-    assert len(found) == 19
+    assert len(found) == 20
     return found
 
 
@@ -405,6 +408,8 @@ async def test_other_users_see_and_change_nothing(server: Running, api: Api) -> 
             assert method == "POST" or answer.json() == {"documents": []}
         elif url == "/v1/skills":  # the same for everyone, and nobody's data
             assert (answer.status_code, answer.json()) == (200, {"skills": []})
+        elif url == "/v1/mcp/servers":  # the same
+            assert (answer.status_code, answer.json()) == (200, {"servers": []})
         elif url.startswith("/v1/permissions"):  # Bob's own rules
             assert answer.is_success
         else:
@@ -560,9 +565,12 @@ async def test_a_second_server_on_the_database_does_not_start(server: Running) -
     await server.api.wait(await server.api.ask("hello"), "succeeded")
 
 
-async def start_entry_point(database_url: str, port: int) -> asyncio.subprocess.Process:
+async def start_entry_point(
+    database_url: str, port: int, mcp_config: str = os.devnull
+) -> asyncio.subprocess.Process:
     env = {
         **os.environ,
+        "POLARIS_MCP_CONFIG": mcp_config,  # not the real one, whose server needs the network
         "POLARIS_DATABASE_URL": database_url,
         "POLARIS_PORT": str(port),
         "POLARIS_API_TOKENS": f"{ALICE}:{'a' * 32}",
@@ -575,9 +583,15 @@ async def start_entry_point(database_url: str, port: int) -> asyncio.subprocess.
     )
 
 
-async def test_the_real_entry_point(new_database: Callable[..., str]) -> None:
+async def test_the_real_entry_point(
+    new_database: Callable[..., str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MCP_TEST_DIR", str(tmp_path))
+    config = tmp_path / "mcp_servers.toml"
+    config.write_text(mcp_server())
+    await lock.update(config)
     port = free_port()
-    process = await start_entry_point(new_database(), port)
+    process = await start_entry_point(new_database(), port, str(config))
     api = Api(f"http://127.0.0.1:{port}")
     try:
         async with asyncio.timeout(20):
@@ -590,6 +604,8 @@ async def test_the_real_entry_point(new_database: Callable[..., str]) -> None:
         assert await api.session()
         # The skills of the repository, where the tests are started.
         assert len((await api.call("GET", "/v1/skills"))["skills"]) == 2
+        [test] = (await api.call("GET", "/v1/mcp/servers"))["servers"]
+        assert (test["name"], test["state"]) == ("test", "ready")
         process.terminate()
         _, output = await asyncio.wait_for(process.communicate(), 10)
     finally:
