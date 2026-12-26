@@ -384,6 +384,7 @@ class Journal:
         user_id: str,
         note: str = "",
         about: InvocationStatus = InvocationStatus.UNKNOWN,
+        attempt: int = 1,
     ) -> RunStatus:
         """Store the user's decision about a call the run is waiting for (§14.2).
 
@@ -393,6 +394,9 @@ class Journal:
         - UNKNOWN, a call with an unknown outcome: SUCCEEDED (it took effect), FAILED (it
           did not), or PENDING (run it again, which approves it too).
         - AWAITING_APPROVAL: PENDING (approved, so it can run) or DENIED.
+
+        ``attempt``: which execution of the call an UNKNOWN is about. The next one may have an
+        unknown outcome too, and a request that arrives twice must not decide about both.
 
         ``note`` is shown to the model with the result. The run goes back to QUEUED, unless
         another call still needs a decision. The caller then gives it to the worker.
@@ -404,6 +408,15 @@ class Journal:
                 raise JournalError(f"run {run_id} is {current} and cannot take {decision}")
             if about is InvocationStatus.AWAITING_APPROVAL:
                 await self._answer_approval(conn, run_id, invocation, decision)
+            else:
+                query = select(tool_invocations.c.attempts).where(
+                    tool_invocations.c.id == invocation, tool_invocations.c.run_id == run_id
+                )
+                if (now := (await conn.execute(query)).scalar_one_or_none()) != attempt:
+                    raise JournalError(
+                        f"invocation {invocation} waits for a decision about attempt {now}, "
+                        f"not {attempt}"
+                    )
             text = waiting.options[decision]
             if decision is InvocationStatus.DENIED:
                 text += f" They said: {storable(note)}" if note else ""

@@ -55,6 +55,7 @@ class OpenCall(DomainModel):
     tool_name: str
     arguments: dict[str, JsonValue]
     message: str  # what is known about it
+    attempt: int  # how often it was started: send it with the decision
 
 
 class Approval(DomainModel):
@@ -124,6 +125,9 @@ class Decision(DomainModel):
     """``succeeded``: the call took effect. ``failed``: it did not. ``retry``: run it again."""
 
     decision: Literal["succeeded", "failed", "retry"]
+    # Which attempt you have seen in ``needs_decision``. If the request arrives twice, the second
+    # one must not decide about the next attempt.
+    attempt: Annotated[int, Field(ge=1)] = 1
     note: str = Field(default="", max_length=4_000)  # shown to the model as the result
 
 

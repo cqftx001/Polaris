@@ -366,7 +366,7 @@ async def test_a_retry_after_an_unknown_outcome_is_an_approval(setup: Setup) -> 
     await setup.work(run_id, RunStatus.NEEDS_ATTENTION)
     assert setup.mailed == ["lost"] * 2
 
-    await setup.answer(run_id, pending, about=S.UNKNOWN)
+    await setup.answer(run_id, pending, about=S.UNKNOWN, attempt=2)
     await setup.rules.set("mail", Permission.DENY, user_id=ANN)
     await setup.work(run_id, RunStatus.NEEDS_ATTENTION)
     assert setup.mailed == ["lost"] * 2

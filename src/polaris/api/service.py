@@ -223,9 +223,16 @@ class Service:
         user_id: str,
         note: str,
         about: InvocationStatus,
+        attempt: int = 1,
     ) -> None:
         status = await self.journal.decide(
-            run_id, invocation_id, decision, user_id=user_id, note=note, about=about
+            run_id,
+            invocation_id,
+            decision,
+            user_id=user_id,
+            note=note,
+            about=about,
+            attempt=attempt,
         )
         if status is RunStatus.QUEUED:
             self.worker.submit(run_id)

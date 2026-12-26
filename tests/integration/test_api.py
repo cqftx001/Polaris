@@ -325,7 +325,19 @@ async def test_a_retry_runs_the_call_again(server: Running, api: Api) -> None:
             0
         ].attempts < 2:
             await asyncio.sleep(0.01)
-    await api.wait(run_id, "needs_attention")  # it fails in the same way
+    # It fails in the same way. The same request again is about the first attempt, not this one.
+    [again] = (await api.wait(run_id, "needs_attention"))["needs_decision"]
+    assert (call["attempt"], again["attempt"]) == (1, 2)
+    await api.call("POST", path, 409, json={"decision": "retry"})
+    await api.call("POST", path, 409, json={"decision": "failed", "attempt": 1})
+    await api.call("POST", path, 422, json={"decision": "retry", "attempt": 0})
+    [stored, _] = await server.service.journal.invocations(UUID(run_id), user_id=ALICE)
+    assert (stored.attempts, stored.status) == (2, "unknown")
+    # Twice at the same time: one of them counts.
+    answers = await asyncio.gather(
+        *(api.http.post(path, json={"decision": "retry", "attempt": 2}) for _ in range(2))
+    )
+    assert sorted(answer.status_code for answer in answers) == [202, 409]
 
 
 async def test_cancelling_an_undecided_run_keeps_the_outcome_unknown(
