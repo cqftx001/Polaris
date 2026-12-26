@@ -3,7 +3,7 @@ STUDY = --project servers/study_mcp
 .PHONY: install lint format typecheck test test-integration test-integration-api \
 	test-integration-sse \
 	test-integration-crash test-integration-rest check up down migrate run \
-	mcp-lock jaeger study-setup study-check study-test
+	mcp-lock jaeger sandbox-image study-setup study-check study-test
 
 install:
 	uv sync --locked
@@ -76,6 +76,11 @@ study-check:
 # Needs `make up`. The tests create a database and an account of their own.
 study-test:
 	cd servers/study_mcp && uv run pytest
+
+# The image for `run_python`. A call never downloads it, so this is needed once. The integration
+# tests need it too.
+sandbox-image:
+	docker pull --quiet $$(uv run python -c "from polaris.tools.sandbox import IMAGE; print(IMAGE)")
 
 # The trace viewer, on http://127.0.0.1:16686. See "Logs and traces" in the README.
 jaeger:

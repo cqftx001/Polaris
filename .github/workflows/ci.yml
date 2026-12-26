@@ -43,6 +43,8 @@ jobs:
         run: make typecheck
       - name: Unit and contract tests
         run: make test
+      - name: Image of the sandbox
+        run: make sandbox-image
       - name: Integration tests
         run: make test-integration
       - name: "Study server: lint and types"
