@@ -59,6 +59,13 @@ class DocumentRecord(DomainModel):
 
 
 @dataclass(frozen=True)
+class Passage:
+    headings: tuple[str, ...]  # from the top level down
+    page: int | None
+    text: str
+
+
+@dataclass(frozen=True)
 class Claim:
     """The right to finish a document, until someone else claims it."""
 
@@ -137,6 +144,17 @@ class Documents:
 
     async def get(self, document_id: UUID, *, user_id: str) -> DocumentRecord:
         return await self._one(user_id, documents.c.id == document_id)
+
+    async def passages(self, document_id: UUID, *, user_id: str) -> list[Passage]:
+        """In their order. None if it is not ready. Neighbours can overlap by a sentence."""
+        query = (
+            select(chunks.c.headings, chunks.c.page, chunks.c.text)
+            .where(chunks.c.document_id == document_id, chunks.c.user_id == user_id)
+            .order_by(chunks.c.ord)
+        )
+        async with self._engine.connect() as conn:
+            rows = (await conn.execute(query)).all()
+        return [Passage(tuple(row.headings), row.page, row.text) for row in rows]
 
     async def list_recent(
         self, *, user_id: str, limit: int, offset: int = 0

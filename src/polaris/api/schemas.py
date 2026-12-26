@@ -22,6 +22,7 @@ from polaris.rag.parsing import MESSAGES
 from polaris.rag.retrieve import MAX_QUERY_CHARS, MAX_RESULTS, SearchMode
 from polaris.security.permissions import Permission
 from polaris.tools.notes import NoteSummary
+from polaris.workflow.status import WorkflowStatus
 
 MAX_MESSAGE_CHARS = 32_000
 
@@ -207,3 +208,34 @@ class SearchHit(DomainModel):
 class SearchView(DomainModel):
     hits: list[SearchHit]
     complete: bool  # False: some or all documents were only searched by their words
+
+
+class WorkflowStart(DomainModel):
+    name: Annotated[str, Field(max_length=100)]  # as in the configuration of the server
+    input: dict[str, JsonValue]
+
+
+class WorkflowAnswer(DomainModel):
+    about: Annotated[str, Field(min_length=1, max_length=200)]  # of the question
+    answer: JsonValue
+
+
+class WorkflowSummary(DomainModel):
+    id: UUID
+    name: str
+    status: WorkflowStatus
+    reason: str | None  # why it ended early
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+
+
+class WorkflowView(WorkflowSummary):
+    # What it waits for. With a ``run_id``, that run needs your approval or decision; the others
+    # take an answer here.
+    questions: list[dict[str, JsonValue]]
+    progress: dict[str, JsonValue]
+
+
+class WorkflowList(DomainModel):
+    available: list[str]  # what this server can start
+    workflows: list[WorkflowSummary]

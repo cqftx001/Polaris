@@ -849,7 +849,9 @@ async def test_an_answer_goes_to_one_question_and_only_once(setup: Setup) -> Non
 
     def build(saver: Any, *abouts: str) -> Any:
         builder = StateGraph(WorkflowState)
-        builder.add_node("node", node)  # type: ignore[type-var]
+        # mypy sees an error here or not, depending on the order in which it reads the files.
+        untyped: Any = node
+        builder.add_node("node", untyped)
         builder.add_conditional_edges(
             START, lambda state: [Send("node", {"about": about}) for about in abouts], ["node"]
         )

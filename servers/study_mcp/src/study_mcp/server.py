@@ -200,6 +200,8 @@ async def _answer(work: Awaitable[dict[str, Any]]) -> CallToolResult:
         return _result(await work)
     except NotApplied as error:
         failed = {"applied": False, "code": error.code, "message": str(error), **error.details}
+        if error.code in {"DATABASE_UNAVAILABLE", "DATABASE_ERROR"}:
+            failed["retryable"] = True  # it may work later
         return _result(failed, is_error=True)
     except MaybeApplied as error:
         logger.warning("the connection broke during a commit (%s)", error)

@@ -23,6 +23,8 @@ from polaris.rag.documents import DocumentNotFound
 from polaris.rag.parsing import MESSAGES, DocumentError, UnusableDocument
 from polaris.rag.retrieve import VectorSearchUnavailable
 from polaris.tools.notes import NoteNotFound
+from polaris.workflow.definition import InvalidInput
+from polaris.workflow.manager import AnswerConflict, WorkflowNotFound
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +72,18 @@ def add_error_handlers(app: FastAPI) -> None:
     async def no_note(request: Request, exc: NoteNotFound) -> JSONResponse:
         return error_response(404, "not_found", "There is no such note.")
 
+    @app.exception_handler(WorkflowNotFound)
+    async def no_workflow(request: Request, exc: WorkflowNotFound) -> JSONResponse:
+        return error_response(404, "not_found", "There is no such workflow.")
+
+    @app.exception_handler(InvalidInput)
+    async def invalid_input(request: Request, exc: InvalidInput) -> JSONResponse:
+        return error_response(422, "invalid_request", str(exc))  # the text is our own
+
+    @app.exception_handler(AnswerConflict)
+    async def answer_conflict(request: Request, exc: AnswerConflict) -> JSONResponse:
+        return error_response(409, "conflict", "The workflow does not wait for this answer.")
+
     @app.exception_handler(VectorSearchUnavailable)
     async def no_vectors(request: Request, exc: VectorSearchUnavailable) -> JSONResponse:
         message = "The embedding service is not set up or does not answer."
@@ -87,7 +101,7 @@ def add_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(IdempotencyConflict)
     async def key_conflict(request: Request, exc: IdempotencyConflict) -> JSONResponse:
-        message = "This Idempotency-Key was used for a different message."
+        message = "This Idempotency-Key was used for a different request."
         return error_response(409, "idempotency_conflict", message)
 
     @app.exception_handler(JournalError)

@@ -30,6 +30,7 @@ from polaris.model.types import ModelErrorKind, ModelEvent, ModelRequest
 from polaris.tools.executor import ToolExecutor
 from polaris.tools.registry import SideEffect, Tool, ToolArgs, ToolContext, ToolRegistry
 from polaris.tools.sandbox import Sandbox
+from polaris.workflow.definition import Workflow
 
 ALICE, BOB = "alice", "bob"
 TOKENS = {"a" * 32: ALICE, "b" * 32: BOB}
@@ -150,6 +151,8 @@ def build_app(
     mcp: McpHost | None = None,
     sandbox: Sandbox | None = None,
     memory: MemoryOptions | None = None,
+    workflows: Sequence[Workflow] = (),
+    tools: Sequence[Tool[Any]] = (),
 ) -> FastAPI:
     registry = ToolRegistry(
         [
@@ -166,6 +169,7 @@ def build_app(
             Tool("send", "Send.", NoArgs, send, side_effect=SideEffect.LOCAL),
             Tool("browse", "Read a web page.", NoArgs, look, side_effect=SideEffect.NONE),
             Tool("mail", "Send an e-mail.", MailArgs, mail, untrusted_output=False),
+            *tools,
         ]
     )
     gateway = ModelGateway(provider, RetryPolicy(base_delay_s=0.0))
@@ -180,6 +184,7 @@ def build_app(
         mcp=mcp,
         sandbox=sandbox,
         memory=memory,
+        workflows=workflows,
         on_stop=provider.aclose,
     )
 
@@ -350,8 +355,11 @@ async def running_server(
     mcp: McpHost | None = None,
     sandbox: Sandbox | None = None,
     memory: MemoryOptions | None = None,
+    workflows: Sequence[Workflow] = (),
+    tools: Sequence[Tool[Any]] = (),
+    provider: ScriptedProvider | None = None,
 ) -> AsyncIterator[Running]:
-    provider = ScriptedProvider()
+    provider = provider or ScriptedProvider()
     app = build_app(
         database_url,
         provider,
@@ -362,6 +370,8 @@ async def running_server(
         mcp,
         sandbox,
         memory,
+        workflows,
+        tools,
     )
     port = free_port()
     server = Server(app, "127.0.0.1", port)

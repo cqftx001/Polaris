@@ -383,12 +383,52 @@ run goes on.
 
 ## Workflows
 
-`src/polaris/workflow` is the base for tasks with several stages. There is no workflow for users yet.
-LangGraph decides what comes next and stores the state in PostgreSQL. The work itself is done by
-runs, with the same permissions, budgets and recovery as a conversation:
+A workflow is a task with several stages, some of which wait for you. LangGraph decides what comes
+next and keeps the state in PostgreSQL. The work itself is done by runs, with the same
+permissions, budgets and recovery as a conversation.
+
+### Studying a lecture
+
+The `lecture` workflow turns one of your documents into topics. You confirm the path, or say what
+should be different. Then it explains each topic and gives you an exercise. If your answer is not
+right yet, it explains the topic again and you have a second try. The score goes to the study
+server (see above), which says when to review the topic.
+
+```bash
+api=http://localhost:8000/v1; auth="Authorization: Bearer $TOKEN"
+curl -X POST $api/workflows -H "$auth" -H 'Content-Type: application/json' \
+  -d '{"name": "lecture", "input": {"document_id": "...", "wish": "short, I know Python"}}'
+curl $api/workflows/$ID -H "$auth"          # status, questions and progress
+curl -X POST $api/workflows/$ID/answers -H "$auth" -H 'Content-Type: application/json' \
+  -d '{"about": "path:1", "answer": {"action": "accept"}}'
+```
+
+| Question (`kind`) | Answer |
+|---|---|
+| `path` | `{"action": "accept"}` or `{"action": "change", "request": "..."}` |
+| `exercise` | a text: your answer, or the code |
+| `trouble`: something did not work | one of its `options` |
+| with a `run_id` | not here: approve or decide the call of that run, as in a conversation |
+
+- The first answer to a question counts. The same request again is harmless, another answer gets a
+  409.
+- `GET /v1/workflows/{id}/events` streams the whole state after each change, and
+  `POST .../cancel` ends the workflow. `GET /v1/workflows` lists yours.
+- An exercise is either code, which is tested in the sandbox, or a question with points that a
+  model looks for. The solution of a code exercise has to pass its own tests before you see it.
+  If it still does not after two repeats, the topic is skipped.
+- It ends as `completed`, `completed_with_skips`, `aborted` or `failed`. The `reason` says why.
+- After a restart of the server every workflow goes on where it was.
+
+### Your own workflows
+
+A workflow is a class in a pack, for example `packs/study/lecture.py`, and a line in
+`config/workflows.toml`. `workflow/definition.py` says what the class needs. In its nodes:
 
 - `Runs.run(...)` has a model work on a subtask, with a profile that says which tools it has.
+  `structured.Client` does the same if the answer has to be JSON.
 - `Runs.call_tool(...)` calls one tool without a model, for example to store a result.
+- `runs.ask(...)` asks the user.
 
 A node names a run by its place in the workflow. If it runs again after a crash, it gets the same
 run, so results that are stored are not worked out again. If a run waits for an approval, so does

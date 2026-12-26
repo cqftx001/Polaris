@@ -86,6 +86,7 @@ from polaris.db import (
     steps,
     tool_invocations,
     tool_outputs,
+    workflows,
 )
 from polaris.observability import tracing
 from polaris.security import permissions
@@ -294,10 +295,13 @@ class Journal:
         Pass ``tainted`` if the parent is tainted (§14.4). An existing run becomes
         tainted too, even a finished one: the caller will use its result in a tainted
         context. Passing False never clears it.
+
+        A new run of a workflow that is being cancelled is cancelled from the start.
         """
         stored = storable(MESSAGE_LIST.dump_python(list(messages), mode="json"))
         input_hash = run_input_hash(user_id, messages)
         async with self.writing(run_id) as conn:
+            cancelled = parent_ref is not None and await _parent_cancelled(conn, parent_ref)
             created = await insert_run(
                 conn,
                 run_id,
@@ -317,6 +321,9 @@ class Journal:
                 raise IdempotencyConflict(f"run {run_id} already exists with a different profile")
             if tainted and not record.tainted:
                 await _update_run(conn, run_id, tainted=True)
+                record = await _load_run(conn, run_id)
+            if created and cancelled:
+                await _update_run(conn, run_id, cancel_requested=True)
                 record = await _load_run(conn, run_id)
         return record, created
 
@@ -1100,6 +1107,17 @@ def _calls_with_response() -> Select[Any]:
 def _call_id(row: RowMapping) -> str:
     """The id the model gave the call. Only its response has it."""
     return str(row["model_response_json"]["tool_calls"][row["call_index"]]["id"])
+
+
+async def _parent_cancelled(conn: AsyncConnection, parent_ref: str) -> bool:
+    """Whether the workflow of ``parent_ref`` ("workflow:node:item") should end. A request that
+    comes now waits for this transaction, and then finds the run."""
+    try:
+        workflow_id = UUID(parent_ref.partition(":")[0])
+    except ValueError:
+        return False
+    query = select(workflows.c.cancel_requested).where(workflows.c.id == workflow_id)
+    return bool((await conn.execute(query.with_for_update(read=True))).scalar())
 
 
 async def _write_events(

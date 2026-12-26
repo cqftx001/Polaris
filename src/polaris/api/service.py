@@ -43,7 +43,10 @@ from polaris.tools.registry import Tool
 from polaris.tools.results import ToolResults, read_tool
 from polaris.tools.sandbox import Sandbox, sandbox_tool
 from polaris.tools.search import search_tool
+from polaris.workflow.definition import Kit, Workflow
+from polaris.workflow.manager import Workflows
 from polaris.workflow.program import program_profile
+from polaris.workflow.runs import Runs
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +75,7 @@ class Service:
         mcp: McpHost | None = None,
         sandbox: Sandbox | None = None,
         memory: MemoryOptions | None = None,
+        workflows: Sequence[Workflow] = (),
     ):
         self._engine = engine
         self.broadcaster = Broadcaster()
@@ -122,12 +126,17 @@ class Service:
             loop,
             journal=self.journal,
             recall=recall,
-            profiles={PROGRAM: program_profile(programs, hooks)},
+            profiles={
+                PROGRAM: program_profile(programs, hooks),
+                **{name: p for w in workflows for name, p in w.profiles(loop).items()},
+            },
         )
         self.stream_options = stream_options or StreamOptions()
         self._budget = budget or Budget()
         self._task: asyncio.Task[None] | None = None
         self.documents = Documents(engine)
+        kit = Kit(Runs(self.journal, self.broadcaster, self.worker.submit), self.documents, sandbox)
+        self.workflows = Workflows(engine, workflows, kit, self.worker, self.broadcaster)
         self._ingester = Ingester(self.documents, embeddings) if embeddings else None
         self._ingesting: asyncio.Task[None] | None = None
 
@@ -150,9 +159,11 @@ class Service:
             self._ingesting = asyncio.create_task(self._ingester.run())
         if self._curator:
             self._curating = asyncio.create_task(self._curator.run())
+        await self.workflows.open()
 
     async def stop(self) -> None:
         self.broadcaster.close()
+        await self.workflows.close()  # before the runs that they wait for
         if tasks := {t for t in (self._task, self._ingesting, self._curating) if t}:
             for task in tasks:
                 task.cancel()

@@ -329,6 +329,7 @@ async def test_a_locked_item_is_a_definite_failure(
         await conn.execute("SELECT * FROM study.review_schedule FOR UPDATE")
         failed = await study.attempt(knowledge_id=item)
         assert (failed["code"], failed["applied"]) == ("DATABASE_ERROR", False)
+        assert failed["retryable"] is True
     assert counts(rows, study.ann) == [1, 1, 1]
 
 

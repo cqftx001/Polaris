@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -13,16 +14,18 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from polaris.context.builder import RunInput
 from polaris.core.budget import Budget, BudgetUsage, TokenUsage
+from polaris.core.events import RunStatus
 from polaris.core.journal import run_input_hash
 from polaris.core.loop import AgentLoop
+from polaris.core.messages import ToolResult
 from polaris.ext.hooks import Continue, Hooks, Stopping
 from polaris.model.gateway import ModelGateway
 from polaris.model.mock import MockProvider
-from polaris.tools.executor import ToolExecutor
-from polaris.tools.registry import Tool, ToolArgs, ToolContext, ToolRegistry
+from polaris.tools.executor import ToolErrorCode, ToolExecutor
+from polaris.tools.registry import SideEffect, Tool, ToolArgs, ToolContext, ToolRegistry
 from polaris.workflow.graph import _STORED
 from polaris.workflow.program import ProgramCall, program_profile
-from polaris.workflow.runs import _wait_since, run_id_for
+from polaris.workflow.runs import ToolOutcome, _read, _wait_since, run_id_for
 from polaris.workflow.state import share, total_usage
 
 
@@ -192,3 +195,14 @@ async def test_a_limited_loop_has_only_the_named_tools_and_the_hooks_for_tools()
     assert await loop.hooks.stop(stopping) == "more"
     assert await limited.hooks.stop(stopping) is None
     assert await limited.hooks.pre_tool_use(None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("has_key", "transient"), [(True, True), (False, False)])
+def test_a_write_that_was_interrupted_too_often(has_key: bool, transient: bool) -> None:
+    """With a key it can do no harm to call it once more, so the user must be asked about it."""
+    result = ToolResult(
+        call_id="c", name="t", status="error", content="", error_code=ToolErrorCode.INTERRUPTED
+    )
+    call: Any = SimpleNamespace(result=result, side_effect=SideEffect.LOCAL, retry_safe=True)
+    run: Any = SimpleNamespace(status=RunStatus.SUCCEEDED, status_reason=None)
+    assert _read(run, call, has_key=has_key) == (ToolOutcome.FAILED, "interrupted", transient)

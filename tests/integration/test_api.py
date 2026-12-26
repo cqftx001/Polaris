@@ -17,7 +17,7 @@ import httpx2
 import pytest
 from alembic import command
 from fastapi.routing import APIRoute
-from sqlalchemy import text
+from sqlalchemy import insert, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from polaris.api.app import MAX_BODY_BYTES
@@ -28,6 +28,7 @@ from polaris.core.journal import JournalError
 from polaris.core.loop import AgentLoop
 from polaris.core.messages import UserMessage
 from polaris.core.worker import WorkerAlreadyRunning
+from polaris.db import workflows
 from polaris.ext.mcp_host import lock
 from polaris.memory.kinds import FactKind
 from polaris.model.gateway import ModelGateway
@@ -379,6 +380,10 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
     assert learned.fact
     ids["fact_id"] = learned.fact.id
     await server.service.episodes.save_daily_note(ids["day"], "b", user_id=ALICE, episodes=1)
+    ids["workflow_id"] = uuid4()
+    async with server.service._engine.begin() as conn:
+        ended = {"name": "lecture", "input": {}, "status": "completed", "result": {}}
+        await conn.execute(insert(workflows).values(id=ids["workflow_id"], user_id=ALICE, **ended))
     bodies = {
         "/v1/sessions": {},
         "/v1/sessions/{session_id}/runs": {"content": "hello"},
@@ -386,6 +391,8 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
         "/v1/runs/{run_id}/invocations/{invocation_id}/approval": {"decision": "approve"},
         "/v1/permissions/{tool_name}": {"permission": "deny"},
         "/v1/search": {"query": "text"},
+        "/v1/workflows": {"name": "lecture", "input": {}},
+        "/v1/workflows/{workflow_id}/answers": {"about": "path:1", "answer": "x"},
     }
     found = []
     schema = server.app.openapi()["paths"]
@@ -395,7 +402,7 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
                 url = re.sub(r"\{(\w+)\}", lambda match: str(ids[match[1]]), path)
                 body = bodies[path] if method in {"post", "put"} and path in bodies else None
                 found.append((method.upper(), url, body))
-    assert len(found) == 31
+    assert len(found) == 37
     return found
 
 
@@ -437,6 +444,8 @@ async def test_other_users_see_and_change_nothing(server: Running, api: Api) -> 
             assert (answer.status_code, answer.json()) == (200, {"notes": []})
         elif url == "/v1/skills":  # the same for everyone, and nobody's data
             assert (answer.status_code, answer.json()) == (200, {"skills": []})
+        elif (method, url) == ("GET", "/v1/workflows"):
+            assert (answer.status_code, answer.json()) == (200, {"available": [], "workflows": []})
         elif url == "/v1/mcp/servers":  # the same
             assert (answer.status_code, answer.json()) == (200, {"servers": []})
         elif url.startswith("/v1/permissions"):  # Bob's own rules
