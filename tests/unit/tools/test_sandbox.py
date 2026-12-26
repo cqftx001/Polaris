@@ -16,20 +16,22 @@ from polaris.core.messages import ToolCall
 from polaris.tools import sandbox as module
 from polaris.tools.executor import ToolExecutor, ToolUnavailable
 from polaris.tools.registry import SideEffect, ToolContext, ToolRegistry
-from polaris.tools.sandbox import Outcome, Sandbox, sandbox_tool
+from polaris.tools.sandbox import Outcome, Sandbox, SandboxResult, sandbox_tool
 
-Fake = Callable[[str], None]
+Fake = Callable[..., None]
+# What our script in the container does first.
+STARTED = f"echo {module._STARTED}; echo {module._STARTED} >&2"
 
 
 @pytest.fixture
 def docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Fake:
     """``docker run`` does this; every call is noted in ``calls``."""
 
-    def install(script: str) -> None:
+    def install(script: str, remove: str = "echo gone; exit 0") -> None:
         program = tmp_path / "docker"
         program.write_text(
             f'#!/bin/sh\necho "$*" | head -1 >> {tmp_path}/calls\n'
-            f'if [ "$1" = rm ]; then echo gone; exit 0; fi\n{script}\n'
+            f'if [ "$1" = rm ]; then {remove}; fi\n{script}\n'
         )
         program.chmod(0o755)
 
@@ -43,7 +45,7 @@ async def test_every_way_of_having_no_docker(
     tool = sandbox_tool(Sandbox())
     call = ToolCall(id="c", name="run_python", arguments={"code": "print(1)"})
     ctx = ToolContext("ann", uuid4(), uuid4())
-    for script in ("exit 125", "exit 127", "kill -9 $$", None):
+    for script in ("exit 125", "exit 127", "exit 1", "kill -9 $$", None):
         if script:
             docker(f"echo 'SECRET host' >&2; {script}")
         else:
@@ -61,17 +63,44 @@ async def test_docker_gets_no_keys_and_the_code_is_not_in_its_arguments(
 ) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "SECRET")
     monkeypatch.setenv("POLARIS_DATABASE_URL", "SECRET")
-    docker("env; cat")
+    docker(f"{STARTED}; env; cat")
     result = await Sandbox().run("print('CODE')")
     assert "SECRET" not in result.stdout
     assert result.stdout.endswith("print('CODE')")
     assert "CODE" not in (tmp_path / "calls").read_text()
 
 
+async def test_what_docker_itself_says_is_not_part_of_the_result(docker: Fake) -> None:
+    docker(f"echo 'WARNING: SECRET host' >&2; {STARTED}; echo out; echo err >&2")
+    assert await Sandbox().run("x") == SandboxResult(Outcome.FINISHED, 0, "out\n", "err\n")
+
+
+async def test_too_much_output_before_stderr_was_read(docker: Fake) -> None:
+    docker(f"echo {module._STARTED}; exec yes")
+    files = len(os.listdir("/dev/fd"))
+    result = await Sandbox(max_output_bytes=10).run("x")
+    await asyncio.sleep(0)
+    assert len(os.listdir("/dev/fd")) <= files  # its pipes are closed
+    assert result == SandboxResult(Outcome.TOO_MUCH_OUTPUT, None, "y\n" * 5, "")
+
+
+async def test_a_container_that_cannot_be_removed_is_in_the_log(
+    docker: Fake, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(module, "_REMOVE_TRIES", 2)
+    docker("exec sleep 60", remove="echo 'SECRET host' >&2; exit 1")
+    task = asyncio.create_task(Sandbox().run("x"))
+    await asyncio.sleep(0.1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert "docker rm failed" in caplog.text and "SECRET" not in caplog.text
+
+
 async def test_docker_that_hangs(
     docker: Fake, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(module, "_START_S", 0.1)
+    monkeypatch.setattr(module, "_START_S", 1.0)
     docker("exec sleep 60")
     with pytest.raises(ToolUnavailable):
         await Sandbox(time_limit_s=0).run("x")
@@ -97,7 +126,7 @@ async def test_cancelled_at_any_step_it_still_cleans_up(docker: Fake, tmp_path: 
 
 
 async def test_only_some_run_at_once(docker: Fake, monkeypatch: pytest.MonkeyPatch) -> None:
-    docker("sleep 0.3")
+    docker(f"{STARTED}; sleep 0.3")
     sandbox = Sandbox(max_containers=1)
     began = time.monotonic()
     await asyncio.gather(sandbox.run("x"), sandbox.run("x"))
@@ -125,13 +154,13 @@ def test_what_the_tool_declares() -> None:
     [
         ("exit 200", "Stopped: it ran longer than 10 seconds."),
         ("exit 201", "Stopped: it used more than 256 MB of memory."),
-        ("exit 137", "Killed. The reason is not known; perhaps it used too much memory."),
+        ("exit 137", "Killed. The reason is not known; perhaps it used too much memory or time."),
         ("exit 0", "Exit code: 0"),
         ("exit 139", "Exit code: 139"),
     ],
 )
 async def test_what_the_model_reads(docker: Fake, script: str, text: str) -> None:
-    docker(script)
+    docker(f"{STARTED}; {script}")
     call = ToolCall(id="c", name="run_python", arguments={"code": "x"})
     executor = ToolExecutor(ToolRegistry([sandbox_tool(Sandbox())]))
     result = await executor.execute(call, ToolContext("ann", uuid4(), uuid4()))

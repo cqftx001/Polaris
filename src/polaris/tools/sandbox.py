@@ -34,6 +34,7 @@ MAX_CODE_CHARS = 50_000
 _WAIT_S = 15.0  # for one of the other containers to end
 _START_S = 10.0  # Docker may need this long, besides the time limit of the snippet
 _CLEAN_UP_S = 5.0
+_REMOVE_TRIES = 12  # with a quarter of a second between them
 
 # What the CLI needs to find Docker. Not the rest: that has the keys of the models in it.
 _DOCKER_ENV = (
@@ -51,8 +52,14 @@ _DOCKER_ENV = (
 # code then says what happened, which the snippet cannot fake: its own 124 to 127, 200 and 201
 # become 1. Only things that are built into the shell, as the snippet may have used up all
 # processes. ``timeout`` and the kernel both kill with 9, hence the look at the clock.
+#
+# The snippet could stop or kill this script and its ``timeout``, which run as the same user. So a
+# second ``timeout`` starts the script: as the first process of the container it is out of reach.
 _TIMED_OUT, _OUT_OF_MEMORY = 200, 201
+_LAST_LIMIT_S = 3  # so much later
+_STARTED = "polaris-sandbox-started"  # what comes before it is from Docker
 _SCRIPT = f"""
+echo {_STARTED}; echo {_STARTED} >&2
 exec 3>&2 2>/dev/null  # only the snippet gets stderr, or "Killed" would be in it
 read begin rest < /proc/uptime
 timeout -s KILL "$1" sh -c 'exec python -I -u -X utf8 - 2>&3 3>&-'
@@ -145,6 +152,8 @@ class Sandbox:
             *("docker", "run", "--rm", "--interactive", "--pull", "never"),
             *("--name", name, "--label", LABEL),
             *("--network", "none", "--log-driver", "none"),
+            # Otherwise the addresses of our name servers are in /etc/resolv.conf.
+            *("--dns", "127.0.0.1", "--dns-search", ".", "--hostname", "localhost"),
             *("--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m"),
             *("--shm-size", "16m", "--workdir", "/tmp"),
             *("--user", "65534:65534", "--cap-drop", "ALL"),
@@ -155,6 +164,7 @@ class Sandbox:
             # The CLI gives the container the proxies of ~/.docker/config.json as variables, and
             # they can hold a password. `env -i` starts without them.
             *("env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"),
+            *("timeout", "-s", "KILL", str(self.time_limit_s + _LAST_LIMIT_S)),
             *("sh", "-c", _SCRIPT, "sandbox", str(self.time_limit_s)),
         ]
 
@@ -164,10 +174,12 @@ class Sandbox:
         """False if there is more output than fits."""
         assert process.stdin and process.stdout and process.stderr
 
+        limit = self._max_output + len(_STARTED) + 1
+
         async def read(stream: asyncio.StreamReader, into: bytearray) -> None:
             while chunk := await stream.read(65_536):
-                into += chunk[: self._max_output - len(into)]
-                if len(into) >= self._max_output:
+                into += chunk[: limit - len(into)]
+                if len(into) >= limit:
                     raise _Full
 
         async def write(stdin: asyncio.StreamWriter) -> None:
@@ -230,10 +242,11 @@ async def _finish(task: asyncio.Task[None]) -> None:
 async def _remove(process: Process, name: str, env: dict[str, str]) -> None:
     with contextlib.suppress(ProcessLookupError):
         process.kill()  # first, or it could still start the container
+    failed = False
     try:
         async with asyncio.timeout(_CLEAN_UP_S):
             # Docker may be about to create it, so "there is none" is only true after a while.
-            for _ in range(8):
+            for _ in range(_REMOVE_TRIES):
                 remove = await asyncio.create_subprocess_exec(
                     *("docker", "rm", "--force", name), stdout=PIPE, stderr=DEVNULL, env=env
                 )
@@ -244,18 +257,26 @@ async def _remove(process: Process, name: str, env: dict[str, str]) -> None:
                         remove.kill()
                 if output.strip():
                     break
+                failed = remove.returncode != 0
                 await asyncio.sleep(0.25)
-            await process.wait()
+            else:
+                if failed:
+                    logger.warning("sandbox: container %s not removed: docker rm failed", name)
+            await process.communicate()  # reads to the end, so that the pipes are closed
     except (OSError, TimeoutError) as error:
-        # It ends by itself at its time limit.
+        # If it runs, it ends by itself at its time limit.
         logger.warning("sandbox: container %s not removed (%s)", name, type(error).__name__)
 
 
 def _result(code: int | None, stdout: bytearray, stderr: bytearray) -> SandboxResult:
-    if code in (125, 126, 127) or (code is not None and code < 0):
+    marker = f"{_STARTED}\n".encode()
+    before, started, errors = bytes(stderr).partition(marker)
+    # Without a code we stopped it because of its output, perhaps before stderr was read.
+    if code is not None and (not started or code < 0 or code in (125, 126, 127)):
         # Docker's own codes: our script never ends with them. The text can name paths or hosts.
-        logger.debug("sandbox: docker says: %s", stderr.decode(errors="replace")[:1000])
+        logger.debug("sandbox: docker says: %s", before.decode(errors="replace")[:1000])
         raise _unavailable(f"docker run failed with {code}")
+    printed = bytes(stdout).removeprefix(marker)
     outcome = Outcome.FINISHED
     if code is None:
         outcome = Outcome.TOO_MUCH_OUTPUT
@@ -268,8 +289,8 @@ def _result(code: int | None, stdout: bytearray, stderr: bytearray) -> SandboxRe
     return SandboxResult(
         outcome,
         code if outcome is Outcome.FINISHED else None,
-        stdout.decode(errors="replace"),
-        stderr.decode(errors="replace"),
+        printed.decode(errors="replace"),
+        errors.decode(errors="replace"),
     )
 
 
@@ -291,7 +312,7 @@ def sandbox_tool(sandbox: Sandbox) -> Tool[RunPythonArgs]:
         Outcome.TIMED_OUT: f"Stopped: it ran longer than {sandbox.time_limit_s} seconds.",
         Outcome.OUT_OF_MEMORY: f"Stopped: it used more than {sandbox.memory_mb} MB of memory.",
         Outcome.TOO_MUCH_OUTPUT: "Stopped: it printed too much. Print less.",
-        Outcome.KILLED: "Killed. The reason is not known; perhaps it used too much memory.",
+        Outcome.KILLED: "Killed. The reason is not known; perhaps it used too much memory or time.",
     }
 
     async def run(args: RunPythonArgs, ctx: ToolContext) -> ToolOutput:

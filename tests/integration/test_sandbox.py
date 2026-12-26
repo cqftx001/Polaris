@@ -24,8 +24,8 @@ from tests.integration.test_mcp import reasons, result, rule
 pytestmark = pytest.mark.integration
 
 
-def containers(label: str) -> list[str]:
-    command = ["docker", "ps", "--all", "--quiet", "--filter", f"label={label}"]
+def containers(label: str, *options: str) -> list[str]:
+    command = ["docker", "ps", *options, "--quiet", "--filter", f"label={label}"]
     return subprocess.run(command, capture_output=True, text=True, check=True).stdout.split()
 
 
@@ -35,7 +35,7 @@ def label(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     own = f"{LABEL}.test{os.getpid()}.{time.monotonic_ns()}"
     monkeypatch.setattr(module, "LABEL", own)
     yield own
-    left = containers(own)
+    left = containers(own, "--all")
     if left:
         subprocess.run(["docker", "rm", "--force", *left], capture_output=True)
     assert left == []
@@ -72,6 +72,14 @@ for address in (("1.1.1.1", 53), ("host.docker.internal", 80), ("172.17.0.1", 80
         print("refused")
 """
     assert (await run(code)).stdout == "['lo']\nrefused\nrefused\nrefused\n"
+
+
+async def test_it_does_not_learn_about_our_network() -> None:
+    code = """
+print([line for line in open("/etc/resolv.conf") if line.strip() and line[0] not in "#;"])
+print([line for line in open("/etc/hosts") if "localhost" not in line and "ip6" not in line])
+"""
+    assert (await run(code)).stdout == "['nameserver 127.0.0.1\\n']\n[]\n"
 
 
 async def test_it_can_change_nothing_and_has_no_rights() -> None:
@@ -135,6 +143,26 @@ async def test_a_snippet_that_takes_too_long() -> None:
     assert time.monotonic() - began < 8
 
 
+async def test_a_snippet_cannot_switch_off_its_time_limit(label: str) -> None:
+    """It may stop or kill all other processes of its user, only not the first one."""
+    code = """
+import os, signal
+for pid in sorted(int(name) for name in os.listdir("/proc") if name.isdigit()):
+    if pid != os.getpid():
+        os.kill(pid, signal.{signal})
+print("still here")
+while True: pass
+"""
+    began = time.monotonic()
+    stopped, killed = await asyncio.gather(
+        run(code.format(signal="SIGSTOP"), time_limit_s=1),
+        run(code.format(signal="SIGKILL"), time_limit_s=1),
+    )
+    assert stopped == SandboxResult(Outcome.KILLED, None, "still here\n", "")
+    assert killed.outcome is Outcome.KILLED
+    assert time.monotonic() - began < 8
+
+
 async def test_a_snippet_that_uses_too_much_memory() -> None:
     big = await run("print('started')\nx = bytearray(200 << 20)", memory_mb=64)
     assert big == SandboxResult(Outcome.OUT_OF_MEMORY, None, "started\n", "")
@@ -194,7 +222,7 @@ async def test_a_cancelled_call_leaves_no_container(label: str) -> None:
             await task
 
     await asyncio.gather(*(cancel_after(s) for s in (0, 0.02, 0.05, 0.1, 0.2, 0.4, 1)))
-    assert containers(label) == []
+    assert containers(label, "--all") == []
 
 
 async def test_docker_that_is_too_slow_leaves_no_container(
@@ -203,7 +231,7 @@ async def test_docker_that_is_too_slow_leaves_no_container(
     monkeypatch.setattr(module, "_START_S", -0.95)
     with pytest.raises(ToolUnavailable):
         await run("while True: pass", time_limit_s=1)
-    assert containers(label) == []
+    assert containers(label, "--all") == []
 
 
 async def test_a_container_ends_by_itself_when_polaris_is_killed(label: str) -> None:
@@ -215,13 +243,12 @@ asyncio.run(sandbox.Sandbox(time_limit_s=2).run("while True: pass"))
 """
     child = await asyncio.create_subprocess_exec(sys.executable, "-c", script)
     async with asyncio.timeout(15):
-        while not containers(label):
+        while not containers(label):  # running, not only created
             await asyncio.sleep(0.1)
-        await asyncio.sleep(0.3)
         child.send_signal(signal.SIGKILL)
         await child.wait()
         assert containers(label)
-        while containers(label):
+        while containers(label, "--all"):
             await asyncio.sleep(0.2)
 
 
