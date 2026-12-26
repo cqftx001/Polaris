@@ -18,6 +18,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from sqlalchemy import text
 
 from packs.study.lecture import RECORD_TOOL, Lecture
@@ -779,6 +780,40 @@ async def test_it_goes_on_after_a_restart(lesson: Class) -> None:
     async with lesson.open():
         await lesson.end(workflow_id, "completed")
     assert [step for step, _ in lesson.teacher.asked] == ["plan", "explain", "quiz", "grade"]
+
+
+async def test_between_the_results_of_a_step_and_its_checkpoint(
+    lesson: Class, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LangGraph stores both at the same time, so a crash can leave the results alone."""
+    lost: list[str] = []
+    put = AsyncPostgresSaver.aput
+
+    async def failing(
+        saver: AsyncPostgresSaver, config: Any, checkpoint: Any, metadata: Any, versions: Any
+    ) -> Any:
+        at = config["configurable"]
+        for channel in {"path", "outcome"} & set(versions) - set(lost):  # the first and last step
+            if not at.get("checkpoint_ns") and metadata["step"] > 0:
+                query = "SELECT 1 FROM checkpoint_writes WHERE checkpoint_id = "
+                async with asyncio.timeout(10):
+                    while not await lesson.sql(f"{query}'{at['checkpoint_id']}'"):
+                        await asyncio.sleep(0.02)
+                lost.append(channel)
+                raise psycopg.OperationalError("gone")
+        return await put(saver, config, checkpoint, metadata, versions)
+
+    monkeypatch.setattr(AsyncPostgresSaver, "aput", failing)
+    async with lesson.open():
+        workflow_id = await lesson.begin()
+        await lesson.until(workflow_id, "path:1")
+        assert lost == ["path"]
+        await lesson.answer(workflow_id, "path:1", ACCEPT)
+        await lesson.until(workflow_id, "exercise:0:1")
+        await lesson.answer(workflow_id, "exercise:0:1", "right")
+        await lesson.end(workflow_id, "completed")
+    assert lost == ["path", "outcome"]
+    assert len(lesson.teacher.steps("plan")) == 1
 
 
 async def test_a_workflow_that_this_server_does_not_know(lesson: Class) -> None:

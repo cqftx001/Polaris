@@ -383,7 +383,9 @@ class Workflows:
                     record.input, thread=thread, user_id=record.user_id, kit=self._kit
                 )
                 await graphs.start(graph, thread, state)
-            elif snapshot.next:
+            # Not "next": it leaves out the nodes whose results are stored already. If it died
+            # between those and the checkpoint after them, "next" is empty as at the end.
+            elif snapshot.tasks:
                 await graphs.go_on(graph, thread)
             return await self._stopped(graph, thread)
         questions = [storable(question.value) for question in stopped["__interrupt__"]]
