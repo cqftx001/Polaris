@@ -44,6 +44,145 @@
         },
         "output_schema": null
       }
+    },
+    "study": {
+      "get_mastery": {
+        "description": "Look up how well the user knows one item (0 to 1), and when its next review is.\n\nName the item by its id or by its title. If several items have the title, all are listed.\n",
+        "input_schema": {
+          "properties": {
+            "knowledge_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The id of the item, if you know it."
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Its short name, in the user's words. Not needed with an id."
+            }
+          },
+          "type": "object"
+        },
+        "output_schema": null
+      },
+      "list_due_reviews": {
+        "description": "List what the user should review now, the most overdue first.\n\nIf nothing is due, next_review_at says when the next review is. Mastery is from 0 to 1.\n",
+        "input_schema": {
+          "properties": {
+            "limit": {
+              "default": 10,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "output_schema": null
+      },
+      "record_attempt": {
+        "description": "Record the final score (0 to 1) of one quiz question. For programs.",
+        "input_schema": {
+          "properties": {
+            "event_id": {
+              "description": "The same id counts once.",
+              "pattern": "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            },
+            "knowledge_id": {
+              "pattern": "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            },
+            "score": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "source_ref": {
+              "maxLength": 500,
+              "type": "string"
+            },
+            "title": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "event_id",
+            "knowledge_id",
+            "title",
+            "source_ref",
+            "score"
+          ],
+          "type": "object"
+        },
+        "output_schema": null
+      },
+      "record_review": {
+        "description": "Record how well the user remembered an item, after they reviewed it.\n\nOnly use a rating that the user gave or clearly expressed. Name the item by its id or by\nits title; a new title adds a new item. If several items have the title, the answer\nlists them: ask the user which one is meant. Within one run an item counts once, so a\nrepeated call is harmless. If the client sends no run id, each call counts.\n",
+        "input_schema": {
+          "properties": {
+            "knowledge_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The id of the item, if you know it."
+            },
+            "rating": {
+              "enum": [
+                "forgot",
+                "fuzzy",
+                "remembered"
+              ],
+              "type": "string"
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Its short name, in the user's words. Not needed with an id."
+            }
+          },
+          "required": [
+            "rating"
+          ],
+          "type": "object"
+        },
+        "output_schema": null
+      }
     }
   },
   "version": 1

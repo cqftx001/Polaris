@@ -68,6 +68,20 @@ SCRIPTS: dict[str, list[Turn]] = {
         [ToolCall("mcp__test__write", {"text": "x", "how": "die after"})],
         [Text("Ok.")],
     ],
+    "study rate": [
+        [ToolCall("mcp__study__record_review", {"title": "MVCC", "rating": "forgot"})],
+        [ToolCall("mcp__study__record_review", {"title": "mvcc", "rating": "forgot"})],
+        [Text("Ok.")],
+    ],
+    "study rate again": [
+        [ToolCall("mcp__study__record_review", {"title": "MVCC", "rating": "remembered"})],
+        [Text("Ok.")],
+    ],
+    "study due": [
+        [ToolCall("mcp__study__list_due_reviews")],
+        [ToolCall("mail", {"to": "ann"})],
+        [Text("Ok.")],
+    ],
     "refused": [[Fail(ModelErrorKind.FATAL, "secret provider message")]],
     "flood": [[Text("x" * 30_000 * 200, chunk_size=30_000)]],
 }

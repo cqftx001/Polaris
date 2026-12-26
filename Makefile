@@ -1,10 +1,13 @@
+STUDY = --project servers/study_mcp
+
 .PHONY: install lint format typecheck test test-integration test-integration-api \
 	test-integration-sse \
 	test-integration-crash test-integration-rest check up down migrate run \
-	mcp-lock jaeger
+	mcp-lock jaeger study-setup study-check study-test
 
 install:
 	uv sync --locked
+	uv sync --locked $(STUDY)
 
 lint:
 	uv run ruff check .
@@ -61,6 +64,18 @@ run:
 # For some of them only: make mcp-lock SERVERS="fetch"
 mcp-lock:
 	uv run python -m polaris.ext.mcp_host.lock $(SERVERS)
+
+# The database account and the tables of the study server. Safe to repeat. Needs `make up`,
+# STUDY_DATABASE_URL and STUDY_ADMIN_DATABASE_URL, see .env.example.
+study-setup:
+	@uv run $(STUDY) --locked --no-dev study-mcp-setup
+
+study-check:
+	cd servers/study_mcp && uv run ruff check . && uv run ruff format --check . && uv run mypy
+
+# Needs `make up`. The tests create a database and an account of their own.
+study-test:
+	cd servers/study_mcp && uv run pytest
 
 # The trace viewer, on http://127.0.0.1:16686. See "Logs and traces" in the README.
 jaeger:

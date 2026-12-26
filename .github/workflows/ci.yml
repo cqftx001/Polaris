@@ -36,7 +36,7 @@ jobs:
       - name: Install uv
         run: pip install "uv==0.11.32"
       - name: Install dependencies
-        run: uv sync --locked
+        run: make install
       - name: Lint
         run: make lint
       - name: Type check
@@ -45,3 +45,12 @@ jobs:
         run: make test
       - name: Integration tests
         run: make test-integration
+      - name: "Study server: lint and types"
+        run: make study-check
+      - name: "Study server: tests"
+        run: make study-test
+      - name: "Study server: set up twice"
+        env:
+          STUDY_DATABASE_URL: postgresql://study:study@localhost:5432/polaris
+          STUDY_ADMIN_DATABASE_URL: postgresql://polaris:polaris@localhost:5432/polaris
+        run: make study-setup && make study-setup
