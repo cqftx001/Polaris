@@ -85,6 +85,7 @@ async def test_text_stream_with_usage_and_request_shape() -> None:
         ],
         tools=[tool_def],
         max_output_tokens=256,
+        temperature=0,
     )
 
     events = await drain(provider(handler), req)
@@ -95,6 +96,7 @@ async def test_text_stream_with_usage_and_request_shape() -> None:
     assert body["stream"] is True
     assert body["stream_options"] == {"include_usage": True}
     assert body["max_tokens"] == 256
+    assert body["temperature"] == 0
     assert body["tools"] == [tool_def]
     assert body["messages"] == [
         {"role": "system", "content": "sys"},
