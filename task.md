@@ -25,7 +25,7 @@
 | T2.4 | Skills | ✅ | claude/project-thread-pnkg1o / #16 |
 | T2.5 | MCP Host：按配置和工具清单加载多个 server | ✅ | claude/project-thread-pnkg1o / #17 |
 | T2.6 | Docker 沙箱 `run_python` | ✅ | claude/project-thread-pnkg1o / #20 |
-| T2.7 | `save_note` + 带引用讲解 + E1 数据集 | 👀 第 1 部分 | claude/project-thread-pnkg1o |
+| T2.7 | `save_note` + 带引用讲解 + E1 数据集 | 👀 第 1 部分已合并，第 2 部分未完成 | claude/project-thread-pnkg1o / #21 |
 | T2.8 | Ollama provider + 本地向量 | 👀 | claude/project-thread-pnkg1o |
 | T2.9 | study MCP server（在 T2.5 之后做） | ✅ | claude/project-thread-pnkg1o / #18 |
 | T3.1 | 记忆表与 Repository | ⬜ | |
@@ -788,7 +788,7 @@
 - Polaris 恰好在容器创建后、启动前被 kill -9，或者 Docker 花了超过约 3 秒才建好一个已取消的容器，会留下一个没启动的容器，可以用 `docker container prune --filter label=polaris.sandbox` 清理。
 - 读不到内核的内存超限计数时（非常规的 cgroup 设置），超限会显示"原因不明"。
 
-## T2.7 第 1 部分：保存笔记和带引用的回答 👀
+## T2.7 第 1 部分：保存笔记和带引用的回答 ✅
 
 第 2 部分（E1 数据集和评测）另开 PR。
 
