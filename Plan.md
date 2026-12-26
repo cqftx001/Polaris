@@ -157,15 +157,21 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    S[supervisor 拆子课题] --> R[Send: researcher x N 并行]
-    R --> A[aggregate 汇总]
-    A --> V[cite_check 引用校验]
-    V -->|缺失要点或引用不合格, 轮次<2| S
-    V -->|通过| O[report]
+    S[plan 拆子课题] --> R[Send: researcher x N 并行]
+    R --> V[cite_check 引用校验]
+    V -->|有子课题没有可用证据, 轮次<2, 预算够| S
+    V -->|其他| W[write 写报告]
+    W --> O[END]
 ```
 
-- 每个 researcher 是一次 Harness run，工具白名单只有检索和 MCP 只读，不能写。
-- `cite_check` 是程序校验：被引片段存在，且包含报告里引用的原文。
+- 每个 researcher 是一次 Harness run，交回结构化的发现：说法、片段编号、逐字引用。
+- `cite_check` 是程序校验：被引片段必须是这个 run 自己检索到的，且包含引用的原文。通不过的发现直接丢掉。
+- 报告只能引用通过校验的片段，否则换一次 `attempt` 重写；还不行就由程序把发现列出来。来源列表和其中的原文由程序附上，不经过模型。
+- 实现见 `workflow/research.py`（T4.3 修订，和原设计的差别）：
+  - 先校验再写报告。原来是先汇总再校验，查出伪造引用时报告已经白写了。
+  - researcher 只有检索工具，没有 MCP 只读工具：只有检索结果带片段编号，其他来源无法校验，拿到也不能写进报告。
+  - 第二轮只补没有证据的子课题。仍然没有的，在报告里说明缺失，以 `COMPLETED_WITH_GAPS` 结束。
+- 程序只能证明引用是真的，不能证明它支持这个说法。这一点放到 E3 评测。
 
 ### 4.4 两套状态怎么不打架
 

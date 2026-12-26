@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import ColumnElement, and_, cast, func, or_, select
+from sqlalchemy import ColumnElement, and_, cast, func, or_, select, true
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -120,7 +120,7 @@ def check(text: str, shown: Mapping[int, Passage | None]) -> list[Citation]:
 
 
 def has_quote(passage: str, quote: str) -> bool:
-    """Is the quote in the passage, word by word? For T4.3.
+    """Is the quote in the passage, word by word?
 
     Full-width and half-width characters count as the same, and white space does not count:
     a PDF breaks lines anywhere, also within Chinese sentences.
@@ -204,8 +204,14 @@ class Citations:
             for message_id, text in texts
         ]
 
+    async def of_run(self, run_id: UUID, ids: Iterable[int]) -> dict[int, Passage | None]:
+        """Those of the passages that this very run was shown, by chunk id. For subtasks, which
+        have no conversation. Whose run it is, the caller has to know."""
+        found = await self._shown(ids, runs.c.id == run_id, None)
+        return {id_: passage for id_, (_, passage) in found.items()}
+
     async def _shown(
-        self, ids: Iterable[int], where: ColumnElement[bool], user_id: str
+        self, ids: Iterable[int], where: ColumnElement[bool], user_id: str | None
     ) -> dict[int, tuple[int, Passage | None]]:
         """By chunk id: the question of the run that was the first to see it, and the passage."""
         wanted = set(ids)
@@ -215,7 +221,7 @@ class Citations:
             .join_from(tool_invocations, runs, runs.c.id == call.run_id)
             .where(
                 where,
-                runs.c.user_id == user_id,
+                true() if user_id is None else runs.c.user_id == user_id,
                 call.tool_name == SEARCH_TOOL,
                 call.status == InvocationStatus.SUCCEEDED,
                 # One condition, so that a stored result is read once and not once per id.

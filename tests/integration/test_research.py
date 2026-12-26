@@ -1,0 +1,435 @@
+"""The research workflow (T4.3): made-up evidence is found and looked for again."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
+from decimal import Decimal
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from langchain_core.runnables import RunnableConfig
+from pydantic import JsonValue
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from polaris.core.broadcast import Broadcaster
+from polaris.core.budget import Budget, Pricing
+from polaris.core.journal import Journal
+from polaris.core.loop import AgentLoop
+from polaris.core.messages import SystemMessage
+from polaris.core.worker import Worker
+from polaris.db import create_engine
+from polaris.model.gateway import ModelGateway
+from polaris.model.types import (
+    Finish,
+    ModelEvent,
+    ModelRequest,
+    TextDelta,
+    ToolCallComplete,
+    Usage,
+)
+from polaris.rag.citations import Citations, Shown
+from polaris.security.untrusted import untrusted
+from polaris.tools.executor import ToolExecutor
+from polaris.tools.registry import (
+    SEARCH_TOOL,
+    SideEffect,
+    Tool,
+    ToolArgs,
+    ToolContext,
+    ToolOutput,
+    ToolRegistry,
+)
+from polaris.workflow import graph as graphs
+from polaris.workflow.research import (
+    BUDGET,
+    MAX_FINDINGS,
+    MAX_TOPICS,
+    Research,
+    research_profiles,
+)
+from polaris.workflow.runs import Runs
+from polaris.workflow.state import total_usage
+from tests.integration.test_workflow import libpq
+
+pytestmark = pytest.mark.integration
+
+USER = "kevin"
+PASSAGES = {
+    1: "可重复读在第一次快照读时生成 ReadView，之后一直复用。",
+    2: "读已提交的每次快照读都会重新生成 ReadView。",
+    3: "间隙锁锁住索引记录之间的空隙，防止其他事务插入。",
+}
+QUOTES = {1: "第一次快照读时生成 ReadView", 2: "每次快照读都会重新生成", 3: "间隙锁锁住索引记录"}
+
+
+class Args(ToolArgs):
+    query: str
+
+
+def finding(chunk: int, quote: str | None = None) -> dict[str, Any]:
+    return {"claim": f"说法{chunk}", "chunk": chunk, "quote": quote or QUOTES.get(chunk, "没有")}
+
+
+def found(*findings: dict[str, Any]) -> str:
+    return json.dumps({"findings": findings}, ensure_ascii=False)
+
+
+def topics(*asks: str, gaps: Sequence[int | None] = ()) -> str:
+    numbers = gaps or [None] * len(asks)
+    listed = [{"title": a, "ask": a, "gap": g} for a, g in zip(asks, numbers, strict=True)]
+    return f"```json\n{json.dumps({'topics': listed}, ensure_ascii=False)}\n```"
+
+
+class Provider:
+    """Each kind of run has a list of answers. A researcher searches for its topic first, and
+    its answer is that for the topic."""
+
+    name = "mock"
+    model = "mock"
+
+    def __init__(self) -> None:
+        self.plans: list[str] = []
+        self.finds: dict[str, str] = {}
+        self.reports: list[str] = []
+        self.asked: dict[str, list[ModelRequest]] = {"plan": [], "find": [], "write": []}
+        self.hold: asyncio.Event | None = None
+        self.stop_at = ""  # never answers to this kind of run
+
+    async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
+        system = request.messages[0]
+        assert isinstance(system, SystemMessage)
+        yield Usage(100, 10)
+        question = next(m.content for m in request.messages if m.role == "user")
+        if system.content.startswith("You plan"):
+            self.asked["plan"].append(request)
+            await self._maybe_stop("plan")
+            yield TextDelta(self.plans.pop(0))
+        elif system.content.startswith("You write"):
+            self.asked["write"].append(request)
+            await self._maybe_stop("write")
+            yield TextDelta(self.reports.pop(0))
+        else:
+            assert system.content.startswith("You look")
+            topic = question.split("\n")[0]
+            if request.messages[-1].role != "tool":
+                yield ToolCallComplete("c", SEARCH_TOOL, {"query": topic})
+                yield Finish("tool_calls")
+                return
+            self.asked["find"].append(request)
+            if self.hold:
+                await self.hold.wait()
+            yield TextDelta(self.finds[topic])
+        yield Finish("stop")
+
+    async def _maybe_stop(self, kind: str) -> None:
+        if self.stop_at == kind:
+            await asyncio.Event().wait()
+
+    def said_to(self, kind: str, number: int = 0) -> str:
+        return self.asked[kind][number].messages[1].content
+
+
+class Setup:
+    def __init__(self, engine: AsyncEngine):
+        self.engine = engine
+        self.provider = Provider()
+        self.shows: dict[str, list[int]] = {}  # by topic; every passage if there is nothing
+        broadcaster = Broadcaster()
+        self.journal = Journal(engine, broadcaster.notify)
+        self.broadcaster = broadcaster
+
+    async def _search(self, args: Args, ctx: ToolContext) -> ToolOutput:
+        content = "Found."
+        chunks: list[JsonValue] = []
+        for id_ in self.shows.get(args.query, list(PASSAGES)):
+            passage = untrusted(PASSAGES[id_], "document", chunk=id_)
+            start = len(content) + 2 + passage.index(PASSAGES[id_])
+            content += f"\n\n{passage}"
+            chunks.append(
+                Shown(
+                    chunk_id=id_,
+                    document_id=uuid4(),
+                    title="mysql.pdf",
+                    headings=("事务",),
+                    page=id_,
+                    start=start,
+                    end=start + len(PASSAGES[id_]),
+                ).model_dump(mode="json")
+            )
+        return ToolOutput(content, {"complete": True, "chunks": chunks})
+
+    @asynccontextmanager
+    async def working(self, budget: Budget = BUDGET, kind: type[Research] = Research) -> Any:
+        async def write(args: Args, ctx: ToolContext) -> str:
+            raise AssertionError("no run of the research may write")
+
+        search = Tool(
+            SEARCH_TOOL,
+            "Search.",
+            Args,
+            self._search,
+            side_effect=SideEffect.NONE,
+            data_egress=False,
+        )
+        tools = ToolRegistry([search, Tool("save_note", "Write.", Args, write)])
+        loop = AgentLoop(
+            ModelGateway(self.provider),
+            ToolExecutor(tools),
+            pricing=Pricing(usd_per_million_input=Decimal(1), usd_per_million_output=Decimal(1)),
+        )
+        self.worker = worker = Worker(
+            self.engine,
+            loop,
+            journal=self.journal,
+            profiles=research_profiles(loop),
+            takeover_delay_s=0.0,
+            lock_wait_s=2.0,
+        )
+        task = asyncio.create_task(worker.run())
+        try:
+            async with asyncio.timeout(20), graphs.checkpointer(libpq(self.engine)) as saver:
+                runs = Runs(self.journal, self.broadcaster, worker.submit)
+                research = kind(runs, Citations(self.engine), budget=budget)
+                yield research.graph().compile(checkpointer=saver)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def research(self, **options: Any) -> dict[str, Any]:
+        async with self.working(**options) as graph:
+            begin = Research.begin("两种隔离级别的 ReadView 有什么区别？", user_id=USER)
+            return await graphs.start(graph, "t", begin)
+
+
+@pytest.fixture
+async def setup(new_database: Callable[..., str]) -> AsyncIterator[Setup]:
+    engine = create_engine(new_database())
+    yield Setup(engine)
+    await engine.dispose()
+
+
+async def test_from_the_question_to_the_report(setup: Setup) -> None:
+    model = setup.provider
+    model.plans = [topics("可重复读", "读已提交")]
+    model.finds = {"可重复读": found(finding(1)), "读已提交": found(finding(2), finding(3))}
+    model.reports = ["一个复用[c1]，一个每次生成[c2]。"]
+    done = await setup.research()
+
+    assert done["report"] == (
+        "一个复用[c1]，一个每次生成[c2]。\n\n## 来源\n\n"
+        "- [c1] mysql.pdf > 事务 (第 1 页)\n  > 第一次快照读时生成 ReadView\n"
+        "- [c2] mysql.pdf > 事务 (第 2 页)\n  > 每次快照读都会重新生成"
+    )
+    assert (done["status"], done["missing"], done["round"]) == ("COMPLETED", [], 1)
+    assert done["tainted"]  # it has read documents
+    # One plan, two researchers with two answers each, one report.
+    assert total_usage(done["used"]).tokens.total == 6 * 110
+    tools = {
+        kind: {tool["function"]["name"] for request in asked for tool in request.tools}
+        for kind, asked in model.asked.items()
+    }
+    assert tools == {"plan": set(), "find": {SEARCH_TOOL}, "write": set()}
+
+
+@pytest.mark.parametrize(
+    "made_up",
+    [
+        finding(1, "可重复读每次都会重新生成 ReadView"),  # not what the passage says
+        finding(3),  # a real passage, but this run was not shown it
+        finding(999, QUOTES[1]),  # there is no such passage
+        finding(1, "ReadView"),  # in the passage, but it shows nothing
+    ],
+)
+async def test_made_up_evidence_is_found_and_looked_for_again(
+    setup: Setup, made_up: dict[str, Any]
+) -> None:
+    model = setup.provider
+    setup.shows = {"可重复读": [1, 2]}
+    model.plans = [topics("可重复读", "间隙锁"), topics("快照读", gaps=[1])]
+    model.finds = {
+        "可重复读": found(made_up),
+        "间隙锁": found(finding(3)),
+        "快照读": found(finding(1)),
+    }
+    model.reports = ["复用[c1]，锁住空隙[c3]。"]
+    done = await setup.research()
+
+    assert (done["status"], done["round"], done["missing"]) == ("COMPLETED", 2, [])
+    assert done["checked"]["1-1"]["accepted"] == []
+    assert done["checked"]["1-1"]["rejected"] == [made_up]
+    assert done["checked"]["2-1"]["accepted"] == [finding(1)]
+    gaps = model.said_to("plan", 1)
+    assert "the quotes were not in the passages" in gaps and "可重复读" in gaps
+    assert "间隙锁" not in gaps
+
+
+async def test_what_stays_missing_is_said(setup: Setup) -> None:
+    model = setup.provider
+    model.plans = [topics("可重复读", "聚簇索引"), topics("主键索引", "别的", gaps=[1, 7])]
+    model.finds = {
+        "可重复读": found(finding(1)),
+        "聚簇索引": found(),
+        "主键索引": "I found nothing, sorry.",
+    }
+    model.reports = ["复用[c1]。文档没有讲聚簇索引。"]
+    done = await setup.research()
+
+    assert (done["status"], done["missing"]) == ("COMPLETED_WITH_GAPS", ["聚簇索引"])
+    assert set(done["topics"]) == {"1-1", "1-2", "2-1"}  # nothing about a gap that is none
+    assert '"missing": [\n  "聚簇索引"\n ]' in model.said_to("write")
+
+
+async def test_without_any_evidence_no_model_writes(setup: Setup) -> None:
+    model = setup.provider
+    model.plans = [topics("聚簇索引"), topics()]
+    model.finds = {"聚簇索引": found()}
+    done = await setup.research()
+    assert (done["status"], done["missing"]) == ("COMPLETED_WITH_GAPS", ["聚簇索引"])
+    assert done["report"] == "没有从你的文档里得到有依据的答案。"
+    assert model.asked["write"] == []
+
+
+@pytest.mark.parametrize("bad", ["另一个说法[c3]。", "没有引用。"])
+async def test_a_report_can_only_cite_what_was_checked(setup: Setup, bad: str) -> None:
+    model = setup.provider
+    model.plans = [topics("可重复读")]
+    model.finds = {"可重复读": found(finding(1), finding(3, "编造的一句原文，长度也够"))}
+    model.reports = [bad, "复用[c1]。"]
+    done = await setup.research()
+    assert done["report"].startswith("复用[c1]。\n\n## 来源")
+
+    # The same in another thread, but the model does not learn.
+    model.plans, model.reports = [topics("可重复读")], [bad, bad]
+    async with setup.working() as graph:
+        done = await graphs.start(graph, "other", Research.begin("区别？", user_id=USER))
+    assert done["report"].startswith("## 可重复读\n\n- 说法1 [c1]\n\n## Sources") or done[
+        "report"
+    ].startswith("## 可重复读\n\n- 说法1 [c1]\n\n## 来源")
+    assert "c3" not in done["report"]
+
+
+async def test_a_plan_that_cannot_be_read_is_asked_for_again(setup: Setup) -> None:
+    model = setup.provider
+    model.plans = ["First, I would look at MySQL.", topics("可重复读")]
+    model.finds = {"可重复读": found(finding(1))}
+    model.reports = ["复用[c1]。"]
+    assert (await setup.research())["status"] == "COMPLETED"
+
+    # Without any plan the question itself is the topic.
+    model.plans, model.reports = ["no", '{"topics": []}'], ["复用[c1]。"]
+    model.finds = {"只有问题？": found(finding(1))}
+    async with setup.working() as graph:
+        done = await graphs.start(graph, "other", Research.begin("只有问题？", user_id=USER))
+    assert (done["status"], len(done["topics"])) == ("COMPLETED", 1)
+
+
+async def test_the_user_cancels_two_runs_at_once(setup: Setup) -> None:
+    model = setup.provider
+    model.plans = [topics("可重复读", "读已提交")]
+    model.finds = {"可重复读": found(finding(1)), "读已提交": found(finding(2))}
+    model.hold = asyncio.Event()
+    async with setup.working() as graph:
+        going = asyncio.create_task(
+            graphs.start(graph, "t", Research.begin("区别？", user_id=USER))
+        )
+        while len(model.asked["find"]) < 2:
+            await asyncio.sleep(0.01)
+        async with setup.engine.connect() as conn:
+            rows = await conn.exec_driver_sql("SELECT id FROM runs WHERE status = 'running'")
+            ids = [id_ for (id_,) in rows]
+        assert len(ids) == 2
+        for id_ in ids:
+            await setup.worker.cancel(id_, user_id=USER)
+        done = await going
+    assert (done["status"], done["report"]) == ("ABORTED", "")
+    assert model.asked["write"] == []
+
+
+@pytest.mark.parametrize("kind", ["plan", "write"])
+async def test_the_user_cancels_a_run_without_tools(setup: Setup, kind: str) -> None:
+    model = setup.provider
+    model.plans, model.reports = [topics("可重复读")], ["复用[c1]。"]
+    model.finds = {"可重复读": found(finding(1))}
+    model.stop_at = kind
+    async with setup.working() as graph:
+        going = asyncio.create_task(
+            graphs.start(graph, "t", Research.begin("区别？", user_id=USER))
+        )
+        while not model.asked[kind]:
+            await asyncio.sleep(0.01)
+        async with setup.engine.connect() as conn:
+            rows = await conn.exec_driver_sql("SELECT id FROM runs WHERE status = 'running'")
+            [id_] = [id_ for (id_,) in rows]
+        await setup.worker.cancel(id_, user_id=USER)
+        done = await going
+    assert (done["status"], done["report"]) == ("ABORTED", "")
+    assert len(model.asked[kind]) == 1
+
+
+async def test_too_little_budget_looks_for_less(setup: Setup) -> None:
+    model = setup.provider
+    model.plans = [topics("可重复读", "读已提交", "间隙锁")]
+    model.finds = {"可重复读": found(finding(1)), "读已提交": found(finding(2))}
+    model.reports = ["复用[c1]，重新生成[c2]。"]
+    # After the plan there are enough steps for two runs, and not for three. After these two there
+    # are enough for the report, and not for another round.
+    budget = BUDGET.model_copy(update={"max_steps": 7})
+    done = await setup.research(budget=budget)
+    assert (done["status"], done["missing"]) == ("COMPLETED_WITH_GAPS", ["间隙锁"])
+    assert done["report"].startswith("复用[c1]，重新生成[c2]。")
+    assert len(model.asked["plan"]) == 1
+
+
+async def test_asking_again_is_paid_as_well(setup: Setup) -> None:
+    setup.provider.plans = ["not a plan", topics("可重复读")]
+    done = await setup.research(budget=BUDGET.model_copy(update={"max_steps": 2}))
+    assert len(setup.provider.asked["plan"]) == 1
+    assert (done["status"], len(done["missing"])) == ("COMPLETED_WITH_GAPS", 1)
+
+
+async def test_a_model_cannot_make_the_work_endless(setup: Setup) -> None:
+    model = setup.provider
+    model.plans = [topics(*"abcdef")]
+    model.finds = {name: found(*[finding(1)] * 20) for name in "abcdef"}
+    model.reports = ["复用[c1]。"]
+    done = await setup.research()
+    assert len(done["topics"]) == len(model.asked["find"]) == MAX_TOPICS
+    assert {len(checked["accepted"]) for checked in done["checked"].values()} == {MAX_FINDINGS}
+
+
+@pytest.mark.parametrize("node", ["_plan", "_research", "_cite_check", "_write"])
+async def test_a_node_that_runs_again_asks_no_model_again(setup: Setup, node: str) -> None:
+    """Also in the second round, where the messages are made from what was found before."""
+    model = setup.provider
+    model.plans = [topics("可重复读"), topics("快照读", gaps=[1])]
+    model.finds = {"可重复读": found(finding(9)), "快照读": found(finding(1))}
+    model.reports = ["复用[c1]。"]
+    passes = {"_plan": 2, "_research": 2, "_cite_check": 2, "_write": 1}[node]
+
+    class Dies(Research):
+        entered = 0
+
+    async def dying(self: Dies, state: Any, config: RunnableConfig) -> Any:
+        given = (state,) if node == "_cite_check" else (state, config)
+        result = await getattr(Research, node)(self, *given)
+        Dies.entered += 1
+        if Dies.entered == passes:
+            raise ConnectionError("the process died")
+        return result
+
+    setattr(Dies, node, dying)
+    with pytest.raises(ConnectionError):
+        await setup.research(kind=Dies)
+    # Another process, with nothing but the database.
+    async with setup.working() as graph:
+        done = await graphs.go_on(graph, "t")
+    assert (done["status"], done["round"]) == ("COMPLETED", 2)
+    assert {kind: len(asked) for kind, asked in model.asked.items()} == {
+        "plan": 2,
+        "find": 2,
+        "write": 1,
+    }

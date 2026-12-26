@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 _UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
+_FENCE = re.compile(r"^```\w*\s*\n(.*)\n\s*```$", re.DOTALL)
 
 
 def storable(value: Any) -> Any:
@@ -36,3 +37,9 @@ def storable(value: Any) -> Any:
     if isinstance(value, dict):
         return {storable(key): storable(item) for key, item in value.items()}
     return value
+
+
+def unfenced(text: str) -> str:
+    """The JSON in an answer of a model that has put it into a code block all the same."""
+    text = text.strip()
+    return fenced[1] if (fenced := _FENCE.match(text)) else text

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -26,6 +25,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictInt, TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from polaris.context.tokens import estimate_tokens
+from polaris.core.text import unfenced
 from polaris.memory.episodes import Episode, Episodes
 from polaris.memory.facts import (
     MAX_CONTENT_CHARS,
@@ -122,7 +122,6 @@ class _Decision(BaseModel):
 
 _CANDIDATES = TypeAdapter(list[Candidate])
 _DECISIONS = TypeAdapter(list[_Decision])
-_FENCE = re.compile(r"^```\w*\s*\n(.*)\n\s*```$", re.DOTALL)
 _KNOWLEDGE = {FactKind.WEAK, FactKind.MASTERED}
 
 
@@ -370,7 +369,7 @@ def _question(asked: Sequence[_Open], facts: Sequence[Fact], forgotten: Sequence
 
 
 def read_candidates(text: str) -> list[Candidate]:
-    found = _CANDIDATES.validate_json(_json(text))
+    found = _CANDIDATES.validate_json(unfenced(text))
     unique = {(content_hash(item.content), item.ended): item for item in found}
     return list(unique.values())[:MAX_CANDIDATES]
 
@@ -380,7 +379,7 @@ def read_decisions(
 ) -> list[tuple[Action, int | None]]:
     """For each candidate the action and the number of the fact, if it needs one. ``asked``: the
     candidates, each with the numbers of the facts it can be about."""
-    answer = _DECISIONS.validate_json(_json(text))
+    answer = _DECISIONS.validate_json(unfenced(text))
     found = {item.candidate: item for item in answer}
     if len(answer) != len(asked) or set(found) != set(range(1, len(asked) + 1)):
         raise ValueError("not one decision for each candidate")
@@ -397,8 +396,3 @@ def read_decisions(
         else:
             decisions.append((decision.action, decision.fact))
     return decisions
-
-
-def _json(text: str) -> str:
-    text = text.strip()
-    return fenced[1] if (fenced := _FENCE.match(text)) else text

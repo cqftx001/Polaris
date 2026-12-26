@@ -394,6 +394,11 @@ A node names a run by its place in the workflow. If it runs again after a crash,
 run, so results that are stored are not worked out again. If a run waits for an approval, so does
 the workflow.
 
+`workflow/research.py` answers a question from the user's documents: a plan, one run for each topic
+at the same time, then the report. A program compares every quote with the passage it is said to
+come from. What does not match is thrown away, and a topic without evidence is looked for once
+more. The report lists what the documents do not cover.
+
 ## Long conversations
 
 A request to the model has at most `POLARIS_CONTEXT_TOKENS` tokens (64,000 by default, an

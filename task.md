@@ -33,10 +33,10 @@
 | T3.3 | 事实提炼 | ✅ | claude/project-thread-pnkg1o / #26 |
 | T3.4 | 记忆召回 | ✅ | claude/project-thread-pnkg1o / #28 |
 | T3.5 | `remember` / `forget` | ✅ | claude/project-thread-pnkg1o / #28 |
-| T3.6 | E2 记忆评测 | ✅ | claude/project-thread-pnkg1o / #29 |
-| T4.1 | `get_or_start_run` + 确定性 run_id + checkpointer + run profile | 👀 | claude/project-thread-pnkg1o |
+| T3.6 | E2 记忆评测 | ✅ | #29 |
+| T4.1 | `get_or_start_run` + 确定性 run_id + checkpointer + run profile | ✅ | #30 |
 | T4.2 | 讲义学习图 | ⬜ | |
-| T4.3 | 课题研究图 | ⬜ | |
+| T4.3 | 课题研究图 | 👀 | claude/project-thread-pnkg1o |
 | T4.4 | 工作流崩溃恢复 | ⬜ | |
 | T4.5 | E3 评测 | ⬜ | |
 | T5.1 | 通知服务 mock + E4 故障注入 | ⬜ | |
@@ -1133,7 +1133,7 @@
 
 **测试结果**：评测的 16 个用例在本机通过，ruff 和 mypy 无问题。
 
-## T4.1 工作流底座 👀
+## T4.1 工作流底座 ✅
 
 **步骤**
 1. 迁移 0012：`runs.profile`（旧数据为 `chat`）和 LangGraph 的 4 张 checkpoint 表。
@@ -1180,3 +1180,22 @@
 - 演示图的节点重跑用抛出异常来模拟，没有在图运行时杀掉进程；杀进程的测试只覆盖程序 run 本身。
 - checkpoint 表里没有用户 id，对外提供接口时要检查 thread 属于谁（T4.2）。
 - checkpoint 不会自动清理。
+
+## T4.3 课题研究图 👀
+
+**步骤**
+1. `workflow/research.py`：plan → 并行 research → cite_check → write，缺证据的子课题补查一轮。
+2. 三个 profile：`supervisor`、`research_writer` 没有工具，`researcher` 只能检索。
+3. `Citations.of_run`：只看某个 run 自己检索到的片段。`AgentLoop.limited`：同一个模型和限制，换提示词和工具范围。
+
+**设计决策**：和原计划的差别见 Plan.md §4.3。另外：
+- 引用太短不算证据（中文 8 个字、英文 16 个字母以下），否则一个术语在哪个片段里都能找到。
+- 发现和缺口来自读过文档的模型，再给别的模型看时放在不可信标记里。标记的 id 由工作流编号算出，节点重跑时输入才不变。
+- 模型的回答读不了时换 `attempt` 再问一次。规划仍然读不了，就把原问题当成一个子课题。
+- 预算不够所有子课题时，从后面去掉，在报告里列为缺失。
+
+**测试结果**：835 个单元测试、530 个集成测试通过。26 个变异里起初有 10 个没被发现；补测试后 6 个能发现，另外 4 个不改变结果（例如已校验过的发现再校验一遍）。
+
+**已知限制**
+- 只证明引用是真的，不证明它支持这个说法。
+- 还没有接口，等 T4.2 的工作流接口合并后接上。
