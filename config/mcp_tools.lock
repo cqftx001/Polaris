@@ -47,7 +47,7 @@
     },
     "study": {
       "get_mastery": {
-        "description": "Look up how well the user knows one item (0 to 1), and when its next review is.\n\nName the item by its id or by its title. If several items have the title, up to\nten are listed, and more is true if there are others.\n",
+        "description": "Look up how well the user knows one item (0 to 1), and when its next review is.\n\nName the item by its id or by its title. If several items have the title, up to\nten are listed, and more is true if there are others.",
         "input_schema": {
           "properties": {
             "knowledge_id": {
@@ -83,7 +83,7 @@
         "output_schema": null
       },
       "list_due_reviews": {
-        "description": "List what the user should review now, the most overdue first.\n\nIf nothing is due, next_review_at says when the next review is. Mastery is from 0 to 1.\n",
+        "description": "List what the user should review now, the most overdue first.\n\nIf nothing is due, next_review_at says when the next review is. Mastery is from 0 to 1.",
         "input_schema": {
           "properties": {
             "limit": {
@@ -137,7 +137,7 @@
         "output_schema": null
       },
       "record_review": {
-        "description": "Record how well the user remembered an item, after they reviewed it.\n\nOnly use a rating that the user gave or clearly expressed. Name the item by its id or by\nits title; a new title adds a new item. If several items have the title, the answer\nlists them: ask the user which one is meant. Within one run an item counts once, so a\nrepeated call is harmless. If the client sends no run id, each call counts.\n",
+        "description": "Record how well the user remembered an item, after they reviewed it.\n\nOnly use a rating that the user gave or clearly expressed. Name the item by its id or by\nits title; a new title adds a new item. If several items have the title, the answer\nlists them: ask the user which one is meant. Within one run an item counts once, so a\nrepeated call is harmless. If the client sends no run id, each call counts.",
         "input_schema": {
           "properties": {
             "knowledge_id": {
