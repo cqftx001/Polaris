@@ -355,3 +355,24 @@ never its text. Texts that other libraries put into their messages are replaced 
 of tools, hooks and models do appear.
 
 Verified dependency versions and APIs are recorded in [docs/dependencies.md](docs/dependencies.md).
+
+## Evaluation
+
+E1 measures how well questions about real notes are answered, with keyword search, vector search and
+both together. The 66 questions are in `eval/datasets/e1-v1`, and the notes are
+[a public repository](https://github.com/cqftx001/interview.md) at the commit that `dataset.json`
+names. Only their checksums are kept here.
+
+```bash
+git clone https://github.com/cqftx001/interview.md ../interview.md
+git -C ../interview.md checkout 9596febc2a55b3ba1e6c28ade25fadb0f8e718f5
+uv run python -m eval.e1 index --notes ../interview.md/notes  # a database of its own
+uv run python -m eval.e1 search --run NAME
+uv run python -m eval.e1 answer --run NAME --split test       # calls the model 3 times per question
+uv run python -m eval.e1 judge --run NAME                     # needs POLARIS_JUDGE_MODEL
+uv run python -m eval.e1 report --run NAME                    # eval/reports/e1-NAME.md
+```
+
+It uses the models that Polaris is set up with. If a quota runs out, run the same step again later:
+it goes on where it stopped. Use the questions of `--split dev` to try out changes, and those of
+`test` only for a report.

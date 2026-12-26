@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -183,3 +184,25 @@ def test_what_was_not_run_is_said() -> None:
     report = render(CONFIG, QUESTIONS, [], [], [], [])
     assert report.count("\n未测\n") == 2
     assert "还没有验证" in report
+
+
+def test_the_models_are_those_of_polaris_but_the_judge_is_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in [name for name in os.environ if name.startswith(("POLARIS_", "DASHSCOPE_"))]:
+        monkeypatch.delenv(name)
+    env = {
+        "POLARIS_PROVIDER": "qwen",
+        "POLARIS_QWEN_MODEL": "answers",
+        "DASHSCOPE_API_KEY": "k",
+        "DASHSCOPE_BASE_URL": "http://hosted.test/v1",
+        "POLARIS_EMBEDDING_PROVIDER": "ollama",
+    }
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert e1._embeddings(cached=False).model == "ollama/qwen3-embedding:8b@1024"
+    assert e1._chat().model == "answers"
+    with pytest.raises(ValueError, match="POLARIS_JUDGE_MODEL"):
+        e1._chat("POLARIS_JUDGE_MODEL")
+    monkeypatch.setenv("POLARIS_JUDGE_MODEL", "judge")
+    assert e1._chat("POLARIS_JUDGE_MODEL").model == "judge"

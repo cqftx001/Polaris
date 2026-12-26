@@ -9,15 +9,15 @@ from polaris.context.compaction import ContextLimits
 from polaris.core.loop import AgentLoop
 from polaris.ext.mcp_host.host import load_host
 from polaris.ext.skills import load_skills
+from polaris.model.connect import embedder_for, provider_for
 from polaris.model.embedding import (
     EmbeddingGateway,
-    OpenAICompatEmbedder,
     connect_cache,
     load_embedding_config,
 )
 from polaris.model.gateway import ModelGateway
-from polaris.model.ollama import OllamaEmbedder, ollama_client, ollama_problem
-from polaris.model.openai_compat import OpenAICompatProvider, load_provider_config
+from polaris.model.ollama import ollama_problem
+from polaris.model.openai_compat import load_provider_config
 from polaris.observability import export, logs
 from polaris.tools.executor import ToolExecutor
 from polaris.tools.registry import ToolRegistry
@@ -49,18 +49,10 @@ def main() -> int:
                 logger.warning(problem)  # start all the same
     stop_export = export.start() if export_traces else None
 
-    local = provider_config.name == "ollama"
-    provider = OpenAICompatProvider(
-        provider_config,
-        http_client=ollama_client(provider_config.timeout_s) if local else None,
-    )
-    embedder: OllamaEmbedder | OpenAICompatEmbedder | None = None
-    cache = embeddings = None
+    provider = provider_for(provider_config)
+    embedder = cache = embeddings = None
     if embedding_config:
-        if embedding_config.name == "ollama":
-            embedder = OllamaEmbedder(embedding_config)
-        else:
-            embedder = OpenAICompatEmbedder(embedding_config)
+        embedder = embedder_for(embedding_config)
         cache = connect_cache(load_settings().redis_url)
         embeddings = EmbeddingGateway(embedder, cache)
 

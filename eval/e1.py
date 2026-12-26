@@ -38,14 +38,14 @@ from polaris.config import load_settings
 from polaris.core._base import DomainModel
 from polaris.core.messages import SystemMessage, UserMessage
 from polaris.db import create_engine
+from polaris.model.connect import embedder_for, provider_for
 from polaris.model.embedding import (
     EmbeddingGateway,
-    OpenAICompatEmbedder,
     connect_cache,
     load_embedding_config,
 )
 from polaris.model.gateway import ModelGateway
-from polaris.model.openai_compat import OpenAICompatProvider, load_provider_config
+from polaris.model.openai_compat import load_provider_config
 from polaris.model.types import ModelErrorKind, ModelProviderError, ModelRequest
 from polaris.rag.chunking import MAX_CHARS, OVERLAP_CHARS
 from polaris.rag.citations import Passage, check
@@ -449,7 +449,7 @@ def _embeddings(*, cached: bool) -> EmbeddingGateway:
     if not config:
         raise ValueError("no embedding service is set up")
     cache = connect_cache(load_settings().redis_url) if cached else None
-    return EmbeddingGateway(OpenAICompatEmbedder(config), cache)
+    return EmbeddingGateway(embedder_for(config), cache)
 
 
 def _chat(model_variable: str | None = None) -> ModelGateway:
@@ -460,7 +460,7 @@ def _chat(model_variable: str | None = None) -> ModelGateway:
         if not env.get(model_variable):
             raise ValueError(f"{model_variable} is required: a model that did not answer itself")
         env[f"POLARIS_{name.upper()}_MODEL"] = env[model_variable]
-    return ModelGateway(OpenAICompatProvider(load_provider_config(name, env)))
+    return ModelGateway(provider_for(load_provider_config(name, env)))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
