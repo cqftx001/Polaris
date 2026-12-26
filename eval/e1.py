@@ -15,38 +15,40 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import hashlib
 import json
-import os
-import subprocess
 import sys
 import time
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
 
-import psycopg
-from alembic import command
-from alembic.config import Config
 from pydantic import ValidationError
-from sqlalchemy import make_url, select
+from sqlalchemy import select
 
+from eval import common
+from eval.common import (
+    REPORTS,
+    ROOT,
+    RUNS,
+    append,
+    chat_gateway,
+    embedding_gateway,
+    eval_database,
+    new_database,
+    read,
+    settings,
+    sha256,
+)
 from eval.report import render
-from polaris.config import load_settings
 from polaris.core._base import DomainModel
 from polaris.core.messages import SystemMessage, UserMessage
 from polaris.db import chunks, create_engine
-from polaris.model.connect import embedder_for, provider_for
 from polaris.model.embedding import (
     EmbeddingGateway,
-    connect_cache,
-    load_embedding_config,
 )
 from polaris.model.gateway import ModelGateway
-from polaris.model.openai_compat import load_provider_config
 from polaris.model.types import ModelErrorKind, ModelProviderError, ModelRequest
 from polaris.rag.chunking import MAX_CHARS, OVERLAP_CHARS
 from polaris.rag.citations import Passage, check
@@ -58,10 +60,7 @@ from polaris.rag.retrieve import CANDIDATES, MAX_RESULTS, Hit, Retriever, Search
 from polaris.rag.status import DocumentStatus
 from polaris.security.untrusted import untrusted
 
-ROOT = Path(__file__).parents[1]
 DATASET = ROOT / "eval" / "datasets" / "e1-v1"
-RUNS = ROOT / "eval" / "runs"
-REPORTS = ROOT / "eval" / "reports"
 DATABASE = "polaris_eval_e1"  # belongs to this program, which drops it
 USER = "e1"
 SHOWN = 5  # passages in a prompt, as search_documents does by default
@@ -371,25 +370,6 @@ def _place(hit: Hit) -> dict[str, Any]:
     }
 
 
-# --- files ---
-
-
-def sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def read(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
-    # Not splitlines: it also divides at characters that JSON leaves as they are.
-    return [json.loads(line) for line in path.read_text().split("\n") if line]
-
-
-def append(path: Path, row: dict[str, Any]) -> None:
-    with path.open("a") as file:
-        file.write(json.dumps(row, ensure_ascii=False) + "\n")
-
-
 def _sample_prompts() -> tuple[str, str]:
     """Complete prompts for a made-up question, to notice a change of any part."""
     question = Question(
@@ -412,26 +392,11 @@ def _sample_prompts() -> tuple[str, str]:
 def configuration(index: dict[str, Any] | None, **models: str | None) -> dict[str, Any]:
     """What is needed to repeat a run. ``index``: from ``indexed``, None if a step has no use
     for it."""
-
-    def git(*args: str) -> str:
-        return subprocess.run(
-            ["git", *args], cwd=ROOT, capture_output=True, text=True, check=True
-        ).stdout.strip()
-
-    dataset = json.loads((DATASET / "dataset.json").read_text())
+    answer, judge = _sample_prompts()
+    new = settings(DATASET, {"answer": answer, "judge": judge})
+    new["dataset"]["corpus_sha256"] = sha256((DATASET / "corpus.sha256").read_bytes())
     return {
-        "started": datetime.now(UTC).isoformat(timespec="seconds"),
-        "git_sha": git("rev-parse", "HEAD"),
-        "git_changes": bool(git("status", "--porcelain", "--", "src", "eval/*.py", "uv.lock")),
-        "uv_lock_sha256": sha256((ROOT / "uv.lock").read_bytes()),
-        "dataset": {
-            **dataset,
-            "corpus_sha256": sha256((DATASET / "corpus.sha256").read_bytes()),
-        },
-        "prompts_sha256": {
-            name: sha256(prompt.encode())
-            for name, prompt in zip(("answer", "judge"), _sample_prompts(), strict=True)
-        },
+        **new,
         **({"index": index} if index else {}),
         "search": {
             "chunk_chars": MAX_CHARS,
@@ -440,70 +405,16 @@ def configuration(index: dict[str, Any] | None, **models: str | None) -> dict[st
             "rrf_k": RRF_K,
             "passages_in_prompt": SHOWN,
         },
-        "temperature": 0,
         "models": models,
     }
 
 
 def record(folder: Path, index: dict[str, Any] | None = None, **models: str | None) -> None:
     """Writes the configuration, or raises ValueError if the run was begun with another one."""
-    path = folder / "config.json"
-    new = configuration(index, **models)
-    if not path.exists():
-        folder.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(new, indent=2, ensure_ascii=False) + "\n")
-        return
-    old = json.loads(path.read_text())
-    for name, model in models.items():
-        if old["models"].setdefault(name, model) != model:
-            raise ValueError(f"this run was begun with another {name} model: use a new name")
-    if (judge := old["models"].get("judge")) and judge == old["models"].get("answer"):
-        raise ValueError("the judge must be another model than the one that answered")
-    ignored = {"started", "git_sha", "git_changes", "models"}
-    if changed := [key for key in new if key not in ignored and old.get(key) != new[key]]:
-        raise ValueError(f"this run was begun with other settings ({', '.join(changed)})")
-    if new["git_sha"] != old["git_sha"]:
-        old.setdefault("later_git_shas", [])
-        if new["git_sha"] not in old["later_git_shas"]:
-            old["later_git_shas"].append(new["git_sha"])
-    path.write_text(json.dumps(old, indent=2, ensure_ascii=False) + "\n")
+    common.record(folder, configuration(index, **models))
 
 
 # --- the program ---
-
-
-def eval_database() -> str:
-    url = make_url(load_settings().database_url).set(database=DATABASE)
-    return url.render_as_string(hide_password=False)
-
-
-def new_database() -> str:
-    with psycopg.connect(load_settings().libpq_database_url, autocommit=True) as conn:
-        conn.execute(f'DROP DATABASE IF EXISTS "{DATABASE}" WITH (FORCE)')
-        conn.execute(f'CREATE DATABASE "{DATABASE}"')
-    config = Config(toml_file=ROOT / "pyproject.toml")
-    config.attributes["database_url"] = eval_database()
-    command.upgrade(config, "head")
-    return eval_database()
-
-
-def _embeddings(*, cached: bool) -> EmbeddingGateway:
-    config = load_embedding_config()
-    if not config:
-        raise ValueError("no embedding service is set up")
-    cache = connect_cache(load_settings().redis_url) if cached else None
-    return EmbeddingGateway(embedder_for(config), cache)
-
-
-def _chat(model_variable: str | None = None) -> ModelGateway:
-    """The provider of Polaris, for the judge with another of its models."""
-    env = dict(os.environ)
-    name = env.get("POLARIS_PROVIDER") or "qwen"
-    if model_variable:
-        if not env.get(model_variable):
-            raise ValueError(f"{model_variable} is required: a model that did not answer itself")
-        env[f"POLARIS_{name.upper()}_MODEL"] = env[model_variable]
-    return ModelGateway(provider_for(load_provider_config(name, env)))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -535,30 +446,32 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def _index() -> dict[str, Any]:
     lines = (DATASET / "corpus.sha256").read_text().splitlines()
-    return asyncio.run(indexed(eval_database(), [line.split("  ", 1)[1] for line in lines]))
+    return asyncio.run(indexed(eval_database(DATABASE), [line.split("  ", 1)[1] for line in lines]))
 
 
 def _step(args: argparse.Namespace) -> None:
     questions = [q for q in load_questions() if args.split in ("all", q.split)][: args.limit]
     if args.step == "index":
         corpus = load_corpus(args.notes)
-        embeddings = _embeddings(cached=True)
-        count = asyncio.run(index(new_database(), corpus, embeddings))
+        embeddings = embedding_gateway(cached=True)
+        count = asyncio.run(index(new_database(DATABASE), corpus, embeddings))
         print(f"{len(corpus)} files, {count} chunks, {embeddings.model}")
         return
     folder = RUNS / args.run
     if args.step == "search":
-        embeddings = _embeddings(cached=False)  # so that the times are real
+        embeddings = embedding_gateway(cached=False)  # so that the times are real
         record(folder, _index(), embedding=embeddings.model)
-        asyncio.run(search(eval_database(), questions, Models(embeddings), folder / "search.jsonl"))
+        asyncio.run(
+            search(eval_database(DATABASE), questions, Models(embeddings), folder / "search.jsonl")
+        )
     elif args.step == "answer":
-        embeddings, chat = _embeddings(cached=True), _chat()
+        embeddings, chat = embedding_gateway(cached=True), chat_gateway()
         record(folder, _index(), embedding=embeddings.model, answer=chat.model)
         models = Models(embeddings, chat)
         out = folder / "answers.jsonl"
-        asyncio.run(answer(eval_database(), questions, models, out, args.repeats))
+        asyncio.run(answer(eval_database(DATABASE), questions, models, out, args.repeats))
     elif args.step == "judge":
-        chat = _chat("POLARIS_JUDGE_MODEL")
+        chat = chat_gateway("POLARIS_JUDGE_MODEL")
         record(folder, judge=chat.model)
         wanted = {q.id for q in questions}
         answers = [row for row in read(folder / "answers.jsonl") if row["question"] in wanted]

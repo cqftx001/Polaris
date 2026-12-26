@@ -443,6 +443,18 @@ uv run python -m eval.e1 judge --run NAME                     # needs POLARIS_JU
 uv run python -m eval.e1 report --run NAME                    # eval/reports/e1-NAME.md
 ```
 
-It uses the models that Polaris is set up with. If a quota runs out, run the same step again later:
-it goes on where it stopped. Only `index` starts from the beginning. Use the questions of `--split dev` to try out changes, and those of
-`test` only for a report.
+E2 measures what the long-term memory is good for. Ten invented users talk to Polaris in several
+sessions over weeks, and change their minds. Then 48 questions are asked in new sessions: without a
+memory, with earlier conversations only (L2), and with the facts as well (L2 + L3). The users are in
+`eval/datasets/e2-v1`.
+
+```bash
+uv run python -m eval.e2 build --run NAME                     # archives and learns, about 110 calls
+uv run python -m eval.e2 answer --run NAME --split test       # calls the model 3 times per question
+uv run python -m eval.e2 judge --run NAME                     # needs POLARIS_JUDGE_MODEL
+uv run python -m eval.e2 report --run NAME                    # eval/reports/e2-NAME.md
+```
+
+Both use the models that Polaris is set up with. If a quota runs out, run the same step again later:
+it goes on where it stopped. Only `index` starts from the beginning. Use the questions of `--split
+dev` to try out changes, and those of `test` only for a report.

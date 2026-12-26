@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from eval import e1
+from eval.common import read
 from polaris.model.embedding import EmbeddingGateway
 from polaris.model.gateway import ModelGateway, RetryPolicy
 from polaris.model.mock import Fail, MockEmbedder, MockProvider, Text
@@ -53,8 +54,8 @@ async def test_from_the_notes_to_the_judgements(
     out = tmp_path / "search.jsonl"
     await e1.search(database, QUESTIONS[:1], e1.Models(embeddings), out)
     await e1.search(database, QUESTIONS, e1.Models(embeddings), out)  # goes on, repeats nothing
-    found = {(row["question"], row["mode"]): row["rank"] for row in e1.read(out)}
-    assert len(e1.read(out)) == len(found) == 6
+    found = {(row["question"], row["mode"]): row["rank"] for row in read(out)}
+    assert len(read(out)) == len(found) == 6
     assert set(found.values()) == {1}
 
     # The quota ends in the middle, and the next call goes on from there.
@@ -65,10 +66,10 @@ async def test_from_the_notes_to_the_judgements(
     chat = ModelGateway(provider, RetryPolicy(max_attempts=1))
     with pytest.raises(ModelProviderError):
         await e1.answer(database, QUESTIONS, e1.Models(embeddings, chat), out, 1)
-    assert len(e1.read(out)) == 2
+    assert len(read(out)) == 2
     provider = MockProvider([[Text("不知道")]] * 4)
     await e1.answer(database, QUESTIONS, e1.Models(embeddings, ModelGateway(provider)), out, 1)
-    answers = e1.read(out)
+    answers = read(out)
     assert len(answers) == 6
     assert [row["mode"] for row in answers[:3]] == ["hybrid", "keyword", "vector"]
     assert "默认是可重复读" in provider.requests[0].messages[1].content
@@ -83,7 +84,7 @@ async def test_from_the_notes_to_the_judgements(
     turns += [[Text(json.dumps(VERDICT))]] * 4 + [[Text("?")], [Text("?")]]
     judge = MockProvider(turns)
     await e1.judge(QUESTIONS, answers, e1.Models(chat=ModelGateway(judge)), out)
-    given = [row["verdict"] for row in e1.read(out)]
+    given = [row["verdict"] for row in read(out)]
     assert given == [verdict, *[VERDICT] * 4, None]
     assert not any(mode in str(judge.requests) for mode in ("hybrid", "keyword", "vector"))
 
