@@ -543,7 +543,7 @@ async def cancel_workflow(workflow_id: UUID, app: App, user: User) -> WorkflowVi
     return await _workflow(app, workflow_id, user)
 
 
-@router.get("/workflows/{workflow_id}/events", response_class=EventStream)
+@router.get("/workflows/{workflow_id}/events", status_code=200, response_class=EventStream)
 async def stream_workflow(workflow_id: UUID, app: App, user: User) -> Response:
     """A ``state`` with what GET returns, now and after each change, and an ``end``. There is
     nothing to resume: a new connection begins with the present state."""
