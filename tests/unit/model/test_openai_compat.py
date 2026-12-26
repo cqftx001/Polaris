@@ -224,6 +224,7 @@ async def test_status_codes_are_classified(status: int, kind: ModelErrorKind) ->
         ("invalid_parameter_error", "Range of input length should be [1, 9]", "context_too_long"),
         ("context_length_exceeded", "x", "context_too_long"),
         ("Arrearage", "Access denied", "fatal"),  # no message of the user is to blame
+        ("AllocationQuota.FreeTierOnly", "Free quota exhausted. To continue ...", "fatal"),
         ("data_inspection_failed", "Input data may be inappropriate", "rejected"),
     ],
 )

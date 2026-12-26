@@ -208,6 +208,7 @@ _TOO_LONG = (
 # DashScope lists these with the errors of status 400, but no other message would do better.
 _NOT_THE_CONTENT = (
     "arrearage",
+    "allocationquota",  # e.g. AllocationQuota.FreeTierOnly: the free quota is used up
     "account is in good standing",
     "out_of_service",
     "model not exist",

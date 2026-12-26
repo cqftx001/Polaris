@@ -156,7 +156,7 @@ def test_the_request_for_a_summary_is_limited_and_marks_its_data() -> None:
     done = start().compacted.model_copy(update={"summary": "Before: an oak."})
     request = summary_request(done, entries, LIMITS)
     assert sum(map(estimate_message, request.messages)) < LIMITS.max_tokens * 7 // 10
-    assert request.max_output_tokens == 800
+    assert request.max_output_tokens == 800 + 4_000  # models think first, within the limit
     assert request.tools == []
     assert "Before: an oak." in request.messages[1].content
     assert request.messages[1].content.startswith('<untrusted id="')
