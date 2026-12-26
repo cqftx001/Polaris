@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from statistics import median
+from statistics import mean, median
+from typing import Any
 
-from eval.report import NOT_RUN, SPLITS, Row, _share, _spread
+from eval.report import NOT_RUN, SPLITS, Row, _share
 
 GROUPS = {"single": "单个 agent", "workflow": "工作流"}
 KINDS = {"research": "研究", "lecture": "讲义"}
@@ -23,15 +24,12 @@ def render(
     config: Row,
     tasks: Sequence[Row],
     answers: Sequence[Row],
-    samples: Mapping[Key, Sequence[bool]],
-    needs_judge: Mapping[Key, Sequence[int]],
     checks: Sequence[Row],
     judgements: Sequence[Row],
     interrupted: Sequence[Row],
+    requests: Sequence[Row],
     human: Sequence[Row],
 ) -> str:
-    """``samples``: for each cited sentence that was drawn, whether it cites a real passage. Only
-    those were shown to the judge. ``needs_judge``: the topics with a question that needs one."""
     by_id = {task["id"]: task for task in tasks}
     verdicts = {(*_key(row), row["part"]): row["verdicts"] for row in judgements}
     problems = {_key(row): row["problems"] for row in checks}
@@ -40,9 +38,9 @@ def render(
     lines += _setup(config, tasks)
     compared = _in_both_groups(answers)
     lines += _runs(by_id, answers, compared, interrupted)
-    lines += _research(by_id, compared, samples, verdicts)
-    lines += _lectures(by_id, compared, needs_judge, problems, verdicts)
-    lines += _cost(by_id, compared, judgements)
+    lines += _research(by_id, compared, verdicts)
+    lines += _lectures(by_id, compared, problems, verdicts)
+    lines += _cost(by_id, compared, judgements, requests)
     lines += _not_done(compared)
     lines += _human(verdicts, human)
     return "\n".join(lines) + "\n"
@@ -76,7 +74,8 @@ def _setup(config: Row, tasks: Sequence[Row]) -> list[str]:
         f"- 数据集 `{data['version']}`：{sizes}。sha256：研究 `{data['research_sha256'][:12]}`，"
         f"讲义 `{data['lecture_sha256'][:12]}`，笔记清单 `{data['corpus_sha256'][:12]}`。",
         "- 两组只有工作方式不同：单个 agent 用一个 run 做完整个任务，工作流分步骤做。"
-        "模型、temperature、文档、工具和整个任务的预算相同。",
+        "模型、temperature、文档和整个任务的预算相同。工具也相同，只有一点例外："
+        "讲义工作流由程序运行代码题来检查，单个 agent 用 `run_python` 自己查。",
         f"- 预算：{limits}。上下文上限 {config['context_tokens']} token。",
         "- 讲义任务只比到出题为止：工作流的路径直接接受，每个主题都出了第一道题就停。",
         f"- 模型：向量 `{models.get('embedding', NOT_RUN)}`，"
@@ -130,7 +129,7 @@ def _runs(
         lines += [
             "",
             f"有 {len(interrupted)} 次因为外部服务（额度、网络、沙箱）中断，"
-            "这些任务从头重跑，中断前用掉的 token 不在下面的统计里。",
+            "这些任务从头重跑，中断前用掉的 token 只算进最后的总数。",
         ]
     return [*lines, ""]
 
@@ -147,25 +146,40 @@ def _of(
     ]
 
 
-def _repeats(rows: Sequence[Row]) -> list[int]:
-    return sorted({row["repeat"] for row in rows})
+type Verdicts = Mapping[tuple[str, str, int, str], list[bool] | None]
 
 
-def _research(
-    by_id: dict[str, Row],
-    answers: Sequence[Row],
-    samples: Mapping[Key, Sequence[bool]],
-    verdicts: Mapping[tuple[str, str, int, str], list[bool] | None],
-) -> list[str]:
+def _in_both(rows: Sequence[Row], known: Mapping[Key, Any]) -> tuple[list[Row], int]:
+    """Those whose result is known for both groups, or they would be compared on other tasks. And
+    how many tasks are left out."""
+    unknown = {(row["id"], row["repeat"]) for row in rows if known[_key(row)] is None}
+    return [row for row in rows if (row["id"], row["repeat"]) not in unknown], len(unknown)
+
+
+def _mean(flags: Flags) -> str:
+    """The mean of the shares of all repeats, with the lowest and the highest of them."""
+    by_repeat: dict[int, list[bool]] = {}
+    for row, flag in flags:
+        by_repeat.setdefault(row["repeat"], []).append(flag)
+    if not by_repeat:
+        return "—"
+    shares = [mean(own) for own in by_repeat.values()]
+    if len(shares) == 1:
+        return f"{shares[0]:.1%}（{sum(flag for _, flag in flags)}/{len(flags)}）"
+    return f"{mean(shares):.1%}（{min(shares):.1%}–{max(shares):.1%}）"
+
+
+def _research(by_id: dict[str, Row], answers: Sequence[Row], verdicts: Verdicts) -> list[str]:
     lines = ["## 研究", ""]
-    if not any(row["task"] == "research" for row in answers):
+    answers = [row for row in answers if row["task"] == "research"]
+    if not answers:
         return [*lines, NOT_RUN, ""]
     lines += [
         "- 要点：评分模型逐条判断，失败的回答每条都算没做到。"
         "“文档没有”指文档里没有答案的要点，要明说没有才算做到，已包含在前一列里。",
         "- 引用真实：程序检查引用的段落在这次任务里真的被检索到过，按每个回答里不同的引用计。",
         "- 引用支持：每个回答按固定种子抽几个带引用的句子，由评分模型判断引用的段落是否支持它。"
-        "引用是编造的直接算不支持。",
+        "只要有一个引用是编造的，这句就直接算不支持。",
         "- 评分模型看不到是哪一组，工作流的程序附上的来源列表也先去掉了。"
         "但工作流报告里“没有找到依据”的小节保留，因为那是回答的内容。",
         "",
@@ -173,65 +187,76 @@ def _research(
         "| 没查完 | 失败 |",
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
-    ungraded = 0
+    points: dict[Key, list[bool] | None] = {}
+    support: dict[Key, list[bool] | None] = {}
+    for row in answers:
+        failed = row["outcome"] == "failed"
+        wanted = by_id[row["id"]]["points"]
+        points[_key(row)] = (
+            [False] * len(wanted) if failed else verdicts.get((*_key(row), "points"))
+        )
+        real = [one["real"] for one in row["sample"]]
+        judged = verdicts.get((*_key(row), "support")) if any(real) else []
+        support[_key(row)] = None if judged is None else _merged(real, judged)
+    with_points, no_points = _in_both(answers, points)
+    with_support, no_support = _in_both(answers, support)
     for split, split_name in SPLITS.items():
         for group, name in GROUPS.items():
             rows = _of(by_id, answers, split, "research", group)
             if not rows:
                 continue
-            points: Flags = []
-            absent: Flags = []
-            support: Flags = []
-            for row in rows:
-                wanted = by_id[row["id"]]["points"]
-                failed = row["outcome"] == "failed"
-                met = [False] * len(wanted) if failed else verdicts.get((*_key(row), "points"))
-                if met is None:
-                    ungraded += 1
-                else:
-                    points += [(row, ok) for ok in met]
-                    absent += [
-                        (row, ok)
-                        for ok, point in zip(met, wanted, strict=True)
-                        if point["source"] is None
-                    ]
-                drawn = samples.get(_key(row), ())
-                judged = verdicts.get((*_key(row), "support")) if any(drawn) else []
-                if judged is None:
-                    ungraded += 1
-                    continue
-                left = iter(judged)
-                support += [(row, real and next(left)) for real in drawn]
-            real = [(row, citation["real"]) for row in rows for citation in row["citations"]]
-            given = [row for row in rows if row["outcome"] != "failed"]
-            repeats = _repeats(rows)
+            met = [
+                (row, ok, point["source"] is None)
+                for row in _of(by_id, with_points, split, "research", group)
+                for ok, point in zip(
+                    points[_key(row)] or (), by_id[row["id"]]["points"], strict=True
+                )
+            ]
+            supported = [
+                (row, ok)
+                for row in _of(by_id, with_support, split, "research", group)
+                for ok in support[_key(row)] or ()
+            ]
             cells = [
                 len(rows),
-                _spread(points, repeats),
-                _spread(absent, repeats),
-                _spread(real, repeats),
-                _spread(support, repeats),
-                sum(not row["citations"] for row in given),
+                _mean([(row, ok) for row, ok, _ in met]),
+                _mean([(row, ok) for row, ok, absent in met if absent]),
+                _mean([(row, c["real"]) for row in rows for c in row["citations"]]),
+                _mean(supported),
+                sum(row["outcome"] != "failed" and not row["citations"] for row in rows),
                 sum(row["outcome"] == "incomplete" for row in rows),
                 sum(row["outcome"] == "failed" for row in rows),
             ]
             lines.append(f"| {split_name} | {name} | " + " | ".join(map(str, cells)) + " |")
-    return [*lines, *_ungraded(ungraded), ""]
+    return [*lines, *_unknown({"要点": no_points, "引用支持": no_support}), ""]
 
 
-def _ungraded(count: int) -> list[str]:
-    return ["", f"有 {count} 项没有可用的评分，不计入对应的列。"] if count else []
+def _merged(real: Sequence[bool], judged: Sequence[bool]) -> list[bool]:
+    left = iter(judged)
+    return [one and next(left) for one in real]
+
+
+def _unknown(counts: Mapping[str, int]) -> list[str]:
+    listed = [f"{name} {count} 个" for name, count in counts.items() if count]
+    if not listed:
+        return []
+    return [
+        "",
+        "有的任务至少有一组还没有可用的评分，那一项两组都不计入（按任务和次数算）："
+        + "，".join(listed)
+        + "。",
+    ]
 
 
 def _lectures(
     by_id: dict[str, Row],
     answers: Sequence[Row],
-    needs_judge: Mapping[Key, Sequence[int]],
     problems: Mapping[Key, list[str]],
-    verdicts: Mapping[tuple[str, str, int, str], list[bool] | None],
+    verdicts: Verdicts,
 ) -> list[str]:
     lines = ["## 讲义", ""]
-    if not any(row["task"] == "lecture" for row in answers):
+    answers = [row for row in answers if row["task"] == "lecture"]
+    if not answers:
         return [*lines, NOT_RUN, ""]
     lines += [
         "- 主题覆盖：数据集列出的主题，学习路径里有没有，由评分模型逐个判断。失败的回答算都没有。",
@@ -243,61 +268,74 @@ def _lectures(
         "| 每份的主题数 | 不完整 | 失败 |",
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
-    ungraded = 0
+    covered: dict[Key, list[bool] | None] = {}
+    good: dict[Key, list[bool] | None] = {}
+    for row in answers:
+        key = _key(row)
+        wanted = len(by_id[row["id"]]["topics"])
+        failed = row["outcome"] == "failed"
+        covered[key] = [False] * wanted if failed else verdicts.get((*key, "topics"))
+        judged = verdicts.get((*key, "exercises")) if row["texts"] else []
+        checked = problems.get(key) if row["topics"] else []
+        if judged is None or checked is None:
+            good[key] = None
+            continue
+        said = dict(zip(row["texts"], judged, strict=True))
+        good[key] = [
+            not problem and (said[n] if topic["exercise"]["kind"] == "text" else True)
+            for n, (topic, problem) in enumerate(zip(row["topics"], checked, strict=True))
+        ]
+    with_topics, no_topics = _in_both(answers, covered)
+    with_good, no_good = _in_both(answers, good)
     for split, split_name in SPLITS.items():
         for group, name in GROUPS.items():
             rows = _of(by_id, answers, split, "lecture", group)
             if not rows:
                 continue
-            covered: Flags = []
-            good: dict[str, Flags] = {"code": [], "text": [], "none": []}
-            for row in rows:
-                failed = row["outcome"] == "failed"
-                wanted = len(by_id[row["id"]]["topics"])
-                has = [False] * wanted if failed else verdicts.get((*_key(row), "topics"))
-                if has is None:
-                    ungraded += 1
-                else:
-                    covered += [(row, ok) for ok in has]
-                asked = needs_judge.get(_key(row), ())
-                judged = verdicts.get((*_key(row), "exercises")) if asked else []
-                checked = problems.get(_key(row))
-                if row["topics"] and (checked is None or judged is None):
-                    ungraded += 1
-                    continue
-                said = dict(zip(asked, judged or (), strict=True))
-                for number, topic in enumerate(row["topics"]):
-                    kind = topic["exercise"]["kind"] if topic["exercise"] else "none"
-                    assert checked is not None
-                    good[kind].append((row, not checked[number] and said.get(number, True)))
-            repeats = _repeats(rows)
-            given = [row for row in rows if row["outcome"] != "failed"]
+            flags = [
+                (row, ok, topic["exercise"]["kind"] if topic["exercise"] else "none")
+                for row in _of(by_id, with_good, split, "lecture", group)
+                for ok, topic in zip(good[_key(row)] or (), row["topics"], strict=True)
+            ]
+            has = [
+                (row, ok)
+                for row in _of(by_id, with_topics, split, "lecture", group)
+                for ok in covered[_key(row)] or ()
+            ]
+            given = [len(row["topics"]) for row in rows if row["outcome"] != "failed"]
             cells = [
                 len(rows),
-                _spread(covered, repeats),
-                _spread([flag for flags in good.values() for flag in flags], repeats),
-                _spread(good["code"], repeats),
-                _spread(good["text"], repeats),
-                len(good["none"]),
-                f"{median(len(row['topics']) for row in given):g}" if given else "—",
+                _mean(has),
+                _mean([(row, ok) for row, ok, _ in flags]),
+                _mean([(row, ok) for row, ok, kind in flags if kind == "code"]),
+                _mean([(row, ok) for row, ok, kind in flags if kind == "text"]),
+                sum(not topic["exercise"] for row in rows for topic in row["topics"]),
+                f"{median(given):g}" if given else "—",
                 sum(row["outcome"] == "incomplete" for row in rows),
                 sum(row["outcome"] == "failed" for row in rows),
             ]
             lines.append(f"| {split_name} | {name} | " + " | ".join(map(str, cells)) + " |")
-    return [*lines, *_ungraded(ungraded), ""]
+    return [*lines, *_unknown({"主题覆盖": no_topics, "练习": no_good}), ""]
 
 
-def _cost(by_id: dict[str, Row], answers: Sequence[Row], judgements: Sequence[Row]) -> list[str]:
+def _cost(
+    by_id: dict[str, Row],
+    answers: Sequence[Row],
+    judgements: Sequence[Row],
+    requests: Sequence[Row],
+) -> list[str]:
     if not answers:
         return []
     lines = [
         "## 成本和延迟",
         "",
-        "每个任务的中位数，token 是各步加起来的。工作流会同时做几个步骤，耗时按墙上时间算。",
+        "每个任务的中位数，token 是各步加起来的。模型调用按实际发出的请求算，包括重试和压缩上下文。"
+        "工作流会同时做几个步骤，耗时按墙上时间算。“因预算停下”指有一步用完了分给它的预算，"
+        "“超出总预算”指整个任务的用量超过了上限。",
         "",
         "| 数据 | 任务 | 方式 | 模型调用 | 工具调用 | 输入 token | 输出 token | 耗时中位数 "
-        "| 耗时最大 | 超出预算 |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| 耗时最大 | 因预算停下 | 超出总预算 |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for split, split_name in SPLITS.items():
         for kind, kind_name in KINDS.items():
@@ -309,19 +347,24 @@ def _cost(by_id: dict[str, Row], answers: Sequence[Row], judgements: Sequence[Ro
                     f"{median(row[field] for row in rows):.0f}"
                     for field in ("calls", "tool_calls", "input_tokens", "output_tokens")
                 ]
-                seconds = [row["seconds"] for row in rows]
-                cells += [f"{median(seconds):.1f} s", f"{max(seconds):.1f} s"]
-                cells.append(str(sum(row["over_budget"] for row in rows)))
+                seconds = [row["seconds"] for row in rows if row["seconds"] is not None]
+                cells += (
+                    [f"{median(seconds):.1f} s", f"{max(seconds):.1f} s"] if seconds else ["—"] * 2
+                )
+                cells += [
+                    str(sum(row[field] for row in rows)) for field in ("budget_stop", "over_budget")
+                ]
                 lines.append(f"| {split_name} | {kind_name} | {name} | " + " | ".join(cells) + " |")
+    if unknown := sum(row["seconds"] is None for row in answers):
+        lines += ["", f"有 {unknown} 个回答中途换过进程，耗时不计入。"]
     totals = [
-        f"{name}共 {sum(row['input_tokens'] for row in rows)} 输入、"
+        f"{name} {len(rows)} 次请求，{sum(row['input_tokens'] for row in rows)} 输入、"
         f"{sum(row['output_tokens'] for row in rows)} 输出 token"
-        for name, rows in (("回答", answers), ("评分", judgements))
+        for name, rows in (("回答", requests), ("评分", judgements))
         if rows
     ]
-    lines += ["", "；".join(totals) + "。"]
-    if slow := sum(row["word_searches"] for row in answers):
-        lines += ["", f"有 {slow} 次检索因为向量服务没有及时回答，只查了关键词。"]
+    if totals:
+        lines += ["", "这次运行总共用掉的（包括中断和没有配成对的）：" + "；".join(totals) + "。"]
     return [*lines, ""]
 
 

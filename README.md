@@ -542,7 +542,8 @@ uv run python -m eval.e3 judge --run NAME --notes ../interview.md/notes  # POLAR
 uv run python -m eval.e3 report --run NAME                    # eval/reports/e3-NAME.md
 ```
 
-`--dry-run` only says about how many calls and tokens a step will need.
+`--dry-run` only says about how many calls and tokens a step will need. `--repeats 3` shows how
+much the results vary, for three times the tokens.
 
 All use the models that Polaris is set up with. If a quota runs out, run the same step again later:
 it goes on where it stopped. Only `index` starts from the beginning. Use the questions of `--split

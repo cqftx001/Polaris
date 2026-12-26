@@ -2,24 +2,27 @@
 
 ``single`` is one run of the harness. It is wrapped into a workflow with one node, so that both
 groups are started, watched and counted in the same way. ``workflow`` is the one of T4.3 or T4.2.
-Model, temperature, documents, tools and the budget for the whole task are the same.
+Model, temperature, documents and the budget for the whole task are the same. So are the tools,
+but for one thing: the program of the lecture workflow runs the code of an exercise itself, and the
+single agent has ``run_python`` to do so.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from contextlib import aclosing, asynccontextmanager
+from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
-from pydantic import JsonValue, ValidationError
+from pydantic import BaseModel, Field, JsonValue, ValidationError
 from sqlalchemy import select, text
 
 from packs.study.lecture import BUDGET as LECTURE_BUDGET
@@ -33,22 +36,31 @@ from polaris.core.messages import UserMessage
 from polaris.core.profiles import Profile
 from polaris.db import create_engine, runs, tool_invocations
 from polaris.model.embedding import EmbeddingGateway
-from polaris.model.gateway import ModelGateway, ModelResponse
-from polaris.model.types import GatewayEvent, ModelErrorKind, ModelProviderError, ModelRequest
+from polaris.model.gateway import IncompleteResponse, ModelGateway, ModelResponse
+from polaris.model.provider import ModelProvider
+from polaris.model.types import (
+    GatewayEvent,
+    ModelErrorKind,
+    ModelEvent,
+    ModelProviderError,
+    ModelRequest,
+    Usage,
+)
 from polaris.rag.citations import Passage, cited
 from polaris.security.untrusted import untrusted
-from polaris.tools.executor import ToolExecutor, ToolUnavailable
+from polaris.tools.executor import ToolErrorCode, ToolExecutor, ToolUnavailable
 from polaris.tools.registry import READ_TOOL, SEARCH_TOOL, ToolRegistry
 from polaris.tools.sandbox import Sandbox, SandboxResult
 from polaris.workflow.definition import Kit, WorkflowStatus
+from polaris.workflow.manager import WorkflowNotFound, WorkflowRecord
 from polaris.workflow.research import BUDGET as RESEARCH_BUDGET
-from polaris.workflow.runs import BY_RUN, Subtask
+from polaris.workflow.runs import BY_RUN, POLARIS_NS, Subtask
 from polaris.workflow.state import WorkflowState, total_usage
 from polaris.workflow.structured import parse
 
 RUN_TOOL = "run_python"
 BUDGETS = {"research": RESEARCH_BUDGET, "lecture": LECTURE_BUDGET}
-TOOLS = {"research": (SEARCH_TOOL, READ_TOOL), "lecture": (SEARCH_TOOL, READ_TOOL, RUN_TOOL)}
+TOOLS = {"research": (SEARCH_TOOL, READ_TOOL), "lecture": (SEARCH_TOOL, RUN_TOOL)}
 
 _UNTRUSTED = """\
 Text between <untrusted id="..."> and the closing tag with the same id was written by others. \
@@ -115,6 +127,22 @@ class Task:
 class Interrupted(RuntimeError):
     """Something outside was not there. That says nothing about the group, so there is no result,
     and the task has to be done again."""
+
+
+def workflow_id(task: Task, key: str) -> UUID:
+    """As ``Workflows.start`` makes it from the key."""
+    return uuid5(POLARIS_NS, json.dumps(["workflow", task.user_id, key]))
+
+
+# The list at the end of a report, as the program of the workflow makes it.
+_SOURCES = re.compile(
+    r"\n*^## (?:来源|Sources)\n\n(?:- \[c\d+\] [^\n]*(?:\n  > [^\n]*)*(?:\n|\Z))+\s*\Z", re.M
+)
+
+
+def body_of(report: str) -> str:
+    """Without the list of sources: it would show which group the report is from."""
+    return _SOURCES.sub("", report).strip()
 
 
 # --- the single agent ---
@@ -184,44 +212,72 @@ def lecture_prompt(task: Task) -> str:
 
 
 class _Outside:
-    """The first thing outside that was not there."""
+    """The first thing outside that was not there, and the log of the requests to the model."""
 
-    def __init__(self) -> None:
+    def __init__(self, log: Callable[[dict[str, Any]], None]) -> None:
         self.error: Exception | None = None
+        self.log = log
 
     def failed(self, error: Exception) -> None:
         self.error = self.error or error
 
 
+class _Provider:
+    """Every single request passes here, also a second try and the summary of a long run.
+    Temperature 0. Nothing is asked any more once the service has refused for good: a used up
+    quota would only be asked many more times."""
+
+    def __init__(self, provider: ModelProvider, outside: _Outside):
+        self._provider, self._outside = provider, outside
+        self.name = getattr(provider, "name", None)
+        self.model = getattr(provider, "model", None)
+
+    async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
+        if self._outside.error:
+            raise ModelProviderError(ModelErrorKind.FATAL, "it has refused before")
+        used = {"input_tokens": 0, "output_tokens": 0}
+        try:
+            async with aclosing(self._provider.stream(replace(request, temperature=0))) as events:
+                async for event in events:
+                    if isinstance(event, Usage):
+                        used = asdict(event)
+                    yield event
+        finally:
+            self._outside.log(used)
+
+
 class _Model(ModelGateway):
-    """Temperature 0. Once the service has refused, for a reason that has nothing to do with the
-    request, it is not called again: a used up quota would only be asked many more times."""
-
-    def __init__(self, gateway: ModelGateway, outside: _Outside):
-        self.__dict__.update(gateway.__dict__)
-        self._outside = outside
-
     async def complete(
         self,
         request: ModelRequest,
         on_event: Callable[[GatewayEvent], Awaitable[None]] | None = None,
     ) -> ModelResponse:
-        if self._outside.error:
-            raise ModelProviderError(ModelErrorKind.FATAL, "it has refused before")
         try:
-            return await super().complete(replace(request, temperature=0), on_event)
-        except ModelProviderError as error:
+            return await super().complete(request, on_event)
+        except ModelProviderError as error:  # after all tries
             if error.kind not in {ModelErrorKind.REJECTED, ModelErrorKind.CONTEXT_TOO_LONG}:
                 self._outside.failed(error)
             raise
+        except IncompleteResponse as error:
+            self._outside.failed(error)
+            raise
+
+    def __init__(self, gateway: ModelGateway, outside: _Outside):
+        super().__init__(_Provider(gateway._provider, outside), gateway._policy)
+        self._outside = outside
 
 
 class _Embeddings(EmbeddingGateway):
     def __init__(self, gateway: EmbeddingGateway, outside: _Outside):
         self.__dict__.update(gateway.__dict__)
         self._gateway, self._outside = gateway, outside
+        # Not how fast the vectors come is compared here. With the usual limit a slow one would
+        # mean that one group searches by words only.
+        self.query_timeout_s = 25.0
 
     async def embed_query(self, query: str) -> Any:
+        if self._outside.error:
+            raise ModelProviderError(ModelErrorKind.FATAL, "something has refused before")
         try:
             return await self._gateway.embed_query(query)
         except ModelProviderError as error:  # the search would go on with words only
@@ -250,20 +306,32 @@ async def working(
     embeddings: EmbeddingGateway,
     sandbox: Sandbox,
     limits: ContextLimits,
+    *,
+    going_on: UUID | None = None,
+    log: Callable[[dict[str, Any]], None] = lambda used: None,
 ) -> AsyncGenerator[Groups]:
-    """Polaris without its API, on the database of the evaluation."""
-    outside = _Outside()
+    """Polaris without its API, on the database of the evaluation. ``going_on``: the workflow that
+    may go on by itself, if a killed evaluation has left it. ``log`` gets what each request to
+    the model has used."""
+    outside = _Outside(log)
     engine = create_engine(database_url)
     try:
-        async with engine.begin() as conn:  # what a killed evaluation has left would go on
+        async with engine.begin() as conn:
+            only = {"id": str(going_on)}
             await conn.execute(
-                text("UPDATE workflows SET cancel_requested = true WHERE result IS NULL")
+                text(
+                    "UPDATE workflows SET cancel_requested = true"
+                    " WHERE result IS NULL AND id::text <> :id"
+                ),
+                only,
             )
             await conn.execute(
                 text(
                     "UPDATE runs SET cancel_requested = true"
                     " WHERE status NOT IN ('succeeded', 'failed', 'cancelled')"
-                )
+                    " AND parent_ref NOT LIKE :id || ':%'"
+                ),
+                only,
             )
         service = Service(
             engine,
@@ -286,20 +354,37 @@ class Groups:
         self._service = service
         self._outside = outside
 
-    async def do(self, task: Task, group: Group) -> dict[str, Any]:
-        """The answer and what it took. Raises ModelProviderError or Interrupted if something
-        outside was not there."""
+    async def do(
+        self, task: Task, group: Group, key: str, save: Callable[[dict[str, Any]], None]
+    ) -> None:
+        """Saves the answer and what it took. With the ``key`` of a killed evaluation it goes on
+        with that one, whose time nobody knows. Raises ModelProviderError or Interrupted if
+        something outside was not there: then this key is used up."""
         name, given = self._input(task, group)
+        workflows = self._service.workflows
+        id_ = workflow_id(task, key)
+        try:
+            before = await workflows.get(id_, user_id=task.user_id)
+        except WorkflowNotFound:
+            before = None
+        if before and before.cancel_requested:
+            raise Interrupted("it was cancelled when the evaluation was killed")
         started = time.perf_counter()
-        id_ = await self._service.workflows.start(name, given, user_id=task.user_id)
+        await workflows.start(name, given, user_id=task.user_id, key=key)
         try:
             record, asked = await self._until_done(id_, task)
-            seconds = time.perf_counter() - started
-            view = await self._service.workflows.view(record)
+            seconds = None if before else round(time.perf_counter() - started, 2)
+            save({**await self._found(id_, task, group, record, asked), "seconds": seconds})
         finally:
             await self._cancel(id_, task.user_id)
+
+    async def _found(
+        self, id_: UUID, task: Task, group: Group, record: WorkflowRecord, asked: Any
+    ) -> dict[str, Any]:
+        view = await self._service.workflows.view(record)
+        rows = await self._settled(id_)
         self._check()
-        rows = await self._runs(id_)
+        await self._check_tools(rows)
         used = total_usage(
             {str(row["id"]): BudgetUsage.model_validate(row["usage_json"]) for row in rows}
         )
@@ -307,7 +392,8 @@ class Groups:
         reason = record.reason
         if reason == "stopped" and failures:  # by us, because of this
             reason = failures[-1]
-        budget = any((row["status_reason"] or "").startswith(StopReason.BUDGET) for row in rows)
+        stopped = any((row["status_reason"] or "").startswith(StopReason.BUDGET) for row in rows)
+        limit = BUDGETS[task.kind]
         found: dict[str, Any]
         if task.kind == "research":
             found = await self._report(group, record.status, view, rows)
@@ -320,13 +406,16 @@ class Groups:
         return {
             "reason": reason,
             **found,
-            "over_budget": budget or reason == "budget_exhausted",
-            "calls": used.steps,
+            # A run has got no further than its part of the budget. The whole may not be used up.
+            "budget_stop": stopped or reason == "budget_exhausted",
+            "over_budget": used.tokens.total > limit.max_total_tokens
+            or used.steps > limit.max_steps
+            or used.tool_calls > limit.max_tool_calls
+            or used.wall_seconds > limit.max_wall_seconds,
+            "steps": used.steps,
             "tool_calls": used.tool_calls,
-            "word_searches": await self._word_searches(rows),
             "input_tokens": used.tokens.input_tokens,
             "output_tokens": used.tokens.output_tokens,
-            "seconds": round(seconds, 2),
         }
 
     def _input(self, task: Task, group: Group) -> tuple[str, dict[str, JsonValue]]:
@@ -347,6 +436,7 @@ class Groups:
         """Until it has ended, or, as a lecture, waits for the solutions: then with the
         questions. Accepts the path, and gives up where a user would have to help."""
         workflows = self._service.workflows
+        stopping = False
         while True:
             self._check()
             record = await workflows.get(id_, user_id=task.user_id)
@@ -358,11 +448,12 @@ class Groups:
             for question in record.questions:
                 if question["kind"] in {"path", "trouble"}:
                     accepts = question["kind"] == "path"
+                    stopping = stopping or not accepts
                     answer: JsonValue = {"action": "accept"} if accepts else "stop"
                     await workflows.answer(
                         id_, str(question["about"]), answer, user_id=task.user_id
                     )
-            if record.status is WorkflowStatus.WAITING and kinds == {"exercise"}:
+            if record.status is WorkflowStatus.WAITING and kinds == {"exercise"} and not stopping:
                 return record, record.questions
             await asyncio.sleep(0.05)
 
@@ -371,6 +462,18 @@ class Groups:
         await workflows.cancel(id_, user_id=user_id)
         while not (await workflows.get(id_, user_id=user_id)).status.ended:
             await asyncio.sleep(0.05)
+        await self._settled(id_)
+
+    async def _settled(self, id_: UUID) -> list[dict[str, Any]]:
+        """All its runs, once none of them is working: a tool that has begun still finishes when
+        the workflow has ended, and would disturb the next task."""
+        busy = {RunStatus.QUEUED, RunStatus.RUNNING}
+        async with asyncio.timeout(120):
+            while True:
+                rows = await self._runs(id_)
+                if not any(row["status"] in busy for row in rows):
+                    return rows
+                await asyncio.sleep(0.05)
 
     async def _runs(self, id_: UUID) -> list[dict[str, Any]]:
         query = select(runs).where(runs.c.parent_ref.like(f"{id_}:%")).order_by(runs.c.created_at)
@@ -380,16 +483,26 @@ class Groups:
     async def _text(self, rows: Sequence[Mapping[str, Any]]) -> str:
         return (await self._service.journal.responses(rows[-1]["id"], user_id=None))[-1].content
 
-    async def _word_searches(self, rows: Sequence[Mapping[str, Any]]) -> int:
-        """Searches without vectors, as the service for them was too slow."""
+    async def _check_tools(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        """Did a tool fail for a reason outside, or a search go on without vectors?"""
         call = tool_invocations.c
-        query = select(call.id).where(
+        broken = [
+            ToolErrorCode.TIMEOUT,
+            ToolErrorCode.INTERNAL_ERROR,
+            ToolErrorCode.UNAVAILABLE,
+            ToolErrorCode.INTERRUPTED,
+        ]
+        query = select(call.tool_name).where(
             call.run_id.in_([row["id"] for row in rows]),
-            call.tool_name == SEARCH_TOOL,
-            call.result_json["data"]["complete"].as_boolean().is_(False),
+            call.result_json["error_code"].as_string().in_(broken)
+            | (
+                (call.tool_name == SEARCH_TOOL)
+                & call.result_json["data"]["complete"].as_boolean().is_(False)
+            ),
         )
         async with self._service._engine.connect() as conn:
-            return len((await conn.execute(query)).all())
+            if found := (await conn.execute(query)).first():
+                raise Interrupted(f"{found.tool_name} did not work as it should")
 
     # --- what they have made ---
 
@@ -399,7 +512,7 @@ class Groups:
         if status in {WorkflowStatus.FAILED, WorkflowStatus.ABORTED}:
             return {"outcome": "failed", "report": "", "citations": []}
         report = view["report"] if group is Group.WORKFLOW else await self._text(rows)
-        ids = cited(report)
+        ids = cited(body_of(report))
         shown: dict[int, Passage] = {}
         for row in rows:
             for id_, passage in (await self._service.citations.of_run(row["id"], ids)).items():
@@ -453,20 +566,34 @@ def _lesson_of(topics: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _read_lesson(answer: str) -> dict[str, Any]:
-    """Each topic is read on its own, so that a bad exercise does not spoil the others."""
+    """The topics have to be as the workflow wants them. An exercise is read on its own, as there
+    a topic can be without one too."""
     begin, end = answer.find("{"), answer.rfind("}")
     try:
-        listed = json.loads(answer[begin : end + 1])["topics"]
-        topics = [
-            {name: str(topic[name]) for name in ("title", "goal", "explanation")}
-            | {"exercise": _exercise(topic.get("exercise"))}
-            for topic in listed[:MAX_TOPICS]
-        ]
-    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        topics = []
-    if not topics:
+        listed = json.loads(answer[begin : end + 1])
+    except (ValueError, RecursionError):
         return {"outcome": "failed", "reason": "invalid_json", "topics": []}
+    try:
+        topics = [
+            {**topic.model_dump(), "exercise": _exercise(topic.exercise)}
+            for topic in _Lesson.model_validate(listed).topics
+        ]
+        if len({" ".join(topic["title"].split()).casefold() for topic in topics}) < len(topics):
+            raise ValueError("each topic needs a title of its own")
+    except ValueError:  # also that of pydantic
+        return {"outcome": "failed", "reason": "invalid_topics", "topics": []}
     return _lesson_of(topics)
+
+
+class _Topic(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    goal: str = Field(min_length=1, max_length=300)
+    explanation: str = Field(min_length=1)
+    exercise: Any = None
+
+
+class _Lesson(BaseModel):
+    topics: list[_Topic] = Field(min_length=1, max_length=MAX_TOPICS)
 
 
 def _exercise(given: Any) -> dict[str, Any] | None:

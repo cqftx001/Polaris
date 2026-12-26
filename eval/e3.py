@@ -46,6 +46,7 @@ from eval.common import (
     read,
     settings,
     sha256,
+    write,
 )
 from eval.e3_groups import (
     BUDGETS,
@@ -54,8 +55,10 @@ from eval.e3_groups import (
     Group,
     Interrupted,
     Task,
+    body_of,
     budgets,
     lecture_prompt,
+    workflow_id,
     working,
 )
 from eval.report_e3 import render
@@ -271,23 +274,58 @@ async def answer(
     limits: ContextLimits | None = None,
 ) -> None:
     """One task at a time. If something outside is not there, the task leaves no answer, only a
-    line in ``interrupted.jsonl``: it is done again from its beginning the next time."""
+    line in ``interrupted.jsonl``: it is done again from its beginning the next time. If this
+    process is killed, the next one goes on in the middle of the task."""
     out = folder / "answers.jsonl"
     left = to_answer(rows, repeats, out)
     documents = await _documents(database_url, [row for row, _, _ in left])
     if any(isinstance(row, Lesson) for row, _, _ in left):
         await sandbox.run("pass")  # raises ToolUnavailable
+    if not left:
+        return
+    interrupted, requests = folder / "interrupted.jsonl", folder / "requests.jsonl"
+
+    def named(place: Mapping[str, Any]) -> str:
+        """Another key for each time that it begins anew."""
+        times = sum(_key(one) == _key(place) for one in read(interrupted))
+        return json.dumps([*_key(place), times])
+
+    places = [{"id": r.id, "group": g.value, "repeat": n} for r, g, n in left]
+    now = named(places[0])
+
+    def log(used: dict[str, Any]) -> None:
+        append(requests, {"key": now, **used})
+
+    first = workflow_id(_task(left[0][0], notes, documents), now)
     async with working(
-        database_url, chat, embeddings, sandbox, limits or ContextLimits()
+        database_url,
+        chat,
+        embeddings,
+        sandbox,
+        limits or ContextLimits(),
+        going_on=first,
+        log=log,
     ) as groups:
-        for row, group, repeat in left:
-            place = {"id": row.id, "group": group.value, "repeat": repeat}
+        for place, (row, group, _) in zip(places, left, strict=True):
+            now = named(place)
+
+            def save(
+                found: dict[str, Any], place: Any = place, kind: str = row.task, key: str = now
+            ) -> None:
+                calls = sum(one["key"] == key for one in read(requests))
+                full = {**place, "task": kind, **found, "calls": calls}
+                # What the judge will be asked is decided here, once.
+                if kind == "research":
+                    full["sample"] = sample(full)
+                else:
+                    full["texts"] = text_exercises(full)
+                append(out, full)
+
             try:
-                found = await groups.do(_task(row, notes, documents), group)
+                await groups.do(_task(row, notes, documents), group, now, save)
             except (ModelProviderError, Interrupted) as error:
-                append(folder / "interrupted.jsonl", {**place, "error": type(error).__name__})
+                append(interrupted, {**place, "error": type(error).__name__})
                 raise
-            append(out, {**place, "task": row.task, **found})
 
 
 async def _documents(database_url: str, rows: Sequence[Row]) -> dict[str, UUID]:
@@ -343,15 +381,6 @@ def _place(given: Mapping[str, Any]) -> dict[str, Any]:
 _MARKS = r"[\[【]\s*[cC]\d+(?:[\s,，、;；]+[cC]\d+)*\s*[\]】]"
 _ENDS = re.compile(r"(?<=[。！？])|(?<=[.!?])(?=\s)")
 _LEADING = re.compile(rf"\s*(?:{_MARKS}\s*[.。,，;；]?\s*)+")
-# At the end of a report: only links and quotes, which the program of the workflow has added.
-_SOURCES = re.compile(
-    r"\n*^## (?:来源|Sources)[ \t]*\n(?:[ \t]*(?:[-*>][^\n]*)?(?:\n|\Z))*\Z", re.M
-)
-
-
-def body_of(report: str) -> str:
-    """Without the list of sources: it would show which group the report is from."""
-    return _SOURCES.sub("", report).strip()
 
 
 def cited_sentences(report: str) -> list[tuple[str, str]]:
@@ -376,18 +405,18 @@ def cited_sentences(report: str) -> list[tuple[str, str]]:
     return found
 
 
-def sample(given: Mapping[str, Any]) -> list[tuple[str, str]]:
-    """The same ones each time, in their order."""
+def sample(given: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The same ones for the same report, whichever group it is from. ``real``: whether all that
+    the sentence cites was really shown. Otherwise nobody needs to judge it."""
     sentences = cited_sentences(body_of(given["report"]))
-    chosen = random.Random(f"{SEED}:{_key(given)}").sample(
+    chosen = random.Random(f"{SEED}:{given['id']}:{given['repeat']}").sample(
         range(len(sentences)), min(SAMPLE, len(sentences))
     )
-    return [sentences[n] for n in sorted(chosen)]
-
-
-def real_passages(given: Mapping[str, Any], sentence: str) -> list[Mapping[str, Any]]:
-    ids = set(cited(sentence))
-    return [c for c in given["citations"] if c["real"] and c["chunk"] in ids]
+    real = {citation["chunk"] for citation in given["citations"] if citation["real"]}
+    return [
+        {"sentence": sentence, "line": line, "real": real.issuperset(cited(sentence))}
+        for sentence, line in (sentences[n] for n in sorted(chosen))
+    ]
 
 
 def text_exercises(given: Mapping[str, Any]) -> list[int]:
@@ -424,10 +453,17 @@ def cases(row: Row, given: Mapping[str, Any], notes: Mapping[str, str]) -> dict[
         text = f"Question:\n{row.question}\n\nPoints:\n{numbered(points)}\n\nReport:\n{report}"
         found["points"] = text, len(points)
         items = []
-        for sentence, line in sample(given):
-            if passages := real_passages(given, sentence):
-                shown = "\n".join(f"[c{p['chunk']}] {p['title']}\n{p['text']}" for p in passages)
-                items.append(f"Sentence: {sentence}\nAround it: {line}\nPassages:\n{shown}")
+        for one in given["sample"]:
+            if one["real"]:
+                ids = set(cited(one["sentence"]))
+                shown = "\n".join(
+                    f"[c{c['chunk']}] {c['title']}\n{c['text']}"
+                    for c in given["citations"]
+                    if c["chunk"] in ids
+                )
+                items.append(
+                    f"Sentence: {one['sentence']}\nAround it: {one['line']}\nPassages:\n{shown}"
+                )
         if items:
             found["support"] = block(numbered(items), "citations"), len(items)
         return found
@@ -435,7 +471,7 @@ def cases(row: Row, given: Mapping[str, Any], notes: Mapping[str, str]) -> dict[
     taught = [f"{topic.topic}\n   In the lecture: {topic.evidence}" for topic in row.topics]
     text = f"Path:\n{block(path, 'path')}\n\nTopics of the lecture:\n{numbered(taught)}"
     found["topics"] = text, len(taught)
-    if texts := text_exercises(given):
+    if texts := given["texts"]:
         items = []
         for number in texts:
             topic = given["topics"][number]
@@ -476,17 +512,17 @@ def to_judge(
 
 async def judge(left: Sequence[Case], chat: ModelGateway, out: Path) -> None:
     for place, part, request, count in left:
-        verdicts = None
-        used = [0, 0]
         for _ in range(2):  # it may write something else than the object
             response = await chat.complete(request)
-            used[0] += response.usage.input_tokens
-            used[1] += response.usage.output_tokens
             verdicts = parse_verdicts(response.content, count)
+            row = {**place, "part": part, "verdicts": verdicts}
+            used = response.usage
+            append(
+                out,
+                {**row, "input_tokens": used.input_tokens, "output_tokens": used.output_tokens},
+            )
             if verdicts is not None:
                 break
-        row = {**place, "part": part, "verdicts": verdicts}
-        append(out, {**row, "input_tokens": used[0], "output_tokens": used[1]})
 
 
 def parse_verdicts(text: str, count: int) -> list[bool] | None:
@@ -547,14 +583,58 @@ def estimate_judgements(left: Sequence[Case]) -> str:
 # --- the program ---
 
 
+def _sample_cases() -> str:
+    """How the judge is asked, for the hash."""
+    point = Point(point="P", source="S", evidence="E")
+    question = Research(
+        id="x",
+        split="dev",
+        task="research",
+        question="Q",
+        points=(point, Point(point="N", source=None, evidence=None)),
+    )
+    lesson = Lesson(
+        id="x",
+        split="dev",
+        task="lecture",
+        source="S",
+        sections=(1,),
+        wish="",
+        topics=(Topic(topic="T", evidence="E"),),
+    )
+    report = {
+        "outcome": "completed",
+        "report": "A [c1].",
+        "citations": [{"chunk": 1, "real": True, "title": "S", "text": "B"}],
+        "sample": [{"sentence": "A [c1].", "line": "A [c1].", "real": True}],
+    }
+    exercise = {"kind": "text", "question": "Q", "points": ["P", "R"]}
+    topics = [{"title": "T", "goal": "G", "exercise": exercise}]
+    path = {"outcome": "completed", "topics": topics, "texts": [0]}
+    notes = {"S": "## 1. L\n"}
+    return str([cases(question, report, notes), cases(lesson, path, notes)])
+
+
+def _named(gateway: ModelGateway | EmbeddingGateway) -> str:
+    """The same model of another service may be another one."""
+    provider = getattr(gateway, "provider_name", None)
+    return f"{provider}/{gateway.model}" if provider else str(gateway.model)
+
+
 def record(folder: Path, limits: ContextLimits, **models: str | None) -> None:
     """Writes the configuration, or raises ValueError if the run was begun with another one."""
-    code = ("src/polaris/workflow/research.py", "packs/study/lecture.py")  # their prompts
+    code = {  # what else the models get to read
+        "workflow_research": "src/polaris/workflow/research.py",
+        "workflow_lecture": "packs/study/lecture.py",
+        "tool_search": "src/polaris/tools/search.py",
+        "tool_python": "src/polaris/tools/sandbox.py",
+        "summary": "src/polaris/context/compaction.py",
+    }
     prompts = {
         "single_research": SINGLE_RULES["research"],
         "single_lecture": SINGLE_RULES["lecture"] + lecture_prompt(Task("lecture", "", "W", "L")),
-        **{f"workflow_{Path(name).stem}": (ROOT / name).read_text() for name in code},
-        **{f"judge_{part}": prompt for part, prompt in JUDGE_PROMPTS.items()},
+        **{name: (ROOT / path).read_text() for name, path in code.items()},
+        "judge": json.dumps(JUDGE_PROMPTS) + _sample_cases(),
     }
     new = settings(DATASET, prompts)
     new["dataset"]["corpus_sha256"] = sha256((DATASET / "corpus.sha256").read_bytes())
@@ -581,6 +661,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.step in {"index", "answer", "judge"} and not args.notes:
         parser.error(f"{args.step} needs --notes")
+    if args.dry_run and args.step in {"check", "report"}:
+        parser.error(f"{args.step} calls no model, so it has no --dry-run")
     if args.repeats < 1:
         parser.error("--repeats must be at least 1")
     try:
@@ -607,7 +689,7 @@ def _step(args: argparse.Namespace) -> None:
     steps: dict[str, Callable[[], None]] = {
         "index": lambda: _index(args, folder, every),
         "answer": lambda: _answer(args, folder, rows),
-        "check": lambda: asyncio.run(check(answers, Sandbox(), folder / "checks.jsonl")),
+        "check": lambda: _check(folder, answers),
         "judge": lambda: _judge(args, folder, rows, answers),
         "report": lambda: _report(args.run, folder, every),
     }
@@ -616,6 +698,11 @@ def _step(args: argparse.Namespace) -> None:
 
 def _limits() -> ContextLimits:
     return ContextLimits(load_api_settings().context_tokens)
+
+
+def _check(folder: Path, answers: Sequence[Any]) -> None:
+    record(folder, _limits())
+    asyncio.run(check(answers, Sandbox(), folder / "checks.jsonl"))
 
 
 def _index(args: argparse.Namespace, folder: Path, rows: Sequence[Row]) -> None:
@@ -632,9 +719,9 @@ def _index(args: argparse.Namespace, folder: Path, rows: Sequence[Row]) -> None:
         check_owner(DATABASE, args.run)
     else:
         new_database(DATABASE, owner=args.run)
-    record(folder, _limits(), embedding=embeddings.model)
+    record(folder, _limits(), embedding=_named(embeddings))
     count = asyncio.run(add_files(eval_database(DATABASE), files, embeddings))
-    (folder / "index.json").write_text(json.dumps({"files": len(files), "chunks": count}) + "\n")
+    write(folder / "index.json", json.dumps({"files": len(files), "chunks": count}) + "\n")
     print(f"{count} chunks, {embeddings.model}")
 
 
@@ -650,7 +737,7 @@ def _answer(args: argparse.Namespace, folder: Path, rows: Sequence[Row]) -> None
     notes = load_notes(args.notes)
     embeddings, chat = embedding_gateway(cached=True), chat_gateway()
     limits = _limits()
-    record(folder, limits, embedding=embeddings.model, answer=chat.model)
+    record(folder, limits, embedding=_named(embeddings), answer=_named(chat))
     url = eval_database(DATABASE)
     asyncio.run(answer(url, rows, notes, chat, embeddings, Sandbox(), folder, args.repeats, limits))
 
@@ -664,7 +751,7 @@ def _judge(
     if args.dry_run or not left:
         return
     chat = chat_gateway("POLARIS_JUDGE_MODEL")
-    record(folder, _limits(), judge=chat.model)
+    record(folder, _limits(), judge=_named(chat))
     asyncio.run(judge(left, chat, out))
 
 
@@ -674,22 +761,14 @@ def _report(name: str, folder: Path, rows: Sequence[Row]) -> None:
     if {**config["dataset"], **expected} != config["dataset"]:
         raise ValueError("the run was made with another version of the dataset")
     answers = read(folder / "answers.jsonl")
-    # Which of the sampled sentences the judge was asked about.
-    samples = {
-        _key(given): [bool(real_passages(given, sentence)) for sentence, _ in sample(given)]
-        for given in answers
-        if given["task"] == "research" and given["outcome"] != "failed"
-    }
-    needs_judge = {_key(given): text_exercises(given) for given in answers if "topics" in given}
     text = render(
         config,
         [row.model_dump() for row in rows],
         answers,
-        samples,
-        needs_judge,
         read(folder / "checks.jsonl"),
         read(folder / "judgements.jsonl"),
         read(folder / "interrupted.jsonl"),
+        read(folder / "requests.jsonl"),
         read(folder / "human.jsonl"),
     )
     path = REPORTS / f"e3-{name}.md"

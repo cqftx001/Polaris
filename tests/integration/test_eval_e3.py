@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 from typing import Any
@@ -11,7 +13,7 @@ import pytest
 
 from eval import common, e3
 from eval.common import add_files, append, read, sha256
-from eval.e3_groups import BUDGETS, Group, Interrupted
+from eval.e3_groups import BUDGETS, Group, Groups, Interrupted, body_of
 from polaris.context.compaction import ContextLimits
 from polaris.db import create_engine
 from polaris.model.embedding import EmbeddingGateway
@@ -115,7 +117,9 @@ class Model:
         if rules.startswith("You answer a question"):
             yield Usage(50, 5)
             if request.messages[-1].role == "tool":
-                yield TextDelta("Others stay out [c1]. So it is. [c999] No mark here.")
+                found = re.search(r'chunk="(\d+)"', request.messages[-1].content)
+                assert found
+                yield TextDelta(f"Others stay out [c{found[1]}]. So it is. [c999] No mark here.")
                 yield Finish("stop")
             else:
                 yield ToolCallComplete("c", SEARCH_TOOL, {"query": "Lock"})
@@ -133,6 +137,7 @@ class Model:
 
 class Stage:
     def __init__(self, url: str, folder: Path):
+        self.retry = RetryPolicy(base_delay_s=0.01)
         self.url, self.folder = url, folder
         self.model = Model()
         self.embeddings = EmbeddingGateway(MockEmbedder())
@@ -142,7 +147,7 @@ class Stage:
         await add_files(self.url, e3.files_of([RESEARCH, LESSON], NOTES), self.embeddings)
 
     async def answer(self, *rows: e3.Row, repeats: int = 1) -> dict[tuple[str, str], Any]:
-        chat = ModelGateway(self.model, RetryPolicy(max_attempts=1))
+        chat = ModelGateway(self.model, self.retry)
         await e3.answer(
             self.url, rows, NOTES, chat, self.embeddings, self.sandbox, self.folder, repeats
         )
@@ -181,11 +186,12 @@ async def test_from_the_tasks_to_the_report(
     single, workflow = found["r1", "single"], found["r1", "workflow"]
     assert (single["outcome"], single["calls"], single["tool_calls"]) == ("completed", 2, 1)
     assert (single["input_tokens"], single["output_tokens"]) == (100, 10)
-    assert [(c["chunk"], c["real"]) for c in single["citations"]] == [(1, True), (999, False)]
+    assert [c["real"] for c in single["citations"]] == [True, False]
     assert "keeps others out" in single["citations"][0]["text"]
     assert workflow["outcome"] == "completed" and workflow["calls"] > 5
     assert workflow["citations"] and all(c["real"] for c in workflow["citations"])
-    assert "## Sources" in workflow["report"] and "## Sources" not in e3.body_of(workflow["report"])
+    assert [one["real"] for one in single["sample"]] == [True, False]
+    assert "## Sources" in workflow["report"] and "## Sources" not in body_of(workflow["report"])
 
     single, workflow = found["l1", "single"], found["l1", "workflow"]
     assert (single["outcome"], single["calls"]) == ("incomplete", 1)
@@ -198,7 +204,7 @@ async def test_from_the_tasks_to_the_report(
     assert "old version" in lecture.messages[-1].content
     assert "A log comes first" not in lecture.messages[-1].content  # another section
     assert "short, please" in lecture.messages[-1].content
-    assert {tool["function"]["name"] for tool in lecture.tools} >= {"run_python", SEARCH_TOOL}
+    assert {tool["function"]["name"] for tool in lecture.tools} == {"run_python", SEARCH_TOOL}
     # Nothing goes on when the step has ended.
     assert await stage.sql("SELECT 1 FROM workflows WHERE result IS NULL") == []
     active = "SELECT 1 FROM runs WHERE status IN ('queued', 'running', 'paused')"
@@ -284,36 +290,107 @@ _load = e3.load_rows
 _settings = common.settings
 
 
-async def test_a_quota_ends_in_the_middle(stage: Stage) -> None:
-    """In each place where a model is asked. Nothing is taken for a result of the group."""
-    whole = Model()
-    stage.model = whole
+async def test_a_quota_ends_in_the_middle(
+    stage: Stage, new_database: Callable[..., str], tmp_path: Path
+) -> None:
+    """In each place where a model is asked. Nothing is taken for a result of the group, and
+    nothing is asked after it."""
+    template = stage.url
+    stage.url = new_database(template)
     everything = await stage.answer(RESEARCH, LESSON)
-    (stage.folder / "answers.jsonl").unlink()
-    for number in range(1, len(whole.requests) + 1):
-        stage.model = Model()
+    whole = len(stage.model.requests)
+    for number in range(1, whole + 1):
+        stage = Stage(new_database(template), tmp_path / str(number))
+        stage.folder.mkdir()
         stage.model.fail_at = number
         with pytest.raises(ModelProviderError, match="no quota"):
             await stage.answer(RESEARCH, LESSON)
-        # Those that ran at the same time may have been asked too, but none after it.
-        assert len(stage.model.requests) <= number + 3
+        assert len(stage.model.requests) == number
         kept = stage.answers
         stage.model = Model()
         found = await stage.answer(RESEARCH, LESSON)
         assert stage.answers[: len(kept)] == kept and len(stage.answers) == 4
         for key, row in everything.items():
             assert (found[key]["outcome"], found[key]["calls"]) == (row["outcome"], row["calls"])
+        assert len(read(stage.folder / "interrupted.jsonl")) == 1
+        logged = read(stage.folder / "requests.jsonl")
+        assert len(logged) == number + len(stage.model.requests)
+
+
+async def test_a_request_that_is_tried_again(stage: Stage) -> None:
+    stage.model.fail_at, stage.model.kind = 2, ModelErrorKind.RATE_LIMIT
+    found = await stage.answer(RESEARCH)
+    assert sum(row["calls"] for row in found.values()) == len(stage.model.requests)
+    assert not (stage.folder / "interrupted.jsonl").exists()
+
+
+class Killed(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("place", ["before the answer is stored", "in the middle", "after it"])
+async def test_a_killed_evaluation(
+    stage: Stage, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    """Whoever comes after it uses what is in the database, and nothing old goes on."""
+
+    async def dies(*args: Any, **more: Any) -> None:
+        raise Killed
+
+    for row in (RESEARCH, LESSON):
+        with monkeypatch.context() as patch:
+            patch.setattr(Groups, "_cancel", dies)  # a dead process does not tidy up
+            if place == "before the answer is stored":
+                patch.setattr(Groups, "_found", dies)
+            elif place == "in the middle":
+
+                async def later(self: Groups, *args: Any) -> None:
+                    while not await stage.sql("SELECT 1 FROM steps LIMIT 1"):
+                        await asyncio.sleep(0.01)
+                    raise Killed
+
+                patch.setattr(Groups, "_until_done", later)
+            with pytest.raises(Killed):
+                await stage.answer(row)
+        before = len(stage.model.requests)
+        await stage.answer(row)
+        rows = [one for one in stage.answers if one["id"] == row.id]
+        assert {one["group"] for one in rows} == {"single", "workflow"}
+        assert len(rows) == 2
+        first = rows[0]
+        if place == "after it":
+            assert first["seconds"] is not None
+        else:
+            assert first["seconds"] is None and first["outcome"] != "failed"
+        if place != "in the middle":  # only the other group was still to do
+            assert len(stage.model.requests) - before == rows[1]["calls"]
+        # An answer that was not stored is asked again, but no others.
+        assert first["calls"] <= first["steps"] + 3
         (stage.folder / "answers.jsonl").unlink()
-    assert len(read(stage.folder / "interrupted.jsonl")) == len(whole.requests)
+        await stage.sql("TRUNCATE runs, steps, workflows CASCADE")
+        await stage.sql("TRUNCATE checkpoints, checkpoint_blobs, checkpoint_writes")
+    assert not (stage.folder / "interrupted.jsonl").exists()
 
 
-async def test_what_a_killed_evaluation_has_left(stage: Stage) -> None:
+async def test_older_work_does_not_go_on(stage: Stage) -> None:
     await stage.sql(
         "INSERT INTO workflows (id, user_id, name, input) VALUES "
         "('00000000-0000-0000-0000-000000000001', 'e3', 'research', '{\"question\": \"Old?\"}')"
     )
     await stage.answer(RESEARCH)
     assert "Old?" not in str(stage.model.requests)
+
+
+async def test_a_search_without_vectors_is_no_result(
+    stage: Stage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def slow(self: Any, query: str) -> Any:
+        raise TimeoutError
+
+    monkeypatch.setattr(EmbeddingGateway, "embed_query", slow)
+    with pytest.raises(Interrupted, match="search_documents did not work"):
+        await stage.answer(RESEARCH)
+    assert stage.answers == []
 
 
 async def test_the_sandbox_is_not_there(stage: Stage) -> None:
@@ -360,4 +437,5 @@ async def test_the_budget_is_used_up(stage: Stage, monkeypatch: pytest.MonkeyPat
     small = BUDGET.model_copy(update={"max_steps": 1})
     monkeypatch.setitem(BUDGETS, "research", small)
     row = (await stage.answer(RESEARCH))["r1", Group.SINGLE.value]
-    assert (row["outcome"], row["over_budget"], row["report"]) == ("failed", True, "")
+    assert (row["outcome"], row["budget_stop"], row["report"]) == ("failed", True, "")
+    assert not row["over_budget"]  # it stopped in time

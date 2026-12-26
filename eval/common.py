@@ -45,13 +45,23 @@ def sha256(data: bytes) -> str:
 def read(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
-    # Not splitlines: it also divides at characters that JSON leaves as they are.
-    return [json.loads(line) for line in path.read_text().split("\n") if line]
+    # Not splitlines: it also divides at characters that JSON leaves as they are. What comes after
+    # the last line is a row that a killed process has not written to its end.
+    return [json.loads(line) for line in path.read_bytes().split(b"\n")[:-1] if line]
 
 
 def append(path: Path, row: dict[str, Any]) -> None:
+    if path.exists() and not (data := path.read_bytes()).endswith(b"\n") and data:
+        write(path, data[: data.rfind(b"\n") + 1].decode())
     with path.open("a") as file:
         file.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def write(path: Path, text: str) -> None:
+    """All of it or nothing, also if the process is killed."""
+    new = path.with_name(path.name + ".new")
+    new.write_text(text)
+    new.replace(path)
 
 
 def settings(dataset: Path, prompts: dict[str, str]) -> dict[str, Any]:
@@ -78,7 +88,7 @@ def record(folder: Path, new: dict[str, Any]) -> None:
     path = folder / "config.json"
     if not path.exists():
         folder.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(new, indent=2, ensure_ascii=False) + "\n")
+        write(path, json.dumps(new, indent=2, ensure_ascii=False) + "\n")
         return
     old = json.loads(path.read_text())
     for name, model in new["models"].items():
@@ -93,7 +103,7 @@ def record(folder: Path, new: dict[str, Any]) -> None:
         old.setdefault("later_git_shas", [])
         if new["git_sha"] not in old["later_git_shas"]:
             old["later_git_shas"].append(new["git_sha"])
-    path.write_text(json.dumps(old, indent=2, ensure_ascii=False) + "\n")
+    write(path, json.dumps(old, indent=2, ensure_ascii=False) + "\n")
 
 
 def eval_database(name: str) -> str:
