@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from polaris.workflow.definition import load_workflows
+from polaris.workflow.manager import Workflows
+from polaris.workflow.research import ResearchWorkflow
 
 ROOT = Path(__file__).parents[3]
 
@@ -46,3 +49,9 @@ def test_polaris_imports_no_pack() -> None:
             if isinstance(node, ast.ImportFrom):
                 names = [node.module or ""]
             assert not any(name.split(".")[0] == "packs" for name in names), path
+
+
+def test_a_pack_cannot_take_the_name_of_another_workflow() -> None:
+    nothing: Any = None
+    with pytest.raises(ValueError, match="the same name"):
+        Workflows(nothing, [ResearchWorkflow(), ResearchWorkflow()], nothing, nothing, nothing)

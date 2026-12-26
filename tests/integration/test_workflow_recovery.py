@@ -1,0 +1,137 @@
+"""A server that is killed in the middle of a workflow (acceptance for T4.4).
+
+The next one goes on with it by itself. The result is the same as without a crash, a model is
+asked only for what was not stored yet, and a score is recorded once.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import multiprocessing
+from collections import Counter
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import psycopg
+import pytest
+
+from polaris.db import create_engine
+from tests.integration import workflow_child
+from tests.integration.workflow_child import Study, add_document
+
+pytestmark = pytest.mark.integration
+
+PROCESSES = multiprocessing.get_context("forkserver")
+PROCESSES.set_forkserver_preload(["tests.integration.workflow_child"])
+
+
+def process(
+    url: str, folder: Path, name: str, kill_at: int | str = 0, when: str = "after"
+) -> int | None:
+    """The number of writes, or None if it was killed."""
+    args = (url, folder, name, str(kill_at), when)
+    child = PROCESSES.Process(target=workflow_child.start, args=args)
+    child.start()
+    child.join(60)
+    if child.is_alive():
+        child.kill()
+        raise TimeoutError("the process did not end")
+    assert not (folder / "error").exists(), (folder / "error").read_text()
+    writes = folder / "writes"
+    return int(writes.read_text()) if writes.exists() else None
+
+
+def requests(folder: Path) -> int:
+    """How often a model was asked since the last call."""
+    path = folder / "requests"
+    found = len(path.read_text()) if path.exists() else 0
+    path.unlink(missing_ok=True)
+    return found
+
+
+def stored(url: str) -> dict[str, Any]:
+    """What must not depend on a crash."""
+    with psycopg.connect(url.replace("+psycopg", "")) as conn:
+        found = conn.execute("SELECT status, reason, result, answers FROM workflows").fetchall()
+        runs = conn.execute("SELECT id, profile, status FROM runs ORDER BY id").fetchall()
+        calls = conn.execute("SELECT id, status FROM tool_invocations ORDER BY id").fetchall()
+        left = conn.execute("SELECT count(*) FROM checkpoints").fetchall()
+    return {"workflow": found, "runs": runs, "calls": calls, "left": left}
+
+
+def answered(url: str) -> int:
+    """How many answers of models are stored."""
+    query = "SELECT count(*) FROM steps JOIN runs ON runs.id = run_id WHERE profile <> 'program'"
+    with psycopg.connect(url.replace("+psycopg", "")) as conn:
+        [[count]] = conn.execute(query).fetchall()
+    return int(count)
+
+
+# Its runs by profile.
+RUNS = {
+    "lecture": {
+        "lecture.plan": 1,
+        "lecture.explain": 2,
+        "lecture.quiz": 1,
+        "lecture.grade": 2,
+        "program": 1,
+    },
+    "research": {"supervisor": 2, "researcher": 3, "research_writer": 1},
+}
+
+
+@pytest.mark.parametrize("name", ["lecture", "research"])
+def test_a_kill_anywhere(name: str, new_database: Callable[..., str], tmp_path: Path) -> None:
+    """At every write, between two that come at the same time, in every answer of a model, and in
+    the tool that records the score. So also between the nodes, and just before and after the
+    workflow asks the user."""
+    template = new_database()
+
+    async def prepare() -> None:
+        engine = create_engine(template)
+        await add_document(engine)
+        await engine.dispose()
+
+    asyncio.run(prepare())
+    whole = tmp_path / "whole"
+    whole.mkdir()
+    url = new_database(template)
+    writes = process(url, whole, name)
+    assert writes
+    expected, asked = stored(url), requests(whole)
+    assert [row[0] for row in expected["workflow"]] == ["completed"]
+    assert Counter(row[1] for row in expected["runs"]) == RUNS[name]
+    assert asked == answered(url)
+    events = {"Locks": 0.5} if name == "lecture" else {}
+    assert Study(whole).events == events
+
+    def check(kill_at: int | str, when: str) -> bool:
+        folder = tmp_path / f"{when}_{kill_at}"
+        folder.mkdir()
+        url = new_database(template)
+        killed = process(url, folder, name, kill_at, when) is None
+        if killed:
+            known = answered(url)
+            requests(folder)
+            assert process(url, folder, name) is not None
+            assert requests(folder) == asked - known  # nothing that is stored is asked again
+        assert stored(url) == expected
+        study = Study(folder)
+        assert study.events == events
+        assert len({event for event, _ in study.calls}) == len(events)
+        return killed
+
+    points: list[tuple[int | str, str]] = [(f"model:{n}", "in") for n in range(1, asked + 1)]
+    points += [(f"alone:{n}", "in") for n in range(1, int((whole / "saves").read_text()) + 1)]
+    if name == "lecture":
+        points.append(("record", "after"))
+    points += [(n, when) for n in range(1, writes + 1) for when in ("before", "after")]
+    with ThreadPoolExecutor(4) as pool:
+        checks = {point: pool.submit(check, *point) for point in points}
+    failures = [f"{point}: {error!r}" for point, c in checks.items() if (error := c.exception())]
+    assert not failures, "\n".join(failures[:10])
+    # Topics that go on at the same time do not always need the same number of writes.
+    alive = [point for point, c in checks.items() if not c.result()]
+    assert len(alive) <= (0 if name == "lecture" else writes // 10), alive

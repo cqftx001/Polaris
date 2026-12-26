@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-import multiprocessing
 import os
 import signal
 import subprocess
-from collections.abc import AsyncIterator, Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
@@ -32,9 +30,10 @@ from polaris.db import create_engine
 from polaris.ext.mcp_host.host import load_host
 from polaris.tools.executor import ToolUnavailable
 from polaris.tools.sandbox import Sandbox, SandboxResult
-from tests.integration import lecture_child
 from tests.integration.api_server import ALICE, BOB, Api, Running, running_server
-from tests.integration.lecture_child import (
+from tests.integration.test_mcp import rule
+from tests.integration.test_study import config, database
+from tests.integration.workflow_child import (
     DOCUMENT,
     TEXT_EXERCISE,
     Study,
@@ -42,8 +41,6 @@ from tests.integration.lecture_child import (
     add_document,
     broken,
 )
-from tests.integration.test_mcp import rule
-from tests.integration.test_study import config, database
 
 __all__ = ["config", "database"]
 
@@ -522,7 +519,7 @@ async def test_a_workflow_belongs_to_its_user(lesson: Class) -> None:
         assert len(await documents.passages(DOCUMENT, user_id=ALICE)) == 2
         assert await documents.passages(DOCUMENT, user_id=BOB) == []
         listed = await lesson.api.call("GET", "/v1/workflows")
-        assert listed["available"] == ["lecture"]
+        assert listed["available"] == ["lecture", "research"]
         assert [found["id"] for found in listed["workflows"]] == [workflow_id]
 
 
@@ -831,78 +828,3 @@ async def test_a_server_without_any_workflow(lesson: Class) -> None:
         await lesson.until(workflow_id, "path:1")
     async with lesson.open(workflows=()):
         await lesson.end(workflow_id, "failed", "unknown_workflow")
-
-
-# --- killed ---
-
-PROCESSES = multiprocessing.get_context("forkserver")
-PROCESSES.set_forkserver_preload(["tests.integration.lecture_child"])
-
-
-def process(url: str, folder: Path, kill_at: int | str = 0, when: str = "after") -> int | None:
-    """The number of writes, or None if it was killed."""
-    child = PROCESSES.Process(target=lecture_child.start, args=(url, folder, str(kill_at), when))
-    child.start()
-    child.join(60)
-    if child.is_alive():
-        child.kill()
-        raise TimeoutError("the process did not end")
-    assert not (folder / "error").exists(), (folder / "error").read_text()
-    writes = folder / "writes"
-    return int(writes.read_text()) if writes.exists() else None
-
-
-def stored(url: str) -> dict[str, Any]:
-    """What must not depend on a crash."""
-    with psycopg.connect(url.replace("+psycopg", "")) as conn:
-        [workflow] = conn.execute("SELECT status, reason, result, answers FROM workflows")
-        runs = conn.execute("SELECT id, profile, status FROM runs ORDER BY id").fetchall()
-        calls = conn.execute("SELECT id, status FROM tool_invocations ORDER BY id").fetchall()
-        left = conn.execute("SELECT count(*) FROM checkpoints").fetchall()
-    return {"workflow": workflow, "runs": runs, "calls": calls, "left": left}
-
-
-@pytest.fixture
-def lecture_database(new_database: Callable[..., str]) -> Iterator[str]:
-    url = new_database()
-
-    async def prepare() -> None:
-        engine = create_engine(url)
-        await add_document(engine)
-        await engine.dispose()
-
-    asyncio.run(prepare())
-    yield url
-
-
-def test_a_kill_at_every_write(
-    lecture_database: str, new_database: Callable[..., str], tmp_path: Path
-) -> None:
-    """From the start to the end, with both interrupts and the recording of the score."""
-    whole = tmp_path / "whole"
-    whole.mkdir()
-    url = new_database(lecture_database)
-    writes = process(url, whole)
-    assert writes
-    expected = stored(url)
-    assert expected["workflow"][0] == "completed"
-    assert len(expected["runs"]) == 7  # plan, explain, quiz, grade, review, grade, record
-    assert Study(whole).events == {"Locks": 0.5}
-
-    def check(kill_at: int | str, when: str) -> None:
-        folder = tmp_path / f"{when}_{kill_at}"
-        folder.mkdir()
-        url = new_database(lecture_database)
-        assert process(url, folder, kill_at, when) is None
-        assert process(url, folder) is not None
-        assert stored(url) == expected
-        study = Study(folder)
-        assert study.events == {"Locks": 0.5}
-        assert len({event for event, _ in study.calls}) == 1
-
-    points: list[tuple[int | str, str]] = [("record", "after")]
-    points += [(n, when) for n in range(1, writes + 1) for when in ("before", "after")]
-    with ThreadPoolExecutor(4) as pool:
-        checks = {point: pool.submit(check, *point) for point in points}
-    failures = [f"{point}: {error!r}" for point, c in checks.items() if (error := c.exception())]
-    assert not failures, "\n".join(failures[:10])

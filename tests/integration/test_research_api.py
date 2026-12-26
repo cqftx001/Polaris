@@ -1,0 +1,110 @@
+"""The research as a workflow of the API (T4.3, T4.4)."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from polaris.tools.registry import SEARCH_TOOL
+from tests.integration.test_lecture import Class, lesson
+from tests.integration.test_mcp import rule
+from tests.integration.workflow_child import Scholar
+
+__all__ = ["lesson"]
+
+pytestmark = pytest.mark.integration
+
+
+async def begin(server: Class, status: int = 202, **given: Any) -> Any:
+    body = {"name": "research", "input": given or {"question": " Why locks? "}}
+    found = await server.api.call("POST", "/v1/workflows", status, json=body)
+    return found["id"] if status == 202 else found
+
+
+async def test_from_the_question_to_the_report(lesson: Class) -> None:
+    async with lesson.open(provider=Scholar(), workflows=()):
+        assert (await lesson.api.call("GET", "/v1/workflows"))["available"] == ["research"]
+        workflow_id = await begin(lesson)
+        progress = await lesson.end(workflow_id, "completed")
+        assert progress["report"].startswith("It is so [c")
+        assert "> Readers see an old version." in progress["report"]
+        assert (progress["question"], progress["round"]) == ("Why locks?", 2)
+        assert progress["topics"] == [
+            {"title": title, "ask": title, "found": True} for title in ("Lock", "Snapshot")
+        ]
+        assert await lesson.sql("SELECT 1 FROM checkpoints") == []
+        path = f"/v1/workflows/{workflow_id}"
+        await lesson.running.bob.call("GET", path, 404)
+        # The documents of Bob are others: there are none.
+        body = {"name": "research", "input": {"question": "Why locks?"}}
+        his = await lesson.running.bob.call("POST", "/v1/workflows", 202, json=body)
+        async with asyncio.timeout(20):
+            while (view := await lesson.running.bob.call("GET", f"/v1/workflows/{his['id']}"))[
+                "status"
+            ] == "running":
+                await asyncio.sleep(0.02)
+        assert (view["status"], view["reason"]) == ("completed_with_skips", "missing_topics")
+        assert not any(topic["found"] for topic in view["progress"]["topics"])
+
+
+async def test_what_the_documents_do_not_say(lesson: Class) -> None:
+    async with lesson.open(provider=Scholar(again="Undo log")):
+        progress = await lesson.end(await begin(lesson), "completed_with_skips", "missing_topics")
+    assert (progress["missing"], progress["unfinished"]) == (["Snapshot"], [])
+    assert "## Nothing found in the documents\n\n- Snapshot" in progress["report"]
+
+
+async def test_without_a_model(lesson: Class) -> None:
+    scholar = Scholar()
+    scholar.gone = True
+    async with lesson.open(provider=scholar):
+        progress = await lesson.end(await begin(lesson), "failed", "search_not_finished")
+    assert "did not finish" in progress["report"]
+
+
+async def test_wrong_input(lesson: Class) -> None:
+    async with lesson.open(provider=Scholar()):
+        for given in ({"question": " "}, {"question": 1}, {"question": "x", "more": 1}):
+            await begin(lesson, 422, **given)
+        await begin(lesson, 422, question="x" * 4_001)
+
+
+async def test_a_search_that_the_user_wants_to_approve(lesson: Class) -> None:
+    async with lesson.open(provider=Scholar()):
+        await rule(lesson.api, SEARCH_TOOL, "ask")
+        workflow_id = await begin(lesson)
+        async with asyncio.timeout(20):
+            while (view := await lesson.get(workflow_id))["status"] in {"running", "waiting"}:
+                for question in view["questions"]:
+                    await lesson.answer(workflow_id, question["about"], "yes", 409)
+                    run = await lesson.api.call("GET", f"/v1/runs/{question['run_id']}")
+                    for call in run["needs_approval"]:
+                        path = f"/v1/runs/{run['id']}/invocations/{call['invocation_id']}/approval"
+                        await lesson.api.call("POST", path, 202, json={"decision": "approve"})
+                await asyncio.sleep(0.02)
+        assert view["status"] == "completed"
+        assert len(await lesson.sql("SELECT 1 FROM approvals WHERE status = 'approved'")) == 3
+
+        workflow_id = await begin(lesson)
+        await lesson.until(workflow_id, "run:*")
+        await lesson.api.call("POST", f"/v1/workflows/{workflow_id}/cancel", 202)
+        await lesson.end(workflow_id, "aborted", "cancelled")
+        assert not await lesson.sql("SELECT 1 FROM runs WHERE status = 'paused'")
+
+
+@pytest.mark.parametrize("what", ["workflow", "run"])
+async def test_cancelling_it(lesson: Class, what: str) -> None:
+    scholar = Scholar()
+    scholar.gate = asyncio.Event()
+    async with lesson.open(provider=scholar):
+        workflow_id = await begin(lesson)
+        async with asyncio.timeout(10):
+            while not scholar.requests:
+                await asyncio.sleep(0.01)
+        [run] = await lesson.sql("SELECT id FROM runs")
+        path = f"/v1/workflows/{workflow_id}" if what == "workflow" else f"/v1/runs/{run.id}"
+        await lesson.api.call("POST", f"{path}/cancel", 202)
+        progress = await lesson.end(workflow_id, "aborted", "cancelled")
+        assert progress["report"] == "" and len(scholar.requests) == 1

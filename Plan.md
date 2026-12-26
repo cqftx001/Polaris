@@ -172,6 +172,7 @@ flowchart LR
   - researcher 只有检索工具，没有 MCP 只读工具：只有检索结果带片段编号，其他来源无法校验，拿到也不能写进报告。
   - 第二轮只补没有证据的子课题。仍然没有的，在报告里说明缺失，以 `COMPLETED_WITH_GAPS` 结束。模型不可用、预算用完、检索失败或不完整而没查完的另外说明；一条发现都没有又没查完时以 `FAILED` 结束，不能说成文档里没有。
 - 程序只能证明引用是真的，不能证明它支持这个说法。这一点放到 E3 评测。
+- 它是底座自带的工作流（`ResearchWorkflow`，名字 `research`），不在 `config/workflows.toml` 里。`COMPLETED_WITH_GAPS` 在接口里是 `completed_with_skips`，`reason` 为 `missing_topics`。
 
 ### 4.4 两套状态怎么不打架
 

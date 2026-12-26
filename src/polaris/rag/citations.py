@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import ColumnElement, and_, cast, func, or_, select, true
+from sqlalchemy import ColumnElement, and_, cast, func, literal, or_, select, true
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -241,15 +241,16 @@ class Citations:
         found = await self._shown(ids, runs.c.id == run_id, None)
         return {id_: passage for id_, (_, passage) in found.items()}
 
-    async def has_searched(self, run_id: UUID) -> bool:
+    async def has_searched(self, run_id: UUID, *, by_meaning: bool = True) -> bool:
         """Has this run searched at least once with everything that a search uses? Otherwise it
-        says nothing about the documents that it has found nothing."""
+        says nothing about the documents that it has found nothing. ``by_meaning``: whether this
+        server can do that at all, or only search for words."""
         call = tool_invocations.c
         query = select(call.id).where(
             call.run_id == run_id,
             call.tool_name == SEARCH_TOOL,
             call.status == InvocationStatus.SUCCEEDED,
-            call.result_json["data"]["complete"].as_boolean(),
+            or_(call.result_json["data"]["complete"].as_boolean(), literal(not by_meaning)),
         )
         async with self._engine.connect() as conn:
             return (await conn.execute(query.limit(1))).first() is not None

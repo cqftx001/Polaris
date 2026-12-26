@@ -445,7 +445,8 @@ async def test_other_users_see_and_change_nothing(server: Running, api: Api) -> 
         elif url == "/v1/skills":  # the same for everyone, and nobody's data
             assert (answer.status_code, answer.json()) == (200, {"skills": []})
         elif (method, url) == ("GET", "/v1/workflows"):
-            assert (answer.status_code, answer.json()) == (200, {"available": [], "workflows": []})
+            assert answer.status_code == 200
+            assert answer.json() == {"available": ["research"], "workflows": []}
         elif url == "/v1/mcp/servers":  # the same
             assert (answer.status_code, answer.json()) == (200, {"servers": []})
         elif url.startswith("/v1/permissions"):  # Bob's own rules

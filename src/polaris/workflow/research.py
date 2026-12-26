@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from operator import or_
 from typing import Annotated, Any, Literal, TypedDict
 from unicodedata import east_asian_width, normalize
@@ -26,7 +26,7 @@ from uuid import UUID
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
-from pydantic import BaseModel, Field, StringConstraints, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, JsonValue, StringConstraints, TypeAdapter, ValidationError
 
 from polaris.core.budget import Budget, BudgetUsage
 from polaris.core.events import RunStatus
@@ -37,11 +37,14 @@ from polaris.core.text import unfenced
 from polaris.rag.citations import Citations, cited, find_quote, unmarked
 from polaris.security.untrusted import untrusted
 from polaris.tools.registry import READ_TOOL, SEARCH_TOOL
+from polaris.workflow.definition import InvalidInput, Kit
 from polaris.workflow.runs import RunResult, Runs, Subtask
 from polaris.workflow.state import WorkflowState, share
+from polaris.workflow.status import WorkflowStatus
 
 SUPERVISOR, RESEARCHER, WRITER = "supervisor", "researcher", "research_writer"
 
+MAX_QUESTION_CHARS = 4_000
 MAX_ROUNDS = 2
 MAX_TOPICS = 4  # in a round
 MAX_FINDINGS = 8  # of a topic
@@ -213,9 +216,17 @@ class ResearchState(WorkflowState):
     report: str
     missing: list[str]  # titles of the topics that the report cannot cover
     unfinished: list[str]  # those of them that nobody has looked for to the end
+    outcome: str  # the same as ``status``, as every workflow says it
+    reason: str | None
 
 
 type Status = Literal["COMPLETED", "COMPLETED_WITH_GAPS", "FAILED", "ABORTED"]
+_OUTCOMES = {
+    "COMPLETED": (WorkflowStatus.COMPLETED, None),
+    "COMPLETED_WITH_GAPS": (WorkflowStatus.COMPLETED_WITH_SKIPS, "missing_topics"),
+    "FAILED": (WorkflowStatus.FAILED, "search_not_finished"),
+    "ABORTED": (WorkflowStatus.ABORTED, "cancelled"),
+}
 
 
 def research_profiles(loop: AgentLoop) -> dict[str, Profile]:
@@ -235,9 +246,17 @@ def research_profiles(loop: AgentLoop) -> dict[str, Profile]:
 
 
 class Research:
-    def __init__(self, runs: Runs, citations: Citations, *, budget: Budget = BUDGET):
+    def __init__(
+        self,
+        runs: Runs,
+        citations: Citations,
+        *,
+        budget: Budget = BUDGET,
+        by_meaning: bool = True,
+    ):
         self._runs = runs
         self._citations = citations
+        self._by_meaning = by_meaning
         self._budget = budget
 
     @staticmethod
@@ -256,6 +275,8 @@ class Research:
             report="",
             missing=[],
             unfinished=[],
+            outcome="",
+            reason=None,
         )
 
     def graph(self) -> StateGraph[ResearchState]:
@@ -264,11 +285,13 @@ class Research:
         builder.add_node("research", self._research)  # type: ignore[arg-type]
         builder.add_node("cite_check", self._cite_check)
         builder.add_node("write", self._write)
+        builder.add_node("finish", self._finish)
         builder.add_edge(START, "plan")
-        builder.add_conditional_edges("plan", self._fan_out, ["research", "write", END])
+        builder.add_conditional_edges("plan", self._fan_out, ["research", "write", "finish"])
         builder.add_edge("research", "cite_check")
-        builder.add_conditional_edges("cite_check", self._again, ["plan", "write", END])
-        builder.add_edge("write", END)
+        builder.add_conditional_edges("cite_check", self._again, ["plan", "write", "finish"])
+        builder.add_edge("write", "finish")
+        builder.add_edge("finish", END)
         return builder
 
     # --- nodes ---
@@ -321,7 +344,9 @@ class Research:
         if done.status is RunStatus.SUCCEEDED:
             try:
                 looked["findings"] = _read_findings(done.text)
-                looked["finished"] = await self._citations.has_searched(done.run_id)
+                looked["finished"] = await self._citations.has_searched(
+                    done.run_id, by_meaning=self._by_meaning
+                )
                 if not looked["finished"]:
                     looked["problem"] = "no search was complete"
                 elif not looked["findings"]:
@@ -425,11 +450,15 @@ class Research:
         parts = [text or _plain(state, findings), left_out, sources]
         return {**given, **ended, "report": "\n\n".join(part for part in parts if part)}
 
+    async def _finish(self, state: ResearchState) -> dict[str, Any]:
+        outcome, reason = _OUTCOMES[state["status"]]
+        return {"outcome": outcome.value, "reason": reason}
+
     # --- edges ---
 
     def _fan_out(self, state: ResearchState) -> list[Send] | str:
         if state["status"]:
-            return END
+            return "finish"
         # Only those of this round. An older one that the budget did not do for is a gap by now.
         topics = [
             topic
@@ -449,7 +478,7 @@ class Research:
 
     def _again(self, state: ResearchState) -> str:
         if state["status"]:
-            return END
+            return "finish"
         used = {**state["used"], "the next plan": BudgetUsage(steps=1)}
         enough = share(self._budget, used, 1) is not None
         if state["round"] < MAX_ROUNDS and enough and _gaps(state):
@@ -508,6 +537,51 @@ class Research:
         thread = config["configurable"]["thread_id"]
         id_ = Subtask(thread, "block", name, "", tainted=True).run_id().hex[:16]
         return untrusted(json.dumps(data, ensure_ascii=False, indent=1), "research", id_=id_)
+
+
+class ResearchWorkflow:
+    """The research as users start it: ``{"question": "..."}``."""
+
+    name = "research"
+
+    def profiles(self, loop: AgentLoop) -> Mapping[str, Profile]:
+        return research_profiles(loop)
+
+    def graph(self, kit: Kit) -> StateGraph[Any, Any, Any, Any]:
+        return Research(kit.runs, kit.citations, by_meaning=kit.by_meaning).graph()
+
+    async def begin(
+        self, given: Mapping[str, JsonValue], *, thread: str, user_id: str, kit: Kit
+    ) -> dict[str, Any]:
+        question = given.get("question")
+        if set(given) != {"question"} or not isinstance(question, str) or not question.strip():
+            raise InvalidInput("The input has a question and nothing else.")
+        if len(question) > MAX_QUESTION_CHARS:
+            raise InvalidInput(f"The question may have {MAX_QUESTION_CHARS} characters.")
+        return dict(Research.begin(question.strip(), user_id=user_id))
+
+    def check(self, question: Mapping[str, JsonValue], answer: JsonValue) -> JsonValue:
+        raise InvalidInput("The research asks nothing. It can only wait for one of its runs.")
+
+    def view(self, state: Mapping[str, Any]) -> dict[str, JsonValue]:
+        """``report`` is Markdown with its sources, empty until the end."""
+        found = {
+            state["topics"][item]["root"]
+            for item, checked in state.get("checked", {}).items()
+            if checked["accepted"]
+        }
+        return {
+            "question": state.get("question", ""),
+            "round": state.get("round", 0),
+            "topics": [
+                {"title": topic["title"], "ask": topic["ask"], "found": item in found}
+                for item, topic in sorted(state.get("topics", {}).items())
+                if topic["root"] == item
+            ],
+            "report": state.get("report", ""),
+            "missing": state.get("missing", []),
+            "unfinished": state.get("unfinished", []),
+        }
 
 
 def evidence(passage: str, quote: str) -> str | None:

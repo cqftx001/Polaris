@@ -46,6 +46,7 @@ from polaris.tools.search import search_tool
 from polaris.workflow.definition import Kit, Workflow
 from polaris.workflow.manager import Workflows
 from polaris.workflow.program import program_profile
+from polaris.workflow.research import ResearchWorkflow
 from polaris.workflow.runs import Runs
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,7 @@ class Service:
         memory: MemoryOptions | None = None,
         workflows: Sequence[Workflow] = (),
     ):
+        workflows = [ResearchWorkflow(), *workflows]
         self._engine = engine
         self.broadcaster = Broadcaster()
         self.journal = Journal(engine, self.broadcaster.notify, approval_ttl=approval_ttl)
@@ -135,7 +137,13 @@ class Service:
         self._budget = budget or Budget()
         self._task: asyncio.Task[None] | None = None
         self.documents = Documents(engine)
-        kit = Kit(Runs(self.journal, self.broadcaster, self.worker.submit), self.documents, sandbox)
+        kit = Kit(
+            Runs(self.journal, self.broadcaster, self.worker.submit),
+            self.documents,
+            self.citations,
+            sandbox,
+            by_meaning=embeddings is not None,
+        )
         self.workflows = Workflows(engine, workflows, kit, self.worker, self.broadcaster)
         self._ingester = Ingester(self.documents, embeddings) if embeddings else None
         self._ingesting: asyncio.Task[None] | None = None
