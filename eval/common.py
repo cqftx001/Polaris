@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 import subprocess
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,7 @@ from psycopg import sql
 from sqlalchemy import make_url
 
 from polaris.config import load_settings
+from polaris.db import create_engine
 from polaris.model.connect import embedder_for, provider_for
 from polaris.model.embedding import (
     EmbeddingGateway,
@@ -25,6 +28,10 @@ from polaris.model.embedding import (
 )
 from polaris.model.gateway import ModelGateway
 from polaris.model.openai_compat import load_provider_config
+from polaris.rag.documents import Documents
+from polaris.rag.ingest import Ingester
+from polaris.rag.parsing import Format
+from polaris.rag.status import DocumentStatus
 
 ROOT = Path(__file__).parents[1]
 RUNS = ROOT / "eval" / "runs"
@@ -115,6 +122,36 @@ def check_owner(name: str, owner: str) -> None:
         found = conn.execute(query, [name]).fetchone()
     if not found or found[0] != owner:
         raise ValueError(f"the database {name} is not of this run: begin one with a new name")
+
+
+async def add_files(
+    database_url: str, files: Sequence[tuple[str, str, bytes]], embeddings: EmbeddingGateway
+) -> int:
+    """Markdown files with their owner and name. Those that are there already are left as they
+    are. Returns the number of chunks. Raises RuntimeError if one failed."""
+    engine = create_engine(database_url)
+    try:
+        documents = Documents(engine)
+        ids = [
+            (user, (await documents.add(data, user_id=user, title=name, format=Format.MARKDOWN))[0])
+            for user, name, data in files
+        ]
+        worker = asyncio.create_task(Ingester(documents, embeddings, scan_s=1.0).run())
+        try:
+            while True:
+                found = [await documents.get(added.id, user_id=user) for user, added in ids]
+                if failed := [d.title for d in found if d.status is DocumentStatus.FAILED]:
+                    raise RuntimeError(f"could not be read or embedded: {', '.join(failed)}")
+                if all(d.status is DocumentStatus.READY for d in found):
+                    return sum(d.chunks for d in found)
+                if worker.done():
+                    worker.result()
+                await asyncio.sleep(0.5)
+        finally:
+            worker.cancel()
+            await asyncio.wait({worker})
+    finally:
+        await engine.dispose()
 
 
 def embedding_gateway(*, cached: bool) -> EmbeddingGateway:

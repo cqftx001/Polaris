@@ -471,13 +471,9 @@ complete answer has to say, each to be checked by itself.
             prompt += f"\n\nAn earlier exercise was wrong: {state['problem']} Write another one."
 
         def check(exercise: Exercise) -> str | None:
-            if exercise.kind == "text":
-                return None if len(exercise.points) >= 2 else "it needs at least 2 points."
-            if not code_allowed:
+            if exercise.kind == "code" and not code_allowed:
                 return "it must be of the kind text."
-            if len(exercise.tests) < 2 or not exercise.solution.strip():
-                return "a code exercise needs a solution and at least 2 tests."
-            return None
+            return incomplete(exercise)
 
         item = f"{state['index']}:{state['repeats']}:{'text' if state['no_code'] else 'any'}"
         try:
@@ -498,17 +494,10 @@ complete answer has to say, each to be checked by itself.
         if exercise.kind == "text":
             return {"problem": ""}
         problem, no_code = "", False
-        solved: list[str] = []
-        empty = [_FAILED]
         try:
-            solved, empty = await self._test([exercise.solution, ""], exercise.tests)
+            problem = await wrong_code(self._kit.sandbox, exercise)
         except ToolUnavailable:
             problem, no_code = "it cannot be checked now.", True
-        if failed := [n for n, error in enumerate(solved, 1) if error]:
-            errors = ", ".join(f"test {n} with {solved[n - 1]}" for n in failed)
-            problem = f"its own solution did not pass {errors}."
-        elif not all(empty):
-            problem = "a test also passed without any solution."
         if not problem:
             return {"problem": ""}
         if state["repeats"] >= MAX_REPEATS:
@@ -668,12 +657,30 @@ try the same exercise again.
     async def _test(self, codes: Sequence[str], tests: Sequence[str]) -> list[list[str]]:
         """For each of ``codes`` the names of the errors of the tests, or "". Raises
         ToolUnavailable."""
-        if self._kit.sandbox is None:
-            raise ToolUnavailable("There is no sandbox.")
         return await run_tests(self._kit.sandbox, codes, tests)
 
 
-# --- the tests of code ---
+# --- the exercises ---
+
+
+def incomplete(exercise: Exercise) -> str | None:
+    """What it lacks, for whoever wrote it."""
+    if exercise.kind == "text":
+        return None if len(exercise.points) >= 2 else "it needs at least 2 points."
+    if len(exercise.tests) < 2 or not exercise.solution.strip():
+        return "a code exercise needs a solution and at least 2 tests."
+    return None
+
+
+async def wrong_code(sandbox: Sandbox | None, exercise: Exercise) -> str:
+    """What is wrong with a code exercise, or "". Does the solution pass its own tests, and do
+    they test anything? Raises ToolUnavailable."""
+    solved, empty = await run_tests(sandbox, [exercise.solution, ""], exercise.tests)
+    if failed := [n for n, error in enumerate(solved, 1) if error]:
+        errors = ", ".join(f"test {n} with {solved[n - 1]}" for n in failed)
+        return f"its own solution did not pass {errors}."
+    return "" if all(empty) else "a test also passed without any solution."
+
 
 _FAILED = "an error"
 
@@ -698,8 +705,10 @@ def errors(code, tests):
 
 
 async def run_tests(
-    sandbox: Sandbox, codes: Sequence[str], tests: Sequence[str]
+    sandbox: Sandbox | None, codes: Sequence[str], tests: Sequence[str]
 ) -> list[list[str]]:
+    if sandbox is None:
+        raise ToolUnavailable("There is no sandbox.")
     # So that the result is not taken from what the code prints. Someone who wants to fool this
     # can: it is their own mastery.
     mark = secrets.token_hex(16)

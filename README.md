@@ -528,6 +528,22 @@ uv run python -m eval.e2 judge --run NAME                     # needs POLARIS_JU
 uv run python -m eval.e2 report --run NAME                    # eval/reports/e2-NAME.md
 ```
 
-Both use the models that Polaris is set up with. If a quota runs out, run the same step again later:
+E3 compares one agent that does a whole task in a single run with the workflows. There are 15
+research questions about the notes of E1, and 20 lectures to divide into topics with an exercise
+each. Both ways have the same model, documents, tools and budget. The tasks are in
+`eval/datasets/e3-v1`. It needs Docker for the code exercises.
+
+```bash
+uv run python -m eval.e3 index --run NAME --notes ../interview.md/notes
+uv run python -m eval.e3 answer --run NAME --notes ../interview.md/notes --split test --dry-run
+uv run python -m eval.e3 answer --run NAME --notes ../interview.md/notes --split test
+uv run python -m eval.e3 check --run NAME                     # runs the code exercises, no model
+uv run python -m eval.e3 judge --run NAME --notes ../interview.md/notes  # POLARIS_JUDGE_MODEL
+uv run python -m eval.e3 report --run NAME                    # eval/reports/e3-NAME.md
+```
+
+`--dry-run` only says about how many calls and tokens a step will need.
+
+All use the models that Polaris is set up with. If a quota runs out, run the same step again later:
 it goes on where it stopped. Only `index` starts from the beginning. Use the questions of `--split
 dev` to try out changes, and those of `test` only for a report.

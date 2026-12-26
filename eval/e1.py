@@ -32,6 +32,7 @@ from eval.common import (
     REPORTS,
     ROOT,
     RUNS,
+    add_files,
     append,
     chat_gateway,
     embedding_gateway,
@@ -54,8 +55,6 @@ from polaris.rag.chunking import MAX_CHARS, OVERLAP_CHARS
 from polaris.rag.citations import Passage, check
 from polaris.rag.documents import Documents
 from polaris.rag.fusion import RRF_K
-from polaris.rag.ingest import Ingester
-from polaris.rag.parsing import Format
 from polaris.rag.retrieve import CANDIDATES, MAX_RESULTS, Hit, Retriever, SearchMode
 from polaris.rag.status import DocumentStatus
 from polaris.security.untrusted import untrusted
@@ -145,27 +144,9 @@ def rank_of(evidence: Sequence[str], texts: Sequence[str]) -> int | None:
 
 async def index(database_url: str, corpus: dict[str, bytes], embeddings: EmbeddingGateway) -> int:
     """Puts the notes into an empty database. Returns the number of chunks."""
-    engine = create_engine(database_url)
-    try:
-        documents = Documents(engine)
-        for name, data in corpus.items():
-            await documents.add(data, user_id=USER, title=name, format=Format.MARKDOWN)
-        worker = asyncio.create_task(Ingester(documents, embeddings, scan_s=1.0).run())
-        try:
-            while True:
-                found = await documents.list_recent(user_id=USER, limit=len(corpus))
-                if failed := [d.title for d in found if d.status is DocumentStatus.FAILED]:
-                    raise RuntimeError(f"could not be read or embedded: {', '.join(failed)}")
-                if all(d.status is DocumentStatus.READY for d in found):
-                    return sum(d.chunks for d in found)
-                if worker.done():
-                    worker.result()
-                await asyncio.sleep(0.5)
-        finally:
-            worker.cancel()
-            await asyncio.wait({worker})
-    finally:
-        await engine.dispose()
+    return await add_files(
+        database_url, [(USER, name, data) for name, data in corpus.items()], embeddings
+    )
 
 
 async def indexed(database_url: str, names: Collection[str]) -> dict[str, Any]:
