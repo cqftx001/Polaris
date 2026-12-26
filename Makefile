@@ -2,7 +2,8 @@ STUDY = --project servers/study_mcp
 
 .PHONY: install lint format typecheck test test-integration test-integration-api \
 	test-integration-sse \
-	test-integration-crash test-integration-rest check up down migrate run \
+	test-integration-crash test-integration-documents test-integration-rest check up down \
+	migrate run \
 	mcp-lock jaeger sandbox-image study-setup study-check study-test
 
 install:
@@ -25,14 +26,16 @@ test:
 	uv run pytest -m "not integration"
 
 # Needs `make up` (PostgreSQL with pgvector, Redis).
-# Four parts at the same time: each creates its own databases, and most of it is waiting.
+# Five parts at the same time: each creates its own databases, and most of it is waiting.
 test-integration:
-	$(MAKE) -j4 test-integration-api test-integration-sse test-integration-crash \
-		test-integration-rest
+	$(MAKE) -j5 test-integration-api test-integration-sse test-integration-crash \
+		test-integration-documents test-integration-rest
 
 API_TESTS = tests/integration/test_api.py
 SSE_TESTS = tests/integration/test_sse.py
 CRASH_TESTS = tests/integration/test_crash.py
+DOCUMENT_TESTS = $(addprefix tests/integration/, \
+	test_documents.py test_search.py test_citations.py test_eval.py test_mcp.py test_study.py)
 
 test-integration-api:
 	uv run pytest -m integration $(API_TESTS)
@@ -43,9 +46,13 @@ test-integration-sse:
 test-integration-crash:
 	uv run pytest -m integration $(CRASH_TESTS)
 
+test-integration-documents:
+	uv run pytest -m integration $(DOCUMENT_TESTS)
+
 # Everything else, so a new test file is never left out.
 test-integration-rest:
-	uv run pytest -m integration $(addprefix --ignore=,$(API_TESTS) $(SSE_TESTS) $(CRASH_TESTS))
+	uv run pytest -m integration \
+		$(addprefix --ignore=,$(API_TESTS) $(SSE_TESTS) $(CRASH_TESTS) $(DOCUMENT_TESTS))
 
 check: lint typecheck test
 

@@ -2,11 +2,25 @@ name: ci
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
 
 jobs:
+  # Four at the same time, each with its own database.
   check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: unit
+            run: make lint typecheck test
+          - part: runs
+            run: make -j3 test-integration-api test-integration-sse test-integration-crash
+          - part: features
+            run: make sandbox-image && make -j2 test-integration-documents test-integration-rest
+          - part: study server
+            run: make study-check study-test && make study-setup && make study-setup  # repeatable
+    name: ${{ matrix.part }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -37,22 +51,8 @@ jobs:
         run: pip install "uv==0.11.32"
       - name: Install dependencies
         run: make install
-      - name: Lint
-        run: make lint
-      - name: Type check
-        run: make typecheck
-      - name: Unit and contract tests
-        run: make test
-      - name: Image of the sandbox
-        run: make sandbox-image
-      - name: Integration tests
-        run: make test-integration
-      - name: "Study server: lint and types"
-        run: make study-check
-      - name: "Study server: tests"
-        run: make study-test
-      - name: "Study server: set up twice"
+      - name: ${{ matrix.part }}
         env:
           STUDY_DATABASE_URL: postgresql://study:study@localhost:5432/polaris
           STUDY_ADMIN_DATABASE_URL: postgresql://polaris:polaris@localhost:5432/polaris
-        run: make study-setup && make study-setup
+        run: ${{ matrix.run }}
