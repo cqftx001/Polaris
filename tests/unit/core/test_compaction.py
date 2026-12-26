@@ -230,6 +230,24 @@ async def test_without_a_summary_nothing_is_left_out(failure: str) -> None:
     assert (agent.compactions, agent.restarts) == ([], 0)
 
 
+@pytest.mark.parametrize("always", [True, False])
+async def test_a_failed_hook_is_not_asked_twice_for_one_decision(always: bool) -> None:
+    agent = Agent(steps=9, size=900, readable=False)
+    if not always:
+        agent = Agent(steps=25, size=250, readable=False)
+    asked: list[int] = []
+
+    async def hook(compaction: Compaction) -> Block | None:
+        asked.append(len(agent.requests))
+        return Block("no") if always or len(asked) == 1 else None
+
+    agent.hooks.on_pre_compact("hook", hook)
+    await agent.run()
+    assert asked
+    assert len(asked) == len(set(asked))
+    assert bool(agent.compactions) is not always  # the next decision is a new one
+
+
 async def test_a_slow_hook_does_not_hold_up_the_user_or_the_budget() -> None:
     for budget, reason in ((60.0, StopReason.CANCELLED), (0.2, StopReason.BUDGET)):
         agent = Agent(steps=7, size=900, readable=False)

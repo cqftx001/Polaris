@@ -223,6 +223,7 @@ class _Run:
     messages: list[Message]
     context: Context  # what the model sees of them
     progress: Progress
+    no_summary: bool = False  # a hook has objected, in the current decision
     compact_at: int = 0  # estimated tokens from which on the context is compacted
     text: str = ""
     # Refusals of calls that a stop left unexecuted. They are stored together with the
@@ -467,6 +468,7 @@ class AgentLoop:
         before = run.context.tokens
         if before < run.compact_at and not forced:
             return None
+        run.no_summary = False
         for keep in KEEP[-1:] if forced else KEEP:
             if stop := await self._compact(run, step_no, keep, forced=forced):
                 return stop
@@ -484,7 +486,8 @@ class AgentLoop:
         with tracing.compaction():
             older = before.older_than(keep)
             made = before.clear(older)
-            if older and (forced or made.tokens >= self._limits.enough):
+            due = forced or made.tokens >= self._limits.enough
+            if older and due and not run.no_summary:
                 summarized = await self._summarize(run, made, older)
                 if isinstance(summarized, _Stop):
                     return summarized
@@ -530,6 +533,7 @@ class AgentLoop:
             return stop
         if asked.cancelled() or asked.result():
             logger.warning("a PreCompact hook did not allow the compaction, or failed")
+            run.no_summary = True  # it would say the same to the next attempt at once
             return None
         request = summary_request(context.compacted, older, self._limits)
         with tracing.model_call(self._gateway.provider_name, self._gateway.model):

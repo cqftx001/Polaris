@@ -5,7 +5,8 @@ the others show where it came from.
 
 ``forget`` leaves a tombstone for every version. Facts are learned in the background from
 episodes that still contain the words, so without it a forgotten fact would come back. Only
-the user's explicit wish removes a tombstone.
+the user's explicit wish removes a tombstone. A fact that no longer holds is retired instead:
+it cannot be found any more, but its history stays, and it may be learned again.
 
 All changes of a user's facts take one lock first. Otherwise one that has looked for
 tombstones just before ``forget`` wrote them would store the fact after all.
@@ -53,6 +54,7 @@ class Fact(DomainModel):
     version: int
     source_episode_ids: tuple[UUID, ...]
     superseded_by: UUID | None
+    retired_at: AwareDatetime | None
     created_at: AwareDatetime
     confirmed_at: AwareDatetime
 
@@ -63,6 +65,7 @@ class Outcome(StrEnum):
     CONFIRMED = "confirmed"  # it was there already
     MERGED = "merged"  # the old fact now points to another one that says the same
     FORGOTTEN = "forgotten"  # nothing was stored: the user wanted this to be forgotten
+    RETIRED = "retired"  # it no longer holds
     STALE = "stale"  # nothing was stored: the fact is not current any more, read again
 
 
@@ -70,6 +73,10 @@ class Outcome(StrEnum):
 class Change:
     outcome: Outcome
     fact: Fact | None  # the current one that has the content; None if nothing was stored
+
+
+class Changed(Exception):
+    """The facts are not those that someone has read before."""
 
 
 def content_hash(content: str) -> str:
@@ -84,7 +91,11 @@ def content_hash(content: str) -> str:
 
 class Facts(MemoryRows[Fact]):
     def __init__(self, engine: AsyncEngine):
-        current = (facts.c.superseded_by.is_(None), facts.c.deleted_at.is_(None))
+        current = (
+            facts.c.superseded_by.is_(None),
+            facts.c.deleted_at.is_(None),
+            facts.c.retired_at.is_(None),
+        )
         super().__init__(engine, facts, Fact, *current)
 
     # --- changes ---
@@ -98,6 +109,7 @@ class Facts(MemoryRows[Fact]):
         source_episode_ids: Sequence[UUID] = (),
         embedding: Embedding | None = None,
         explicit: bool = False,
+        conn: AsyncConnection | None = None,
     ) -> Change:
         """ADDED, CONFIRMED (``kind`` stays as it was) or FORGOTTEN.
 
@@ -105,7 +117,7 @@ class Facts(MemoryRows[Fact]):
         to remember this, which overrides an earlier wish to forget it.
         """
         new = await _values(content, user_id, kind, source_episode_ids, embedding)
-        async with self._changing(user_id) as conn:
+        async with self._changing(user_id, conn) as conn:
             allowed = await _allowed(conn, new, explicit)
             if same := await self._with_content(conn, new):
                 fact = await self._confirm(conn, same, source_episode_ids)
@@ -124,6 +136,7 @@ class Facts(MemoryRows[Fact]):
         source_episode_ids: Sequence[UUID] = (),
         embedding: Embedding | None = None,
         explicit: bool = False,
+        conn: AsyncConnection | None = None,
     ) -> Change:
         """UPDATED, or MERGED, CONFIRMED, FORGOTTEN, STALE.
 
@@ -131,7 +144,7 @@ class Facts(MemoryRows[Fact]):
         also if there is no such fact.
         """
         new = await _values(content, user_id, kind, source_episode_ids, embedding)
-        async with self._changing(user_id) as conn:
+        async with self._changing(user_id, conn) as conn:
             old = await self._current_row(conn, user_id, facts.c.id == fact_id)
             if old is None:
                 return Change(Outcome.STALE, None)
@@ -151,14 +164,40 @@ class Facts(MemoryRows[Fact]):
             return Change(Outcome.UPDATED, fact)
 
     async def confirm(
-        self, fact_id: UUID, *, user_id: str, source_episode_ids: Sequence[UUID] = ()
+        self,
+        fact_id: UUID,
+        *,
+        user_id: str,
+        source_episode_ids: Sequence[UUID] = (),
+        conn: AsyncConnection | None = None,
     ) -> Fact:
         """The user said it again. Only for a current fact."""
-        async with self._changing(user_id) as conn:
+        async with self._changing(user_id, conn) as conn:
             row = await self._current_row(conn, user_id, facts.c.id == fact_id)
             if row is None:
                 raise _not_found(fact_id)
             return await self._confirm(conn, row, source_episode_ids)
+
+    async def retire(
+        self,
+        fact_id: UUID,
+        *,
+        user_id: str,
+        source_episode_ids: Sequence[UUID] = (),
+        conn: AsyncConnection | None = None,
+    ) -> Change:
+        """RETIRED or STALE. The fact no longer holds, and nothing takes its place."""
+        async with self._changing(user_id, conn) as conn:
+            row = await self._current_row(conn, user_id, facts.c.id == fact_id)
+            if row is None:
+                return Change(Outcome.STALE, None)
+            joined = list(dict.fromkeys([*row["source_episode_ids"], *source_episode_ids]))
+            await conn.execute(
+                update(facts)
+                .where(facts.c.id == fact_id)
+                .values(retired_at=func.now(), source_episode_ids=joined)
+            )
+            return Change(Outcome.RETIRED, None)
 
     async def forget(self, fact_id: UUID, *, user_id: str) -> None:
         """All versions, also newer ones than the one named: it may have been updated since."""
@@ -207,11 +246,63 @@ class Facts(MemoryRows[Fact]):
             raise _not_found(fact_id)
         return found[0]
 
-    async def list_current(self, *, user_id: str, limit: int) -> list[Fact]:
+    async def list_current(
+        self, *, user_id: str, limit: int, offset: int = 0, kind: FactKind | None = None
+    ) -> list[Fact]:
         """Those confirmed last come first."""
-        return await self._load(
-            self._select(user_id).order_by(facts.c.confirmed_at.desc(), facts.c.id).limit(limit)
+        query = self._select(user_id).order_by(facts.c.confirmed_at.desc(), facts.c.id)
+        if kind:
+            query = query.where(facts.c.kind == kind)
+        return await self._load(query.limit(limit).offset(offset))
+
+    async def with_content(self, content: str, *, user_id: str) -> Fact | None:
+        """The current one with these words, as ``content_hash`` compares them."""
+        same = facts.c.content_hash == content_hash(content)
+        found = await self._load(self._select(user_id).where(same))
+        return found[0] if found else None
+
+    async def snapshot(self, *, user_id: str) -> frozenset[UUID]:
+        """Stands for the current facts and the forgotten ones. See ``batch``."""
+        async with self._engine.connect() as conn:
+            return await self._snapshot(conn, user_id)
+
+    async def uncompared(self, model: str, *, user_id: str) -> list[tuple[UUID, str]]:
+        """Tombstones that ``forgotten_like`` cannot find with this model, with their words."""
+        query = (
+            select(tombstones.c.id, facts.c.content)
+            .join(facts, tombstones.c.fact_id == facts.c.id)
+            .where(
+                tombstones.c.user_id == user_id,
+                tombstones.c.embedding_model.is_distinct_from(model),
+            )
         )
+        async with self._engine.connect() as conn:
+            return [(row.id, row.content) for row in await conn.execute(query)]
+
+    async def forgotten_like(
+        self, embedding: Embedding, *, user_id: str, similarity: float
+    ) -> list[str]:
+        """The words of forgotten facts, only to recognize them, and the nearest first."""
+        distance = tombstones.c.embedding.cosine_distance(list(embedding.vector))
+        query = (
+            select(facts.c.content)
+            .join(tombstones, tombstones.c.fact_id == facts.c.id)
+            .where(
+                tombstones.c.user_id == user_id,
+                tombstones.c.embedding_model == embedding.model,
+                distance <= 1 - similarity,
+            )
+            .order_by(distance, tombstones.c.id)
+        )
+        async with self._engine.connect() as conn:
+            return list((await conn.execute(query)).scalars())
+
+    async def set_tombstone_vector(self, id: UUID, embedding: Embedding, *, user_id: str) -> bool:
+        """False if the user wants the fact back meanwhile."""
+        own = (tombstones.c.id == id, tombstones.c.user_id == user_id)
+        async with self._engine.begin() as conn:
+            result = await conn.execute(update(tombstones).where(*own).values(embedding.columns()))
+        return bool(result.rowcount)
 
     async def history(self, fact_id: UUID, *, user_id: str) -> list[Fact]:
         """All versions, the current one first, whichever of them is named."""
@@ -228,7 +319,31 @@ class Facts(MemoryRows[Fact]):
     # --- within a change ---
 
     @asynccontextmanager
-    async def _changing(self, user_id: str) -> AsyncIterator[AsyncConnection]:
+    async def batch(
+        self, snapshot: frozenset[UUID], *, user_id: str
+    ) -> AsyncIterator[AsyncConnection]:
+        """One transaction for several changes, which get the connection.
+
+        Raises ``Changed`` if a fact was added, replaced, retired or forgotten since the
+        snapshot, so that nobody changes facts because of what no longer holds.
+        """
+        async with self._changing(user_id) as conn:
+            if await self._snapshot(conn, user_id) != snapshot:
+                raise Changed
+            yield conn
+
+    async def _snapshot(self, conn: AsyncConnection, user_id: str) -> frozenset[UUID]:
+        current = select(facts.c.id).where(facts.c.user_id == user_id, *self.current)
+        forgotten = select(tombstones.c.id).where(tombstones.c.user_id == user_id)
+        return frozenset((await conn.execute(current.union_all(forgotten))).scalars())
+
+    @asynccontextmanager
+    async def _changing(
+        self, user_id: str, conn: AsyncConnection | None = None
+    ) -> AsyncIterator[AsyncConnection]:
+        if conn:  # within a batch, which has the lock
+            yield conn
+            return
         async with self._engine.begin() as conn:
             await lock(conn, user_id)
             yield conn

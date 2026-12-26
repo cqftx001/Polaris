@@ -11,13 +11,15 @@ journal, and as the watermark stays before the question, the next time covers it
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, MutableMapping, Sequence
 from datetime import date, datetime
 from typing import Any
 from uuid import UUID
+from weakref import WeakValueDictionary
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, true
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from polaris.context.compaction import transcript
@@ -77,6 +79,7 @@ class Archiver:
         self._writer = writer
         self._local_day = local_day
         self._episode_tokens = episode_tokens
+        self._locks: MutableMapping[UUID, asyncio.Lock] = WeakValueDictionary()
 
     async def before_compaction(self, compaction: Compaction) -> Block | None:
         """The PreCompact hook. An exception blocks the compaction too (§14.6)."""
@@ -89,52 +92,72 @@ class Archiver:
             await self.archive(run.session_id, user_id=run.user_id)
         return None
 
-    async def archive(self, session_id: UUID, *, user_id: str) -> int:
-        """The number of episodes that were made.
+    async def archive(self, session_id: UUID, *, user_id: str, upto: int | None = None) -> int:
+        """The number of episodes that were made. ``upto``: the last message to archive.
 
-        Raises ModelProviderError and IncompleteResponse if the model does not answer. The
-        episodes made until then stay.
+        When it returns, everything up to there is archived, by this call or by another one.
+        Raises ModelProviderError, IncompleteResponse and TimeoutError if the model does not
+        answer. The episodes made until then stay.
         """
-        watermark, stored, rejected = await self._unarchived(session_id, user_id)
-        if not any(isinstance(item.message, UserMessage) for item in stored):
-            return 0
+        made = 0
+        # So that the hook and the background job do not pay for the same summary. What keeps
+        # the episodes right is the watermark.
+        async with self._locks.setdefault(session_id, asyncio.Lock()):
+            while True:
+                watermark, stored, left_out = await self._unarchived(session_id, user_id, upto)
+                if not any(isinstance(item.message, UserMessage) for item in stored):
+                    return made
+                with tracing.archiving(session_id):
+                    parts = await self._store(session_id, user_id, watermark, stored, left_out)
+                made += parts
+                if parts == len(divide(stored, self._episode_tokens)):
+                    return made
+                logger.info("someone else archives this session too, reading it again")
+
+    async def _store(
+        self,
+        session_id: UUID,
+        user_id: str,
+        watermark: int | None,
+        stored: Sequence[StoredMessage],
+        left_out: dict[UUID, bool],
+    ) -> int:
+        """Stops at the first part that someone else has archived meanwhile."""
         made = plain = covered = 0
-        with tracing.archiving(session_id):
-            for part in divide(stored, self._episode_tokens):
-                kept = [item for item in part if item.run_id not in rejected]
-                summary = None
-                if kept:
-                    # The provider would refuse the whole part because of a rejected run.
-                    entries = [Entry(item.message, item.id, item.run_id) for item in part]
-                    text = transcript(
-                        without_rejected(entries, rejected), int(self._episode_tokens * _LABELS)
-                    )
-                    summary = await self._writer.write(
-                        _INSTRUCTIONS, text, "conversation", tokens=_SUMMARY_TOKENS
-                    )
-                plain += summary is None
-                episode = await self._episodes.archive(
-                    session_id,
-                    user_id=user_id,
-                    watermark=watermark,
-                    first_msg_id=part[0].id,
-                    last_msg_id=part[-1].id,
-                    day=self._local_day(part[-1].created_at),
-                    summary=summary or _without_model(kept),
-                )
-                if episode is None:
-                    logger.info("the messages were archived by someone else meanwhile")
-                    break
-                watermark = part[-1].id
-                made += 1
-                covered += len(part)
-            tracing.archived(messages=covered, episodes=made, plain=plain)
+        for part in divide(stored, self._episode_tokens):
+            summary = await self._summary(part, left_out)
+            plain += summary is None
+            episode = await self._episodes.archive(
+                session_id,
+                user_id=user_id,
+                watermark=watermark,
+                first_msg_id=part[0].id,
+                last_msg_id=part[-1].id,
+                day=self._local_day(part[-1].created_at),
+                summary=_with_questions(summary, part, left_out),
+            )
+            if episode is None:
+                break
+            watermark = part[-1].id
+            made += 1
+            covered += len(part)
+        tracing.archived(messages=covered, episodes=made, plain=plain)
         logger.info("archived %d messages as %d episodes", covered, made)
         return made
 
+    async def _summary(
+        self, part: Sequence[StoredMessage], left_out: dict[UUID, bool]
+    ) -> str | None:
+        if all(item.run_id in left_out for item in part):
+            return None
+        # With a rejected run in it, the provider would refuse the whole part.
+        entries = [Entry(item.message, item.id, item.run_id) for item in part]
+        text = transcript(without_rejected(entries, left_out), int(self._episode_tokens * _LABELS))
+        return await self._writer.write(_INSTRUCTIONS, text, "conversation", tokens=_SUMMARY_TOKENS)
+
     async def _unarchived(
-        self, session_id: UUID, user_id: str
-    ) -> tuple[int | None, list[StoredMessage], list[UUID]]:
+        self, session_id: UUID, user_id: str, upto: int | None
+    ) -> tuple[int | None, list[StoredMessage], dict[UUID, bool]]:
         mark = select(sessions.c.archived_upto_msg_id).where(
             sessions.c.id == session_id, sessions.c.user_id == user_id
         )
@@ -151,12 +174,13 @@ class Archiver:
                     messages.c.session_id == session_id,
                     messages.c.id > (watermark or 0),
                     messages.c.id < func.coalesce(question.scalar_subquery(), messages.c.id + 1),
+                    messages.c.id <= upto if upto is not None else true(),
                 )
                 .order_by(messages.c.id)
             )
             stored = [_stored(row) for row in (await conn.execute(query)).mappings()]
-            rejected = await rejected_runs(conn, session_id, stored[-1].id + 1) if stored else []
-        return watermark, stored, rejected
+            left_out = await rejected_runs(conn, session_id, stored[-1].id + 1) if stored else {}
+        return watermark, stored, left_out
 
 
 def divide(
@@ -183,18 +207,29 @@ def divide(
     return parts
 
 
-def _without_model(part: Sequence[StoredMessage]) -> str:
-    """So that one conversation the model refuses does not block its session for ever."""
+def _with_questions(
+    summary: str | None, part: Sequence[StoredMessage], left_out: dict[UUID, bool]
+) -> str:
+    """The user's questions in place of a missing summary, so that one conversation the model
+    refuses does not block its session for ever. With a summary, those that are not in it.
+
+    Not the questions that were rejected themselves: the model would refuse the daily note too.
+    """
     asked = [
         " ".join(item.message.content.split())
         for item in part
         if isinstance(item.message, UserMessage)
+        and not left_out.get(item.run_id, False)
+        and (summary is None or item.run_id in left_out)
     ]
     if not asked:
-        return "There is no summary: the model provider rejected this conversation."
+        return summary or "There is no summary: the model provider rejected this conversation."
     share = min(_PLAIN_QUESTION_CHARS, _PLAIN_CHARS // len(asked))
-    questions = [f"- {text[:share]}" for text in asked]
-    return "\n".join(["There is no summary. The user wrote:", *questions])
+    if summary is None:
+        head = "There is no summary. The user wrote:"
+    else:
+        head = f"{summary}\n\nThe user also wrote this, and got no answer:"
+    return "\n".join([head, *(f"- {text[:share]}" for text in asked)])
 
 
 def _stored(row: Any) -> StoredMessage:

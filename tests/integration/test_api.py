@@ -29,6 +29,7 @@ from polaris.core.loop import AgentLoop
 from polaris.core.messages import UserMessage
 from polaris.core.worker import WorkerAlreadyRunning
 from polaris.ext.mcp_host import lock
+from polaris.memory.kinds import FactKind
 from polaris.model.gateway import ModelGateway
 from polaris.rag.parsing import Format
 from polaris.tools.executor import ToolExecutor
@@ -357,6 +358,9 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
         "note_id": await server.service.notes.save("t", "b", user_id=ALICE, key=uuid4()),
         "day": date(2026, 12, 25),
     }
+    learned = await server.service.facts.add("likes Go", user_id=ALICE, kind=FactKind.PREFERENCE)
+    assert learned.fact
+    ids["fact_id"] = learned.fact.id
     await server.service.episodes.save_daily_note(ids["day"], "b", user_id=ALICE, episodes=1)
     bodies = {
         "/v1/sessions": {},
@@ -374,7 +378,7 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
                 url = re.sub(r"\{(\w+)\}", lambda match: str(ids[match[1]]), path)
                 body = bodies[path] if method in {"post", "put"} and path in bodies else None
                 found.append((method.upper(), url, body))
-    assert len(found) == 26
+    assert len(found) == 28
     return found
 
 
@@ -410,6 +414,8 @@ async def test_other_users_see_and_change_nothing(server: Running, api: Api) -> 
         elif url == "/v1/documents":  # this server takes none
             assert (method, answer.status_code) in {("GET", 200), ("POST", 503)}
             assert method == "POST" or answer.json() == {"documents": []}
+        elif url == "/v1/facts":
+            assert (answer.status_code, answer.json()) == (200, {"facts": []})
         elif url in {"/v1/notes", "/v1/daily-notes"}:
             assert (answer.status_code, answer.json()) == (200, {"notes": []})
         elif url == "/v1/skills":  # the same for everyone, and nobody's data

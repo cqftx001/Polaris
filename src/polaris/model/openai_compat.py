@@ -236,6 +236,8 @@ _NOT_THE_CONTENT = (
     "model not exist",
     "is not activated",
     "no backend server available",
+    "max_tokens",  # what we ask for, not what anybody wrote
+    "max_completion_tokens",
 )
 
 

@@ -70,7 +70,7 @@ class Fail:
     retry_after: float | None = None
 
 
-Step = Text | ToolCall | EmitUsage | Delay | Fail
+Step = Text | ToolCall | EmitUsage | Delay | Fail | Finish  # by itself it ends in a usual way
 Turn = Sequence[Step]
 
 
@@ -115,6 +115,9 @@ class MockProvider:
                     await asyncio.sleep(seconds)
                 case Fail(kind=kind, message=message, retry_after=retry_after):
                     raise ModelProviderError(kind, message, retry_after)
+                case Finish():
+                    yield step
+                    return
 
         yield Finish("tool_calls" if tool_index else "stop")
 
@@ -132,6 +135,7 @@ class MockEmbedder:
     query_prefix = ""
     max_texts = 10
     query_timeout_s = 5.0
+    related_meaning = 0.7
 
     def __init__(self, *errors: ModelProviderError | None) -> None:
         """``errors``: what the first requests raise; None for one that works."""

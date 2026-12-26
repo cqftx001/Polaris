@@ -46,7 +46,7 @@ class MemoryRows[Record: DomainModel]:
         self._engine = engine
         self._table = table
         self._record = record
-        self._current = current  # which rows can be found; the others are only history
+        self.current = current  # which rows can be found; the others are only history
 
     async def by_words(self, words: list[str], *, user_id: str) -> list[Record]:
         """The best first. ``words`` are from ``rag.terms.query_terms``."""
@@ -83,7 +83,7 @@ class MemoryRows[Record: DomainModel]:
 
     async def set_vector(self, id: UUID, embedding: Embedding, *, user_id: str) -> bool:
         """False if the row is gone. Its text never changes, so the vector cannot be outdated."""
-        own = (self._table.c.id == id, self._table.c.user_id == user_id, *self._current)
+        own = (self._table.c.id == id, self._table.c.user_id == user_id, *self.current)
         async with self._engine.begin() as conn:
             result = await conn.execute(update(self._table).where(*own).values(embedding.columns()))
         return bool(result.rowcount)
@@ -92,7 +92,7 @@ class MemoryRows[Record: DomainModel]:
         return [self._table.c[name] for name in self._record.model_fields]
 
     def _select(self, user_id: str) -> Any:
-        return select(*self._columns()).where(self._table.c.user_id == user_id, *self._current)
+        return select(*self._columns()).where(self._table.c.user_id == user_id, *self.current)
 
     async def _load(self, query: Any) -> list[Record]:
         async with self._engine.connect() as conn:

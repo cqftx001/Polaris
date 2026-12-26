@@ -7,6 +7,7 @@ and the scan for idle sessions want the same ones (§14.3).
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import date
 from typing import Any
 from uuid import UUID, uuid4
@@ -14,7 +15,7 @@ from uuid import UUID, uuid4
 from pydantic import AwareDatetime
 from sqlalchemy import func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as upsert
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from polaris.core._base import DomainModel
 from polaris.core.sessions import SessionNotFound
@@ -110,6 +111,30 @@ class Episodes(MemoryRows[Episode]):
         if not found:
             raise EpisodeNotFound(f"episode {episode_id} does not exist")
         return found[0]
+
+    async def mark_learned(
+        self, episode_id: UUID, *, user_id: str, conn: AsyncConnection | None = None
+    ) -> None:
+        """It is not used to learn facts again. ``conn``: that of the changes to the facts."""
+        own = (episodes.c.id == episode_id, episodes.c.user_id == user_id)
+        done = update(episodes).where(*own).values(learned_at=func.now())
+        if conn:
+            await conn.execute(done)
+            return
+        async with self._engine.begin() as conn:
+            await conn.execute(done)
+
+    async def later_than(
+        self, episode: Episode, others: Iterable[UUID], *, user_id: str
+    ) -> frozenset[UUID]:
+        """Which of the others are about later messages."""
+        query = select(episodes.c.id).where(
+            episodes.c.user_id == user_id,
+            episodes.c.id.in_(list(others)),
+            episodes.c.last_msg_id > episode.last_msg_id,
+        )
+        async with self._engine.connect() as conn:
+            return frozenset((await conn.execute(query)).scalars())
 
     async def list_by_day(self, day: date, *, user_id: str) -> list[Episode]:
         """Oldest first."""

@@ -18,6 +18,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from polaris.core.journal import IdempotencyConflict, JournalError, RunNotFound
 from polaris.core.sessions import SessionBusy, SessionNotFound
+from polaris.memory.facts import FactNotFound
 from polaris.rag.documents import DocumentNotFound
 from polaris.rag.parsing import MESSAGES, DocumentError, UnusableDocument
 from polaris.rag.retrieve import VectorSearchUnavailable
@@ -60,6 +61,10 @@ def add_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(DocumentNotFound)
     async def no_document(request: Request, exc: DocumentNotFound) -> JSONResponse:
         return error_response(404, "not_found", "There is no such document.")
+
+    @app.exception_handler(FactNotFound)
+    async def no_fact(request: Request, exc: FactNotFound) -> JSONResponse:
+        return error_response(404, "not_found", "There is no such fact.")
 
     @app.exception_handler(NoteNotFound)
     async def no_note(request: Request, exc: NoteNotFound) -> JSONResponse:

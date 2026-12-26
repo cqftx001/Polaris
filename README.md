@@ -173,17 +173,28 @@ curl -s $API/daily-notes -H "$AUTH"                         # the days, the late
 curl -s $API/daily-notes/2026-12-25 -H "$AUTH" | jq -r .body  # Markdown
 ```
 
+From what was archived it also learns facts about you: preferences, circumstances, topics that you
+know well or have trouble with. A fact that changes gets a new version, and one that no longer holds
+is retired. The old ones are never found, but you can look at them:
+
+```bash
+curl -s "$API/facts?kind=preference" -H "$AUTH"   # or profile, weak, mastered
+curl -s $API/facts/$ID/history -H "$AUTH"         # all versions
+```
+
 `POLARIS_TIMEZONE` says when a day ends. Without it, it is the time zone of the computer, which in a
 container is often UTC.
 
 Nothing reads this memory in a conversation yet.
 
-What it costs: one call to the model for each archived part of up to about 20,000 tokens, and one
-for each daily note. A short conversation took about 700 tokens in and 500 out, its note 500 and
-1,100. They are sent to the provider that answers, are not in the budget of a run, and the log has
-their tokens. At the first start, all earlier conversations are archived too. If the model refuses a
-conversation, only your questions are kept. Runs it had already refused are left out. If there are
-embeddings, the summaries are sent there as well. `POLARIS_MEMORY=off` turns all of this off.
+What it costs: one call to the model for each archived part of up to about 20,000 tokens, up to two
+to learn facts from it (more if an answer cannot be used or a fact has just changed), and one for
+each daily note. A short conversation took about 700 tokens in and 500 out, its note 500 and 1,100,
+the two calls for facts 1,300 and 1,200. They are sent to the provider that answers, are not in the
+budget of a run, and the log has their tokens. At the first start, all earlier conversations are
+archived too. If the model refuses a conversation, only your questions are kept. Runs it had already
+refused are left out. If there are embeddings, the summaries and facts are sent there as well.
+`POLARIS_MEMORY=off` turns all of this off.
 
 ## Skills
 
