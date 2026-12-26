@@ -120,7 +120,8 @@ async def test_only_plain_files_of_the_skill_can_be_read(tmp_path: Path) -> None
     folder = write(root, "s").parent
     (folder / "link.md").symlink_to(secret)
     (folder / "linked").symlink_to(tmp_path)
-    (root / "linked-skill").symlink_to(folder)
+    outside = write(tmp_path / "elsewhere", "linked").parent  # a valid skill
+    (root / "linked").symlink_to(outside)
     write(root, "s", b"\x89PNG\x00\xff", "image.png")
     write(root, "s", "a\x00b", "nul.md")
     write(root, "s", "x" * (MAX_TEXT_CHARS + 1), "large.md")
