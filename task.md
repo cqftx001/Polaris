@@ -24,7 +24,7 @@
 | T2.3 | ContextBuilder + 压缩 + 任务账本 | ✅ | claude/project-thread-pnkg1o / #15 |
 | T2.4 | Skills | ✅ | claude/project-thread-pnkg1o / #16 |
 | T2.5 | MCP Host：按配置和工具清单加载多个 server | ✅ | claude/project-thread-pnkg1o / #17 |
-| T2.6 | Docker 沙箱 `run_python` | ⬜ | |
+| T2.6 | Docker 沙箱 `run_python` | 👀 | claude/project-thread-pnkg1o |
 | T2.7 | `save_note` + 带引用讲解 + E1 数据集 | ⬜ | |
 | T2.8 | Ollama provider | ⬜ | |
 | T2.9 | study MCP server（在 T2.5 之后做） | ✅ | claude/project-thread-pnkg1o / #18 |
