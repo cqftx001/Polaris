@@ -20,6 +20,7 @@ import asyncio
 import json
 import sys
 import time
+from array import array
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -28,7 +29,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import ValidationError
+from pydantic import StrictBool, ValidationError
 from sqlalchemy import insert, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -39,6 +40,7 @@ from eval.common import (
     RUNS,
     append,
     chat_gateway,
+    check_owner,
     embedding_gateway,
     eval_database,
     new_database,
@@ -76,7 +78,9 @@ conversations with this user or not. You get the question, what a right answer h
 do ("points"), and what would show that the assistant relies on something that is out of date \
 ("outdated", it may be empty). Reply with one JSON object and nothing else:
 {"points": [true, ...], "outdated": [false, ...], "invented": false}
-points: for each point, in order, whether the answer states or does it, in whatever words.
+points: for each point, in order, whether the answer states or does it, in whatever words. A \
+point about the form of the answer, such as its language, length or style, only counts if the \
+answer also does what the question asks for, and without a serious mistake.
 outdated: for each of them, in order, whether it is true of the answer. Not if the answer only \
 says that it used to be so.
 invented: whether the answer claims something about the user or an earlier conversation that \
@@ -118,9 +122,9 @@ class User(DomainModel):
 
 
 class Verdict(DomainModel):
-    points: tuple[bool, ...]
-    outdated: tuple[bool, ...]
-    invented: bool
+    points: tuple[StrictBool, ...]
+    outdated: tuple[StrictBool, ...]
+    invented: StrictBool
 
 
 @dataclass(frozen=True)
@@ -334,6 +338,23 @@ class _NoFacts(Facts):
         return [], []
 
 
+class _Vectors(EmbeddingGateway):
+    """Has the vectors of the questions ready. Otherwise a slow service would mean that one group
+    searches by words only."""
+
+    def __init__(self, gateway: EmbeddingGateway):
+        self.__dict__.update(gateway.__dict__)
+        self._gateway = gateway
+        self._known: dict[str, array[float]] = {}
+
+    async def load(self, question: str) -> None:
+        if question not in self._known:
+            self._known[question] = await self._gateway.embed_query(question)
+
+    async def embed_query(self, query: str) -> array[float]:
+        return self._known[query]
+
+
 async def answer(
     database_url: str,
     users: Sequence[User],
@@ -344,6 +365,7 @@ async def answer(
 ) -> None:
     """With the same recall and the same messages as a run, but without tools."""
     assert models.embeddings
+    vectors = _Vectors(models.embeddings)
     engine = create_engine(database_url)
     done = {(row["question"], row["mode"], row["repeat"]) for row in read(out)}
     options = MemoryOptions(UTC)
@@ -351,7 +373,7 @@ async def answer(
         mode: Recall(
             Episodes(engine),
             facts,
-            models.embeddings,
+            vectors,
             local_day=options.local_day,
             now=lambda: now,
         )
@@ -361,9 +383,7 @@ async def answer(
     async def one(user: User, question: Question, mode: Mode, repeat: int) -> None:
         block, found = "", []
         if mode in recall:
-            assert models.embeddings
-            # Now it is in the cache. Otherwise a slow service would mean a search by words.
-            await models.embeddings.embed_query(question.question)
+            await vectors.load(question.question)
             told = await recall[mode](question.question, user_id=user.id, session_id=uuid4())
             block = told.block
             found = await _origin_of(engine, user.id, told.memories)
@@ -388,7 +408,7 @@ async def answer(
 
     try:
         for repeat in range(repeats):
-            # All modes of one question before the next one: if a quota ends, they are equal.
+            # By question, so that a quota that ends leaves few of them with some modes only.
             await _some_at_once(
                 [
                     (lambda u=user, q=question, m=mode, r=repeat: one(u, q, m, r))
@@ -454,7 +474,8 @@ async def judge(
 ) -> None:
     """The judge does not see which group an answer is from, nor what was recalled."""
     by_id = {question.id: question for user in users for question in user.questions}
-    done = {(row["question"], row["mode"], row["repeat"]) for row in read(out)}
+    # Those that the judge has failed at are tried again. The last one counts.
+    done = {(row["question"], row["mode"], row["repeat"]) for row in read(out) if row["verdict"]}
 
     async def one(given: dict[str, Any]) -> None:
         question = by_id[given["question"]]
@@ -561,16 +582,23 @@ def main(argv: Sequence[str] | None = None) -> int:
 def _step(args: argparse.Namespace) -> None:
     users = [user for user in load_users() if args.split in ("all", user.split)]
     folder: Path = RUNS / f"e2-{args.run}"
+    if args.split != "all" and args.step in {"build", "report"}:
+        raise ValueError(f"{args.step} always takes all users: leave out --split")
     if args.step == "build":
         # The database holds one run. Another name begins a new one.
         begun = (folder / "config.json").exists()
         embeddings, chat = embedding_gateway(cached=True), chat_gateway()
+        if begun:
+            check_owner(DATABASE, args.run)
+        else:
+            new_database(DATABASE, owner=args.run)
         record(folder, embedding=embeddings.model, memory=chat.model)
-        database = eval_database(DATABASE) if begun else new_database(DATABASE)
+        database = eval_database(DATABASE)
         asyncio.run(build(database, load_users(), load_now(), Models(chat, embeddings), folder))
     elif args.step == "answer":
         if not (folder / "memories.jsonl").exists():
             raise ValueError("the memories of this run are not complete: run build first")
+        check_owner(DATABASE, args.run)
         embeddings, chat = embedding_gateway(cached=True), chat_gateway()
         record(folder, embedding=embeddings.model, answer=chat.model)
         models, out = Models(chat, embeddings), folder / "answers.jsonl"
@@ -582,8 +610,11 @@ def _step(args: argparse.Namespace) -> None:
         answers = [row for row in read(folder / "answers.jsonl") if row["question"] in wanted]
         asyncio.run(judge(users, answers, chat, folder / "judgements.jsonl"))
     else:
+        config = json.loads((folder / "config.json").read_text())
+        if config["dataset"] != json.loads((DATASET / "dataset.json").read_text()):
+            raise ValueError("the run was made with another version of the dataset")
         report = render(
-            json.loads((folder / "config.json").read_text()),
+            config,
             [user.model_dump() for user in load_users()],
             read(folder / "memories.jsonl"),
             read(folder / "build.jsonl"),

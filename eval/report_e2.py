@@ -36,8 +36,9 @@ def render(
     lines += ["由 `python -m eval.e2 report` 从存储的结果生成，不要手改。", ""]
     lines += _setup(config, users, by_id)
     lines += _built(users, memories, building)
-    lines += _answers(by_id, answers, verdicts)
-    lines += _types(by_id, answers, verdicts)
+    compared = _in_all_modes(answers)
+    lines += _answers(by_id, answers, compared, verdicts)
+    lines += _types(by_id, compared, verdicts)
     lines += _cost(answers, judgements)
     lines += _wrong(by_id, answers, verdicts)
     lines += _human(verdicts, human)
@@ -58,6 +59,7 @@ def _setup(config: Row, users: Sequence[Row], by_id: dict[str, Row]) -> list[str
         f"- 数据集 `{data['version']}`：{len(users)} 个编造的用户，"
         f"{sum(len(user['sessions']) for user in users)} 个会话，{len(by_id)} 道题（{sizes}）。"
         f"sha256 `{data['users_sha256'][:12]}`。",
+        f"- 测试集有答案的题里，{_last(users)} 道的答案在最后一个会话，其余的隔了 1 到 3 个会话。",
         "- 会话按时间先后归档和提炼，每道题在新的会话里问。三组只有能用的记忆不同，都不给工具。",
         f"- 召回：偏好和个人情况最多 {recall['standing']} 条，其他最多 {recall['relevant']} 条，"
         f"共不超过 {recall['max_tokens']} token，情景半衰期 {recall['half_life_days']} 天。",
@@ -73,6 +75,15 @@ def _setup(config: Row, users: Sequence[Row], by_id: dict[str, Row]) -> list[str
         f"`{config['prompts_sha256']['judge'][:12]}`。",
         "",
     ]
+
+
+def _last(users: Sequence[Row]) -> int:
+    return sum(
+        bool(q["sessions"]) and max(q["sessions"]) == len(user["sessions"]) - 1
+        for user in users
+        if user["split"] == "test"
+        for q in user["questions"]
+    )
 
 
 def _built(users: Sequence[Row], memories: Sequence[Row], building: Sequence[Row]) -> list[str]:
@@ -92,16 +103,29 @@ def _built(users: Sequence[Row], memories: Sequence[Row], building: Sequence[Row
     ]
 
 
+def _in_all_modes(answers: Sequence[Row]) -> list[Row]:
+    """A quota may have ended between the modes of a question."""
+    modes: dict[tuple[str, int], set[str]] = {}
+    for row in answers:
+        modes.setdefault((row["question"], row["repeat"]), set()).add(row["mode"])
+    return [row for row in answers if modes[row["question"], row["repeat"]] == set(MODES)]
+
+
 def _answers(
-    by_id: dict[str, Row], answers: Sequence[Row], verdicts: dict[tuple[str, str, int], Row]
+    by_id: dict[str, Row],
+    given: Sequence[Row],
+    answers: Sequence[Row],
+    verdicts: dict[tuple[str, str, int], Row],
 ) -> list[str]:
     lines = ["## 回答", ""]
     if not answers:
         return [*lines, NOT_RUN, ""]
     repeats = sorted({row["repeat"] for row in answers})
     lines += [
-        "答对：评分模型认为要点全部做到，没有用过期的说法，也没有编造。"
-        "召回：答案所在的会话全部在给模型的记忆里，来自情景或事实都算。"
+        "答对：评分模型认为要点全部做到，没有用过期的说法，也没有和要点矛盾的话。"
+        "要点以外的内容没有逐句核对。"
+        "来源召回：答案所在的会话都有记忆给了模型，来自情景或事实都算。"
+        "它不看那条记忆里有没有写到答案，所以是上限。"
         "用了过期说法：只算说法变过的题。"
         + (
             f"每题 {len(repeats)} 次，括号里是各次的最小和最大值。"
@@ -109,7 +133,7 @@ def _answers(
             else "每题只跑了一次，所以看不出波动。"
         ),
         "",
-        "| 数据 | 记忆 | 题数 | 答对 | 做到的要点 | 召回 | 用了过期说法 | 编造 |",
+        "| 数据 | 记忆 | 题数 | 答对 | 做到的要点 | 来源召回 | 用了过期说法 | 和要点矛盾 |",
         "|---|---|---|---|---|---|---|---|",
     ]
     for split, split_name in SPLITS.items():
@@ -134,6 +158,9 @@ def _answers(
                 _spread([(row, v["invented"]) for row, v in graded], repeats),
             ]
             lines.append(f"| {split_name} | {name} | " + " | ".join(map(str, cells)) + " |")
+    whole = len({(row["question"], row["repeat"]) for row in answers})
+    if missing := len(by_id) * len({row["repeat"] for row in given}) - whole:
+        lines += ["", f"不完整：有 {missing} 道题（按次数算）没有三组都回答，不计入上表。"]
     ungraded = sum(not verdicts.get(_key(row)) for row in answers)
     if ungraded:
         lines += ["", f"有 {ungraded} 个回答没有可用的评分，不计入需要评分的各列。"]
@@ -144,7 +171,7 @@ def _types(
     by_id: dict[str, Row], answers: Sequence[Row], verdicts: dict[tuple[str, str, int], Row]
 ) -> list[str]:
     """Only a few questions of each type, so the counts say more than the shares."""
-    if not verdicts:
+    if not any(verdicts.values()):
         return []
     lines = ["测试集里各类题答对的个数：", ""]
     lines += ["| 类型 | " + " | ".join(MODES.values()) + " |", "|---" * (len(MODES) + 1) + "|"]
@@ -164,7 +191,7 @@ def _types(
 def _cost(answers: Sequence[Row], judgements: Sequence[Row]) -> list[str]:
     if not answers:
         return []
-    lines = ["| 记忆 | 回答数 | 输入 token 平均 | 输出 token 平均 | 耗时中位数 | 被截断 |"]
+    lines = ["| 记忆 | 回答数 | 输入 token 平均 | 输出 token 平均 | 回答耗时中位数 | 被截断 |"]
     lines += ["|---|---|---|---|---|---|"]
     for mode, name in MODES.items():
         rows = [row for row in answers if row["mode"] == mode]
@@ -196,9 +223,11 @@ def _wrong(
             continue
         question = by_id[row["question"]]
         if verdict["invented"]:
-            why = "编造"
+            why = "和要点矛盾"
         elif any(verdict["outdated"]):
             why = "用了过期说法"
+        elif not question["sessions"]:
+            why = "没有说明不知道"
         elif question["sessions"] and not recalled(row, question["sessions"]):
             why = "没有召回"
         else:
@@ -207,7 +236,7 @@ def _wrong(
         cut = said[:_SHOWN_CHARS] + ("……" if len(said) > _SHOWN_CHARS else "")
         rows.append(f"| {row['question']} | {question['question']} | {why} | {cut} |")
     if not rows:
-        return [*lines, "没有。" if verdicts else NOT_RUN, ""]
+        return [*lines, "没有。" if any(verdicts.values()) else NOT_RUN, ""]
     return [*lines, "| 题 | 问题 | 原因 | 回答 |", "|---|---|---|---|", *rows, ""]
 
 

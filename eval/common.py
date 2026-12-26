@@ -13,6 +13,7 @@ from typing import Any
 import psycopg
 from alembic import command
 from alembic.config import Config
+from psycopg import sql
 from sqlalchemy import make_url
 
 from polaris.config import load_settings
@@ -93,15 +94,27 @@ def eval_database(name: str) -> str:
     return url.render_as_string(hide_password=False)
 
 
-def new_database(name: str) -> str:
-    """Drops the one of an earlier run."""
+def new_database(name: str, *, owner: str = "") -> str:
+    """Drops the one of an earlier run. ``owner``: the run it is for, see ``check_owner``."""
     with psycopg.connect(load_settings().libpq_database_url, autocommit=True) as conn:
         conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
         conn.execute(f'CREATE DATABASE "{name}"')
+        if owner:
+            comment = sql.SQL("COMMENT ON DATABASE {} IS {}")
+            conn.execute(comment.format(sql.Identifier(name), sql.Literal(owner)))
     config = Config(toml_file=ROOT / "pyproject.toml")
     config.attributes["database_url"] = eval_database(name)
     command.upgrade(config, "head")
     return eval_database(name)
+
+
+def check_owner(name: str, owner: str) -> None:
+    """Raises ValueError if the database is of another run, or there is none."""
+    query = "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = %s"
+    with psycopg.connect(load_settings().libpq_database_url) as conn:
+        found = conn.execute(query, [name]).fetchone()
+    if not found or found[0] != owner:
+        raise ValueError(f"the database {name} is not of this run: begin one with a new name")
 
 
 def embedding_gateway(*, cached: bool) -> EmbeddingGateway:

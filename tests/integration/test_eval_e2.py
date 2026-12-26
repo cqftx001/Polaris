@@ -133,9 +133,17 @@ async def test_from_the_sessions_to_the_judgements(
     # The judge is asked again if it writes something else, and learns nothing about the group.
     out = tmp_path / "judgements.jsonl"
     verdict = Text('{"points": [true], "outdated": [false], "invented": false}')
-    judge = MockProvider([[Text("Fine.")], *[[verdict]] * 3])
-    await e2.judge(users, read(tmp_path / "answers.jsonl"), models(judge).chat, out)
+    judge = MockProvider([[Text("Fine.")], *[[verdict]] * 3, [Text("Fine.")]])
+    given = read(tmp_path / "answers.jsonl")
+    await e2.judge(users, given, models(judge).chat, out)
     assert [row["verdict"]["points"] for row in read(out)] == [[True]] * 3
+    await e2.judge(users, given, models(MockProvider([])).chat, out)  # repeats nothing
+    # One that it fails at twice is tried again the next time.
+    out = tmp_path / "again.jsonl"
+    failing = MockProvider([[Text("Fine.")], [Text("Fine.")]])
+    await e2.judge(users, given[:1], models(failing).chat, out)
+    await e2.judge(users, given[:1], models(MockProvider([[verdict]])).chat, out)
+    assert [bool(row["verdict"]) for row in read(out)] == [False, True]
     assert "l2" not in str(judge.requests)
     assert "2026-12-21" not in str(judge.requests)
 

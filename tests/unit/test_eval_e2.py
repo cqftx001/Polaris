@@ -34,6 +34,7 @@ def test_the_dataset() -> None:
             assert question.key_points
             assert all(0 <= number < len(days) for number in question.sessions)
             assert bool(question.sessions) == (question.type != "absent")
+            assert bool(question.outdated) == (question.type == "changed")
 
 
 def test_a_changed_dataset_is_refused(tmp_path: Path) -> None:
@@ -54,6 +55,7 @@ def test_a_changed_dataset_is_refused(tmp_path: Path) -> None:
         ('{"points": [], "outdated": [false], "invented": false}', False),
         ('{"points": [true], "outdated": [], "invented": false}', False),
         ('{"points": [true], "outdated": [false]}', False),
+        ('{"points": ["yes"], "outdated": [false], "invented": false}', False),
         ("no", False),
     ],
 )
@@ -104,7 +106,8 @@ def test_the_report(tmp_path: Path) -> None:
         answered("q", "none", []),
         answered("q", "l2", [0]),
         answered("q", "l2_l3", [0, 1]),
-        answered("a", "l2_l3", []),
+        *(answered("a", mode, []) for mode in ("none", "l2", "l2_l3")),
+        answered("q", "l2_l3", [1]) | {"repeat": 1},  # then the quota ended
     ]
     judgements = [
         judged("q", "none", False, [False]),
@@ -125,12 +128,14 @@ def test_the_report(tmp_path: Path) -> None:
     rows = [line.strip("| ").split(" | ") for line in report.splitlines() if line.startswith("| ")]
     table = {row[1]: row[2:] for row in rows if row[0] == "测试集"}
     # Questions, right, points, recalled, out of date, invented.
-    assert table["无记忆"] == ["1", "0.0%（0/1）", "0.0%（0/1）", "—", "0.0%（0/1）", "0.0%（0/1）"]
+    assert table["无记忆"] == ["2", "0.0%（0/1）", "0.0%（0/1）", "—", "0.0%（0/1）", "0.0%（0/1）"]
     assert table["只有 L2"][1:5] == ["0.0%（0/1）", "100.0%（1/1）", "0.0%（0/1）", "100.0%（1/1）"]
     assert table["L2 + L3"][1:5] == ["50.0%（1/2）", "50.0%（1/2）", "100.0%（1/1）", "0.0%（0/1）"]
     assert ["说法变过", "0/1", "0/1", "1/1"] in rows
-    assert ["a", "Which one?", "召回了，没有答全", "a\\|b"] in rows
+    assert ["a", "Which one?", "没有说明不知道", "a\\|b"] in rows
     assert "1 条情景，1 条当前事实，1 条被新说法取代，0 条停用" in report
+    assert "有 2 道题（按次数算）没有三组都回答" in report
+    assert "0 道的答案在最后一个会话" not in report
     assert "评分模型判对而人判错 1 个" in report
     empty = render(config, users, [], [], [], [], [])
     assert empty.count("未测") >= 3
