@@ -22,7 +22,8 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import ColumnElement, and_, or_, select
+from sqlalchemy import ColumnElement, and_, cast, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from polaris.core._base import DomainModel
@@ -40,6 +41,8 @@ EXCERPT_CHARS = 200
 # than any id has; a longer number is no mark.
 _NUMBER = r"[cC][0-9]{1,30}"
 _MARK = re.compile(rf"[\[【]\s*({_NUMBER}(?:[\s,，、;；]+{_NUMBER})*)\s*[\]】]")
+
+_SHOWS = "$.data.chunks[*].chunk_id ? (@ == $ids[*])"
 
 
 class Shown(DomainModel):
@@ -215,11 +218,9 @@ class Citations:
                 runs.c.user_id == user_id,
                 call.tool_name == SEARCH_TOOL,
                 call.status == InvocationStatus.SUCCEEDED,
-                or_(
-                    *(
-                        call.result_json.contains({"data": {"chunks": [{"chunk_id": id_}]}})
-                        for id_ in wanted
-                    )
+                # One condition, so that a stored result is read once and not once per id.
+                func.jsonb_path_exists(
+                    call.result_json, cast(_SHOWS, JSONPATH), cast({"ids": list(wanted)}, JSONB)
                 ),
             )
             .order_by(runs.c.input_msg_id, call.step_no, call.call_index)
