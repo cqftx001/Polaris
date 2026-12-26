@@ -16,7 +16,7 @@ from polaris.core.events import RunStatus
 from polaris.core.messages import SystemMessage, ToolMessage
 from polaris.db import create_engine
 from polaris.memory import recall
-from polaris.memory.facts import Fact
+from polaris.memory.facts import Fact, Facts
 from polaris.memory.kinds import FactKind
 from polaris.memory.recall import Memory as Item
 from polaris.memory.recall import Recall, recalled_by
@@ -28,6 +28,7 @@ from polaris.model.mock import Delay, Fail, MockEmbedder, MockProvider, Text, To
 from polaris.model.types import ModelErrorKind, ModelEvent, ModelProviderError, ModelRequest
 from polaris.security.permissions import Permission
 from polaris.security.rules import Rules
+from polaris.tools.registry import ToolContext, ToolOutput
 from tests.integration.api_server import ALICE, SCRIPTS, running_server
 from tests.integration.test_archiving import NOTE, OPTIONS
 from tests.integration.test_compaction import ANN, DONE, EVE, look
@@ -57,6 +58,7 @@ class Recalling(Learning):
         gateway = None
         if embedder:
             gateway = EmbeddingGateway(embedder, policy=RetryPolicy(max_attempts=1))
+        self.facts = Facts(self.engine, gateway)
         self.recall = Recall(
             self.episodes,
             self.facts,
@@ -149,7 +151,7 @@ async def test_a_later_session_knows_the_user(memory: Recalling) -> None:
     assert question.startswith("[Automatic note, not written by the user.")
     assert question.endswith("\n\n[The message of the user:]\nexplain gap locks")
     assert question.count("<untrusted") == question.count("</untrusted") == 1
-    assert "- [preference, 2026-12-" in question
+    assert "- [preference, 20" in question
     assert "] prefers examples in Go\n" in question
     assert "- [has trouble with, " in question
     assert "- [conversation, 2026-12-19] - They compared gap locks with\n  - next-key" in question
@@ -398,11 +400,15 @@ async def test_it_is_tried_again_later(memory: Recalling) -> None:
     episode = await memory.past("The user likes tea and chess")
     fact = await memory.fact_about("likes tea", source_episode_ids=[episode])
     await memory.facts.forget(fact.id, user_id=ANN)
+    await memory.past("They met")
+    memory.today = datetime(2026, 12, 25, tzinfo=UTC)
     memory.rewritten = [[Fail(ModelErrorKind.RETRYABLE)], [Text("chess")]]
     await memory.curator.round()
-    assert await memory.hidden() == [(True, True)]
+    assert await memory.hidden() == [(True, True), (False, False)]
+    assert memory.asked == []  # the note of the day waits for it
     memory.time = 61
     await memory.curator.round()
+    assert len(memory.asked) == 1
     assert await memory.about("chess") == ["chess"]
 
 
@@ -420,6 +426,7 @@ async def test_something_else_is_forgotten_while_it_is_written(memory: Recalling
     memory.rewritten = [[Text("The user likes chess and Go")], [Text("The user likes Go")]]
     await memory.curator.round()
     assert await memory.hidden() == [(True, True)]
+    memory.time = 61
     await memory.curator.round()
     assert sorted(memory.to_rewrite[1]["forget"]) == ["likes chess", "likes tea"]
     assert await memory.about("likes chess and Go") == ["The user likes Go"]
@@ -450,12 +457,16 @@ async def test_the_conversation_about_forgetting(memory: Recalling) -> None:
     for id_ in (session, other):
         await memory.sessions.close(id_, user_id=ANN)
     await memory.sql("UPDATE sessions SET closed_at = now()")
-    memory.written = [[Text(f"They talked {n}")] for n in range(3)]
-    memory.rewritten = [[Text("one")], [Text("two")]]
+    memory.written = [[Text(f"They talked {n} times")] for n in range(3)]
+    memory.rewritten = [[Text("They talked")], [Text("talked")]]
     await memory.curator.round()
     assert [request["forget"] for request in memory.to_rewrite] == [["likes tea"]] * 2
     summaries = await memory.sql("SELECT summary FROM episodes")
-    assert sorted(row.summary for row in summaries) == ["They talked 1", "one", "two"]
+    assert sorted(row.summary for row in summaries) == [
+        "They talked",
+        "They talked 1 times",
+        "talked",
+    ]
 
 
 @pytest.mark.parametrize("same", [True, False])
@@ -466,7 +477,7 @@ async def test_an_episode_that_says_it_again(memory: Recalling, same: bool) -> N
     memory.learned = [found("The user likes tea." if same else "the user really likes tea")]
     memory.learned.append(decided(("add" if same else "skip", None)))
     memory.rewritten = [[Text("They met.")]]
-    await memory.episode("They met. The user likes tea.")
+    await memory.episode("They met. This one drinks a lot of it.")
     await memory.curator.round()
     assert await memory.known() == []
     assert memory.to_rewrite[0]["forget"] == ["the user likes tea"]
@@ -538,6 +549,154 @@ async def test_a_list_with_tainted_words_taints_the_run(memory: Recalling) -> No
         assert "gap" in memory.result()
         assert (await memory.journal.get_run(run_id, user_id=ANN)).tainted is expected
         await memory.sql("DELETE FROM memory_facts WHERE id != :i", i=clean.id)
+
+
+# --- what the review found ---
+
+
+async def test_what_a_run_was_told_is_forgotten_for_good(memory: Recalling) -> None:
+    """The episode comes back in other words, but these stay out of sight."""
+    episode = await memory.past("They planned a trip to Kyoto. The user likes chess.")
+    fact = await memory.fact_about("plans a trip to Kyoto", WEAK, source_episode_ids=[episode])
+    run_id = await memory.ask(await memory.new_session(), "a trip to Kyoto", DONE)
+    await memory.facts.forget(fact.id, user_id=ANN)
+    memory.rewritten = [[Text("The user likes chess.")]]
+    await memory.curator.round()
+    assert await memory.hidden() == [(False, False)]
+    assert [item.content for item in await memory.items(run_id)] == [None, None]
+
+
+@pytest.mark.parametrize("times", [1, 2])
+async def test_forgotten_just_before_the_run_begins(
+    memory: Recalling, monkeypatch: pytest.MonkeyPatch, times: int
+) -> None:
+    facts = [await memory.fact_about(f"likes {name}") for name in ("tea", "coffee", "milk")]
+    recall_: Any = memory.recall
+    left = facts[:times]
+
+    class Late:
+        holds = recall_.holds
+
+        async def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            found = await recall_(*args, **kwargs)
+            if left:
+                await memory.facts.forget(left.pop().id, user_id=ANN)
+            return found
+
+    monkeypatch.setattr(memory, "recall", Late())
+    # The second time it does without.
+    assert await memory.about("hello") == (["likes milk", "likes coffee"] if times == 1 else [])
+    assert "tea" not in memory.requests[-1].messages[-1].content
+
+
+async def test_a_call_that_is_made_again_after_a_crash(memory: Recalling) -> None:
+    """The user has changed their mind since. That counts, not the old call."""
+
+    async def again(name: str, **arguments: Any) -> str:
+        tool = memory.tools.get(name)
+        assert tool
+        query = "SELECT id, run_id FROM tool_invocations WHERE tool_name = :n"
+        [[id_, run_id]] = await memory.sql(query, n=name)
+        output = await tool.handler(
+            tool.args_model.model_validate(arguments), ToolContext(ANN, run_id, id_)
+        )
+        assert isinstance(output, ToolOutput)
+        return output.content
+
+    tea: Any = {"content": "likes tea", "kind": "preference"}
+    await memory.tool("remember", **tea)
+    assert await again("remember", **tea) == "Remembered."
+    await memory.facts.forget((await memory.fact("likes tea")).id, user_id=ANN)
+    assert (await again("remember", **tea)).startswith("Not remembered")
+    assert await memory.known() == []
+
+    await memory.fact_about("likes tea", explicit=True)
+    await memory.tool("forget", what="likes tea")
+    await memory.fact_about("likes tea", explicit=True)
+    assert "again since" in await again("forget", what="likes tea")
+    assert await memory.known() == ["likes tea"]
+
+
+async def test_episodes_that_nobody_has_linked(memory: Recalling) -> None:
+    """One that says it, one that is about the same, and one that is archived later."""
+    await memory.past(
+        "They met. The user lives in Kyoto, near a temple with a garden, and likes chess."
+    )
+    await memory.past("the user lives near Kyoto")
+    await memory.past("They talked about chess")
+    fact = await memory.fact_about("The user lives in Kyoto", PROFILE)
+    await memory.facts.forget(fact.id, user_id=ANN)
+    assert await memory.hidden() == [(True, True), (True, True), (False, False)]
+    assert await memory.about("who lives in Kyoto") == []
+
+    await memory.episode("In Kyoto the user lives well. They talked.")
+    memory.rewritten = [
+        [Text(text)] for text in ("They talked.", "The user likes chess.", "NOTHING")
+    ]
+    await memory.curator.round()
+    assert memory.rewritten == []
+    assert "Kyoto" not in str(memory.questions)  # nothing is learned from the old words
+    states = await memory.hidden()
+    assert sorted(states) == [(False, False)] * 3 + [(True, False)]
+    assert await memory.known() == []
+
+
+async def test_what_was_forgotten_passes_its_taint_on(memory: Recalling) -> None:
+    """The model that writes the episode again reads it."""
+    episode = await memory.past("The user likes tea and chess")
+    fact = await memory.fact_about("likes tea", source_episode_ids=[episode], tainted=True)
+    await memory.facts.forget(fact.id, user_id=ANN)
+    memory.rewritten = [[Text("The user likes chess")]]
+    await memory.curator.round()
+    assert (await memory.episodes.get(episode, user_id=ANN)).tainted
+
+
+async def test_no_note_before_learning(memory: Recalling) -> None:
+    await memory.episode("They met")
+    memory.today = datetime(2026, 12, 25, tzinfo=UTC)
+    memory.learned = [[Fail(ModelErrorKind.RETRYABLE)]]
+    await memory.curator.round()
+    assert memory.asked == []
+
+
+async def test_what_the_user_asked_for_later_wins(memory: Recalling) -> None:
+    """An old conversation is archived after that, and the new one is not archived yet."""
+    old = await memory.talk("Java please")
+    await memory.fact_about("prefers Java")
+    java = await memory.fact("prefers Java")
+    go: Any = {"content": "prefers Go", "kind": "preference", "replaces": str(java.id)}
+    await memory.tool("remember", **go)
+    await memory.sessions.close(old, user_id=ANN)
+    memory.learned = [found("prefers Java a lot"), decided(("update", 1))]
+    await memory.curator.round()
+    assert await memory.known() == ["prefers Go"]
+
+
+async def test_a_run_without_a_memory_stays_without(
+    memory: Recalling, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError
+
+    await memory.fact_about("likes tea")
+    run_id = await memory.start(await memory.new_session(), "hi", [Text("Wait"), Delay(60)])
+    with monkeypatch.context() as patch:
+        patch.setattr(memory.facts, "standing", broken)
+        async with memory.worker():
+            while not memory.requests:
+                await asyncio.sleep(0.01)
+    memory.turns = [DONE]
+    await memory.work(run_id)
+    assert len(memory.requests) == 2
+    assert memory.requests[1].messages == memory.requests[0].messages
+
+
+async def test_the_memory_is_left_out_if_there_is_no_room(memory: Recalling) -> None:
+    for n in range(8):
+        await memory.fact_about(f"{n} " + "tea " * 150)
+    question = "word " * 3_200
+    await memory.ask(await memory.new_session(), question, DONE)
+    assert memory.requests[-1].messages[-1].content == question
 
 
 # --- the server ---

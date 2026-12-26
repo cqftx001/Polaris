@@ -21,14 +21,14 @@ from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from polaris.context.tokens import estimate_tokens
 from polaris.core._base import DomainModel
 from polaris.db import episodes as episode_rows
 from polaris.db import memory_facts, run_memories
 from polaris.memory.episodes import Episode, Episodes
-from polaris.memory.facts import Fact, Facts
+from polaris.memory.facts import Fact, Facts, lock
 from polaris.memory.kinds import FactKind
 from polaris.memory.rows import Embedding, Hit
 from polaris.model.embedding import EmbeddingGateway
@@ -72,7 +72,7 @@ class Memory(DomainModel):
     id: UUID
     kind: FactKind | None  # of a fact
     day: date  # when the user last said it, or talked about it
-    content: str | None
+    content: str | None  # as the model saw it: a long one is cut
 
 
 @dataclass(frozen=True)
@@ -126,6 +126,12 @@ class Recall:
             )
         return Recalled(block, tuple(self._memory(hit) for hit in shown), tainted)
 
+    async def holds(self, conn: AsyncConnection, found: Recalled, *, user_id: str) -> bool:
+        """False if the user has forgotten some of it since. If not, they cannot do so before
+        the end of the transaction."""
+        await lock(conn, user_id)
+        return len(await _still(conn, found.memories)) == len(found.memories)
+
     def relevant(self, hit: Hit[Fact] | Hit[Episode], words: Sequence[str]) -> bool:
         """The nearest ones can still have nothing to do with it."""
         return is_about(hit, words, self._embeddings.related_question if self._embeddings else 0)
@@ -152,7 +158,7 @@ class Recall:
         shown: list[Hit[Fact] | Hit[Episode]] = []
         lines: list[str] = []
         for hit in (*standing, *found):
-            line = _cut(self._line(hit), _ONE_TOKENS)
+            line = self._line(hit)
             if (size := estimate_tokens(line) + 1) > room:
                 continue
             room -= size
@@ -172,16 +178,15 @@ class Recall:
         match hit.record:
             case Fact() as fact:
                 day = self._local_day(fact.confirmed_at)
-                return Memory(
-                    type="fact", id=fact.id, kind=fact.kind, day=day, content=fact.content
-                )
+                text = _cut(fact.content, _ONE_TOKENS)
+                return Memory(type="fact", id=fact.id, kind=fact.kind, day=day, content=text)
             case episode:
                 return Memory(
                     type="episode",
                     id=episode.id,
                     kind=None,
                     day=episode.day,
-                    content=episode.summary,
+                    content=_cut(episode.summary, _ONE_TOKENS),
                 )
 
 
@@ -271,11 +276,18 @@ async def recalled_by(engine: AsyncEngine, run_id: UUID) -> list[Memory]:
     async with engine.connect() as conn:
         stored = (await conn.execute(query)).scalar_one_or_none() or []
         found = [Memory.model_validate(item) for item in stored]
-        ids = [item.id for item in found]
-        facts, rows = memory_facts.c, episode_rows.c
-        known = select(facts.id).where(facts.id.in_(ids), facts.deleted_at.is_(None))
-        shown = select(rows.id).where(rows.id.in_(ids), rows.hidden_at.is_(None))
-        still = set((await conn.execute(known.union_all(shown))).scalars())
+        still = await _still(conn, found)
     return [
         item if item.id in still else item.model_copy(update={"content": None}) for item in found
     ]
+
+
+async def _still(conn: AsyncConnection, items: Sequence[Memory]) -> set[UUID]:
+    """The ids of those that are not forgotten. An episode may also have been written again."""
+    ids = [item.id for item in items]
+    facts, rows = memory_facts.c, episode_rows.c
+    known = select(facts.id).where(facts.id.in_(ids), facts.deleted_at.is_(None))
+    shown = select(rows.id, rows.summary).where(rows.id.in_(ids), rows.hidden_at.is_(None))
+    still = set((await conn.execute(known)).scalars())
+    texts = {row.id: _cut(row.summary, _ONE_TOKENS) for row in await conn.execute(shown)}
+    return still | {item.id for item in items if texts.get(item.id, "") == item.content}

@@ -137,6 +137,7 @@ class MockEmbedder:
     query_timeout_s = 5.0
     related_meaning = 0.7
     related_question = 0.3
+    related_mention = 0.6
 
     def __init__(self, *errors: ModelProviderError | None) -> None:
         """``errors``: what the first requests raise; None for one that works."""

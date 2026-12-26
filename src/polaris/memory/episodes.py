@@ -153,7 +153,25 @@ class Episodes(MemoryRows[Episode]):
         )
         return await self.search(words, embedding, *where, user_id=user_id)
 
-    async def rewrite(self, episode: Episode, summary: str | None, *, user_id: str) -> bool:
+    async def runs_later_than(
+        self, episode: Episode, run_ids: Collection[UUID], *, user_id: str
+    ) -> frozenset[UUID]:
+        """Those of the runs that the user started after this episode."""
+        query = (
+            select(messages.c.run_id)
+            .join(runs, runs.c.id == messages.c.run_id)
+            .where(
+                runs.c.user_id == user_id,
+                runs.c.id.in_(run_ids),
+                messages.c.id > episode.last_msg_id,
+            )
+        )
+        async with self._engine.connect() as conn:
+            return frozenset((await conn.execute(query)).scalars())
+
+    async def rewrite(
+        self, episode: Episode, summary: str | None, *, user_id: str, tainted: bool = True
+    ) -> bool:
         """With this summary it can be recalled again. None: it stays hidden for good.
 
         False if something else was forgotten since ``episode`` was read: read it again."""
@@ -161,7 +179,7 @@ class Episodes(MemoryRows[Episode]):
         if summary is not None:
             summary = clean(summary, MAX_SUMMARY_CHARS)
             values |= {"summary": summary, "tsv": await search_column(summary), "hidden_at": None}
-            values |= {"embedding": None, "embedding_model": None}
+            values |= {"embedding": None, "embedding_model": None, "tainted": tainted}
         async with self._engine.begin() as conn:
             done = await conn.execute(
                 update(episodes)

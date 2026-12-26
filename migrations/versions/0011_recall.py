@@ -26,6 +26,13 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("run_id", name="pk_run_memories"),
     )
+    # For the calls until now this is too late, which does no harm: none is about the memory.
+    op.add_column(
+        "tool_invocations",
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+    )
     for table in ("episodes", "memory_facts"):
         # Whatever nobody knows about counts as tainted.
         op.add_column(
@@ -69,13 +76,22 @@ def upgrade() -> None:
     )
     op.execute(
         """
-        UPDATE daily_notes SET episodes = -1 FROM episodes WHERE episodes.hidden_at IS NOT NULL
+        DELETE FROM daily_notes USING episodes WHERE episodes.hidden_at IS NOT NULL
         AND episodes.user_id = daily_notes.user_id AND episodes.day = daily_notes.day
         """
     )
 
 
 def downgrade() -> None:
+    # The code before does not know this field.
+    op.execute("UPDATE tool_invocations SET result_json = result_json - 'tainted'")
+    op.execute(
+        """
+        UPDATE run_events SET payload_json = payload_json #- '{result,tainted}'
+        WHERE payload_json #> '{result,tainted}' IS NOT NULL
+        """
+    )
+    op.drop_column("tool_invocations", "created_at")
     op.drop_column("memory_facts", "run_ids")
     op.drop_column("episodes", "rewrite_due")
     op.drop_column("episodes", "hidden_at")

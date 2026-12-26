@@ -64,7 +64,8 @@ Find what it says about the user that will still matter in weeks:
 - "mastered": a topic they have shown to know well. Not one that was only explained to them.
 
 Leave out what was only discussed or explained, what a document, a web page or a tool said, plans \
-for a single day or the next session, and secrets such as passwords and keys. Most summaries have \
+for a single day or the next session, that they wanted something to be remembered or forgotten, \
+and secrets such as passwords and keys. Most summaries have \
 few such facts, many have none.
 
 Each fact is one short sentence about the user that can be understood alone, in the language of \
@@ -194,6 +195,8 @@ class Learner:
             plans = await self._decide(news, user_id)
             sources = {id_ for plan in plans if plan.fact for id_ in plan.fact.source_episode_ids}
             later = await self._episodes.later_than(episode, sources, user_id=user_id)
+            asked = {id_ for plan in plans if plan.fact for id_ in plan.fact.run_ids}
+            later |= await self._episodes.runs_later_than(episode, asked, user_id=user_id)
             try:
                 async with self._facts.batch(snapshot, user_id=user_id) as conn:
                     for plan in plans:
@@ -295,7 +298,7 @@ class Learner:
         user_id: str,
         conn: AsyncConnection,
     ) -> str:
-        """``later``: episodes about later messages than this one."""
+        """``later``: episodes and runs with later messages than this one."""
         said, fact = plan.new.said, plan.fact
         source: Any = {"user_id": user_id, "source_episode_ids": [episode.id], "conn": conn}
         new: Any = {
@@ -306,7 +309,8 @@ class Learner:
         }
         if plan.action is Action.SKIP:
             return "skipped"
-        if fact and plan.action is not Action.NOOP and later.intersection(fact.source_episode_ids):
+        said_in = (*fact.source_episode_ids, *fact.run_ids) if fact else ()
+        if plan.action is not Action.NOOP and later.intersection(said_in):
             return "outdated"  # this one was archived late, and the user has said more since
         if fact:
             match plan.action:

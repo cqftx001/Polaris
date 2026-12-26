@@ -24,12 +24,11 @@ import asyncio
 import logging
 import time
 from collections import Counter
-from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import Protocol
+from functools import partial
+from typing import Any, Protocol
 from uuid import UUID
 
-from pydantic import BaseModel
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
@@ -54,6 +53,7 @@ LOCK_CHECK_S = 1.0
 _TAKEOVER_CHECKS = 3
 
 _RECALL_TIMEOUT_S = 5.0
+_RECALLS = 2  # the user may forget something just then
 
 # From this many crashes on, a run may be what brings the process down.
 _SUSPECT_AFTER = 2
@@ -67,17 +67,9 @@ class _LockLost(Exception):
     pass
 
 
-class Recalled(Protocol):
-    @property
-    def block(self) -> str: ...
-    @property
-    def memories(self) -> Sequence[BaseModel]: ...
-    @property
-    def tainted(self) -> bool: ...
-
-
 class Recall(Protocol):
-    async def __call__(self, question: str, *, user_id: str, session_id: UUID) -> Recalled: ...
+    async def __call__(self, question: str, *, user_id: str, session_id: UUID) -> Any: ...
+    async def holds(self, conn: AsyncConnection, found: Any, *, user_id: str) -> bool: ...
 
 
 @dataclass(frozen=True)
@@ -322,16 +314,26 @@ class Worker:
         if self._recall is None or run.session_id is None or run.parent_ref is not None:
             return given
         question = given.entries[-1].message.content
-        try:
-            async with asyncio.timeout(_RECALL_TIMEOUT_S):
-                found = await self._recall(question, user_id=run.user_id, session_id=run.session_id)
-        except Exception as error:  # its text may have words of the user
-            logger.warning("the run goes on without the memory: %s", type(error).__name__)
-            return given
-        await self.journal.save_memories(
-            run.id, found.block, found.memories, tainted=found.tainted, epoch=epoch
-        )
-        return replace(given, memory=found.block)
+        recall, user_id = self._recall, run.user_id
+        for _ in range(_RECALLS):
+            try:
+                async with asyncio.timeout(_RECALL_TIMEOUT_S):
+                    found = await recall(question, user_id=user_id, session_id=run.session_id)
+            except Exception as error:  # its text may have words of the user
+                logger.warning("the run goes on without the memory: %s", type(error).__name__)
+                break
+            if await self.journal.save_memories(
+                run.id,
+                found.block,
+                found.memories,
+                tainted=found.tainted,
+                epoch=epoch,
+                holds=partial(recall.holds, found=found, user_id=user_id),
+            ):
+                return replace(given, memory=found.block)
+        # Also stored: if the run is continued, it must not see more than now.
+        await self.journal.save_memories(run.id, "", [], tainted=False, epoch=epoch)
+        return replace(given, memory="")
 
     async def _trace_citations(self, run_id: UUID, answer: str, user_id: str) -> None:
         """Only counts, and only here: the API checks them each time it shows the answer."""

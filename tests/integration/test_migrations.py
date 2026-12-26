@@ -240,7 +240,7 @@ def test_where_old_memories_are_from(empty_schema: str) -> None:
         assert list(rows.scalars()) == ["b", "c", "d"]
         rows = run(conn, "SELECT id FROM episodes WHERE hidden_at IS NOT NULL AND rewrite_due")
         assert list(rows.scalars()) == [forgotten]
-        rows = run(conn, "SELECT episodes FROM daily_notes ORDER BY day")
-        assert list(rows.scalars()) == [-1, 3]
+        rows = run(conn, "SELECT episodes FROM daily_notes")
+        assert list(rows.scalars()) == [3]  # the other one is written again
     command.downgrade(config, "0010")
     engine.dispose()

@@ -92,7 +92,7 @@ class Service:
         if mcp:
             tools.extend(mcp.tools)
         self.episodes = Episodes(engine)
-        self.facts = Facts(engine)
+        self.facts = Facts(engine, embeddings)
         self._curator: Curator | None = None
         recall: Recall | None = None
         hooks = loop.hooks.copy()

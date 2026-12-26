@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from datetime import datetime
 from typing import Annotated, Any, Self
 from uuid import UUID
 
@@ -11,10 +12,11 @@ from pydantic import Field, StringConstraints, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from polaris.db import runs
-from polaris.memory.facts import MAX_CONTENT_CHARS, Fact, FactNotFound, Facts, Outcome
+from polaris.db import runs, tool_invocations
+from polaris.memory.facts import MAX_CONTENT_CHARS, Fact, FactNotFound, Facts
 from polaris.memory.kinds import FactKind
 from polaris.memory.recall import is_about, quick_vector
+from polaris.memory.rows import Embedding
 from polaris.model.embedding import EmbeddingGateway
 from polaris.rag.terms import query_terms
 from polaris.security.untrusted import untrusted
@@ -76,23 +78,24 @@ def memory_tools(
         vector = await quick_vector(embeddings, args.content)
         async with engine.connect() as conn:
             query = select(runs.c.tainted).where(runs.c.id == ctx.run_id)
-            tainted = (await conn.execute(query)).scalar_one_or_none()
+            tainted = (await conn.execute(query)).scalar_one()
         new: Any = {
             "user_id": ctx.user_id,
             "kind": args.kind,
             "embedding": vector,
             "explicit": True,
             "run_id": ctx.run_id,
-            "tainted": tainted is not False,
+            "tainted": tainted,
+            "asked_at": await asked_at(ctx),
         }
         if args.replaces:
             change = await facts.supersede(args.replaces, args.content, **new)
-            if change.outcome is not Outcome.STALE:
-                assert change.fact
+            if change.fact:
                 return ToolOutput("Remembered in its place.", {"fact_id": str(change.fact.id)})
         stored = (await facts.add(args.content, **new)).fact
-        assert stored
-        near = await similar(args.content, ctx.user_id, same=True)
+        if not stored:
+            return ToolOutput("Not remembered: the user has forgotten this since they asked.")
+        near = await similar(args.content, vector, ctx.user_id, same=True)
         others = [fact for fact in near if fact.id != stored.id]
         if args.replaces or not others:
             return ToolOutput("Remembered.", {"fact_id": str(stored.id)})
@@ -103,6 +106,9 @@ def memory_tools(
         id_ = args.fact_id
         if args.what:
             fact = await facts.with_content(args.what, user_id=ctx.user_id)
+            if fact and fact.created_at > await asked_at(ctx):
+                # This very call was interrupted, and has done its work before that.
+                return ToolOutput("The user has asked to remember this again since.")
             id_ = fact.id if fact else None
         if id_:
             try:
@@ -117,14 +123,24 @@ def memory_tools(
         assert args.what
         if await facts.is_forgotten(user_id=ctx.user_id, content=args.what):
             return ToolOutput("This is forgotten already.")
-        if near := await similar(args.what, ctx.user_id, same=False):
+        vector = await quick_vector(embeddings, args.what, query=True)
+        if near := await similar(args.what, vector, ctx.user_id, same=False):
             return _listed("Nothing was forgotten yet. These facts are similar:", near, {})
         return ToolOutput("No known fact is about this, so there was nothing to forget.")
 
-    async def similar(text: str, user_id: str, *, same: bool) -> list[Fact]:
+    async def asked_at(ctx: ToolContext) -> datetime:
+        """The call may be made again after a crash. The user may have changed their mind."""
+        query = select(tool_invocations.c.created_at)
+        async with engine.connect() as conn:
+            found = await conn.execute(query.where(tool_invocations.c.id == ctx.invocation_id))
+        moment: datetime = found.scalar_one()
+        return moment
+
+    async def similar(
+        text: str, vector: Embedding | None, user_id: str, *, same: bool
+    ) -> list[Fact]:
         """``same``: only those that may say the same, not all that are about it."""
         words = await asyncio.to_thread(query_terms, text)
-        vector = await quick_vector(embeddings, text, query=not same)
         by_words, nearest = await facts.search(words, vector, user_id=user_id)
         floor = 0.0
         if embeddings:

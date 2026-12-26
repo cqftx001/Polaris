@@ -20,14 +20,16 @@ import unicodedata
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from typing import Any
 from uuid import UUID, uuid4
 
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, Field
 from sqlalchemy import (
     ColumnElement,
     RowMapping,
+    Select,
     Uuid,
     cast,
     delete,
@@ -46,6 +48,7 @@ from polaris.db import memory_facts as facts
 from polaris.db import memory_tombstones as tombstones
 from polaris.memory.kinds import FactKind
 from polaris.memory.rows import Embedding, Hit, MemoryRows, clean, search_column
+from polaris.model.embedding import EmbeddingGateway
 
 MAX_CONTENT_CHARS = 1000
 
@@ -69,6 +72,8 @@ class Fact(DomainModel):
     superseded_by: UUID | None
     retired_at: AwareDatetime | None
     tainted: bool  # it may be what a document or a web page said
+    # In which the user asked for it, and which may have no episode yet.
+    run_ids: list[UUID] = Field(exclude=True)
     created_at: AwareDatetime
     confirmed_at: AwareDatetime
 
@@ -104,7 +109,9 @@ def content_hash(content: str) -> str:
 
 
 class Facts(MemoryRows[Fact]):
-    def __init__(self, engine: AsyncEngine):
+    def __init__(self, engine: AsyncEngine, embeddings: EmbeddingGateway | None = None):
+        """``embeddings`` only tells how near an episode is that may mention a fact."""
+        self._mentions = embeddings.related_mention if embeddings else 1.0
         current = (
             facts.c.superseded_by.is_(None),
             facts.c.deleted_at.is_(None),
@@ -125,18 +132,20 @@ class Facts(MemoryRows[Fact]):
         explicit: bool = False,
         tainted: bool = True,
         run_id: UUID | None = None,
+        asked_at: datetime | None = None,
         conn: AsyncConnection | None = None,
     ) -> Change:
         """ADDED, CONFIRMED (``kind`` stays as it was) or FORGOTTEN.
 
         ``content`` is a sentence that can be understood alone. ``explicit``: the user asked
         to remember this, which overrides an earlier wish to forget it. ``tainted``: it may be
-        what someone else wrote. ``run_id``: the run in which the user asked for it.
+        what someone else wrote. ``run_id``: the run in which the user asked for it, at
+        ``asked_at``. It may be late, and the user may have forgotten it since.
         """
         new = await _values(content, user_id, kind, source_episode_ids, embedding)
         new |= {"tainted": tainted, "run_ids": [run_id] if run_id else []}
         async with self._changing(user_id, conn) as conn:
-            allowed = await _allowed(conn, new, explicit)
+            allowed = await _allowed(conn, new, explicit, asked_at)
             if same := await self._with_content(conn, new):
                 fact = await self._confirm(conn, same, source_episode_ids, new)
                 return Change(Outcome.CONFIRMED, fact)
@@ -156,6 +165,7 @@ class Facts(MemoryRows[Fact]):
         explicit: bool = False,
         tainted: bool = True,
         run_id: UUID | None = None,
+        asked_at: datetime | None = None,
         conn: AsyncConnection | None = None,
     ) -> Change:
         """UPDATED, or MERGED, CONFIRMED, FORGOTTEN, STALE.
@@ -169,7 +179,7 @@ class Facts(MemoryRows[Fact]):
             old = await self._current_row(conn, user_id, facts.c.id == fact_id)
             if old is None:
                 return Change(Outcome.STALE, None)
-            allowed = await _allowed(conn, new, explicit)
+            allowed = await _allowed(conn, new, explicit, asked_at)
             same = await self._with_content(conn, new)
             if same and same["id"] != fact_id:
                 await _point(conn, fact_id, same["id"])
@@ -242,7 +252,6 @@ class Facts(MemoryRows[Fact]):
                         facts.c.content_hash,
                         facts.c.embedding,
                         facts.c.embedding_model,
-                        facts.c.source_episode_ids,
                     )
                 )
             ).all()
@@ -262,7 +271,47 @@ class Facts(MemoryRows[Fact]):
                     for row in rows
                 ],
             )
-            await hide_episodes(conn, user_id, {id_ for row in rows for id_ in row[-1]})
+            ids = [row.id for row in rows]
+            await self._find_mentions(conn, user_id, facts.c.id.in_(ids))
+            sources = select(func.unnest(facts.c.source_episode_ids)).where(facts.c.id.in_(ids))
+            await hide_episodes(conn, user_id, sources)
+
+    async def screen(self, episode_id: UUID, *, user_id: str) -> None:
+        """Hides a new episode if it may mention something that the user has forgotten."""
+        async with self._changing(user_id) as conn:
+            if await self._find_mentions(conn, user_id, episodes.c.id == episode_id):
+                await hide_episodes(conn, user_id, [episode_id])
+
+    async def _find_mentions(
+        self, conn: AsyncConnection, user_id: str, where: ColumnElement[bool]
+    ) -> bool:
+        """Adds episodes to the sources of forgotten facts: those that are about the same or
+        have all the words. Most of what is said again is never linked by learning.
+
+        This finds too many rather than too few. One that does not mention the fact after all
+        is only hidden until the model has read it."""
+        near = episodes.c.embedding_model == facts.c.embedding_model
+        near &= episodes.c.embedding.cosine_distance(facts.c.embedding) <= 1 - self._mentions
+        words = func.tsvector_to_array(facts.c.tsv)
+        spoken = func.tsvector_to_array(episodes.c.tsv).op("@>", is_comparison=True)(words)
+        found = (
+            select(facts.c.id, func.array_agg(episodes.c.id).label("episodes"))
+            .join(episodes, episodes.c.user_id == facts.c.user_id)
+            .where(
+                where,
+                facts.c.user_id == user_id,
+                facts.c.id.in_(select(tombstones.c.fact_id)),
+                episodes.c.id != func.all(facts.c.source_episode_ids),
+                near | (spoken & (func.cardinality(words) > 0)),
+            )
+            .group_by(facts.c.id)
+            .subquery()
+        )
+        joined = func.array_cat(facts.c.source_episode_ids, found.c.episodes)
+        done = await conn.execute(
+            update(facts).where(facts.c.id == found.c.id).values(source_episode_ids=joined)
+        )
+        return done.rowcount > 0
 
     async def found_forgotten(
         self,
@@ -328,16 +377,17 @@ class Facts(MemoryRows[Fact]):
         async with self._engine.connect() as conn:
             return (await conn.execute(query)).first() is not None
 
-    async def forgotten_in(self, episode_id: UUID, *, user_id: str) -> list[str]:
-        """The words of the forgotten facts that the episode mentions."""
+    async def forgotten_in(self, episode_id: UUID, *, user_id: str) -> dict[str, bool]:
+        """The forgotten facts that the episode may mention: the words, and if tainted."""
         query = (
-            select(facts.c.content)
-            .distinct()
+            select(facts.c.content, func.bool_or(facts.c.tainted))
+            .group_by(facts.c.content)
+            .order_by(facts.c.content)
             .join(tombstones, tombstones.c.fact_id == facts.c.id)
             .where(facts.c.user_id == user_id, facts.c.source_episode_ids.any(episode_id))
         )
         async with self._engine.connect() as conn:
-            return list((await conn.execute(query)).scalars())
+            return {content: tainted for content, tainted in await conn.execute(query)}
 
     async def with_content(self, content: str, *, user_id: str) -> Fact | None:
         """The current one with these words, as ``content_hash`` compares them."""
@@ -476,7 +526,9 @@ async def lock(conn: AsyncConnection, user_id: str) -> None:
     await conn.execute(select(func.pg_advisory_xact_lock(_LOCK, func.hashtext(user_id))))
 
 
-async def hide_episodes(conn: AsyncConnection, user_id: str, ids: Collection[UUID]) -> None:
+async def hide_episodes(
+    conn: AsyncConnection, user_id: str, ids: Collection[UUID] | Select[Any]
+) -> None:
     """They contain words of a forgotten fact. So does the note of their day, which is written
     again as well, once they are."""
     own = (episodes.c.user_id == user_id, episodes.c.id.in_(ids))
@@ -511,15 +563,17 @@ async def _values(
     }
 
 
-async def _allowed(conn: AsyncConnection, new: dict[str, Any], explicit: bool) -> bool:
-    """False if the user wanted it to be forgotten, unless they now ask for it."""
+async def _allowed(
+    conn: AsyncConnection, new: dict[str, Any], explicit: bool, asked_at: datetime | None
+) -> bool:
+    """False if the user wanted it to be forgotten, unless they have asked for it after that."""
     same = (
         tombstones.c.user_id == new["user_id"],
         tombstones.c.content_norm_hash == new["content_hash"],
     )
     if explicit:
-        await conn.execute(delete(tombstones).where(*same))
-        return True
+        before = [tombstones.c.deleted_at <= asked_at] if asked_at else []
+        await conn.execute(delete(tombstones).where(*same, *before))
     found = await conn.execute(select(tombstones.c.id).where(*same).limit(1))
     return found.first() is None
 

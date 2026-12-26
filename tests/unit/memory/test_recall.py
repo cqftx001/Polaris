@@ -11,6 +11,7 @@ from polaris.context.tokens import estimate_tokens
 from polaris.memory.curator import without
 from polaris.memory.recall import _cut, decay, is_about, mmr
 from polaris.memory.rows import Hit
+from polaris.rag.terms import terms
 
 
 def test_an_episode_counts_half_after_thirty_days() -> None:
@@ -66,8 +67,16 @@ def test_a_long_episode_is_cut() -> None:
         assert estimate_tokens(cut) < 410
 
 
-def test_the_new_notes_must_not_have_the_old_words() -> None:
-    assert without("- likes chess", ["Likes tea."]) == "- likes chess"
-    assert without(" NOTHING. ", ["Likes tea."]) == ""
-    with pytest.raises(ValueError):
-        without("- He  likes\ntea, chess", ["Likes tea."])
+def test_what_counts_as_the_new_notes() -> None:
+    old = "- He likes tea.\n- He likes chess and plays every day."
+
+    def new(answer: str) -> str:
+        return without(answer, old, set(terms(old)), ["Likes tea."])
+
+    assert new("- He likes chess.") == "- He likes chess."
+    assert new(" NOTHING. ") == ""
+    apology = "I am sorry, but I cannot comply with this request."
+    for wrong in ("- He  likes\nTea, chess", "SAME", old, apology):
+        with pytest.raises(ValueError):
+            new(wrong)
+    assert without("SAME", old, set(terms(old)), ["Lives in Rome"]) == old

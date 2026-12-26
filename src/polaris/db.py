@@ -211,6 +211,7 @@ tool_invocations = Table(
     Column("status", Text, nullable=False),
     Column("attempts", Integer, nullable=False, server_default=text("0")),
     Column("result_json", JSONB),
+    _timestamp("created_at"),  # when the model asked for it
     Column("started_at", DateTime(timezone=True)),
     Column("finished_at", DateTime(timezone=True)),
     ForeignKeyConstraint(

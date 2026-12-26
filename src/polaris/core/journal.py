@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
@@ -177,6 +177,7 @@ class InvocationRecord(DomainModel):
     status: InvocationStatus
     attempts: int
     result: ToolResult | None
+    created_at: AwareDatetime  # when the model asked for it
     started_at: AwareDatetime | None
     finished_at: AwareDatetime | None
 
@@ -679,18 +680,30 @@ class Journal:
             await _write_events(conn, run_id, [event])
 
     async def save_memories(
-        self, run_id: UUID, block: str, items: Sequence[BaseModel], *, tainted: bool, epoch: int
-    ) -> None:
-        """What the run is told from the memory, before its first model call (T3.4)."""
+        self,
+        run_id: UUID,
+        block: str,
+        items: Sequence[BaseModel],
+        *,
+        tainted: bool,
+        epoch: int,
+        holds: Callable[[AsyncConnection], Awaitable[bool]] | None = None,
+    ) -> bool:
+        """What the run is told from the memory, before its first model call (T3.4).
+
+        False, and nothing is stored, if it does not hold any more."""
         async with self.writing(run_id) as conn:
             status = await _lock_run(conn, run_id, epoch=epoch)
             if status is not RunStatus.RUNNING:
                 raise JournalError(f"run {run_id} is {status}, so it cannot recall anything")
+            if holds and not await holds(conn):
+                return False
             stored = storable([_json(item) for item in items])
             values = {"run_id": run_id, "block": storable(block), "items_json": stored}
             await conn.execute(insert(run_memories).values(values))
             if tainted:
                 await _update_run(conn, run_id, tainted=True)
+        return True
 
     async def request_cancel(self, run_id: UUID, *, user_id: str | None) -> bool:
         """Ask for the run to be cancelled. False if it has already ended.

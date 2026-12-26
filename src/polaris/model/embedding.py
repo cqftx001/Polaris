@@ -58,6 +58,8 @@ class Embedder(Protocol):
     related_meaning: float
     # From this one on, a statement is about the subject of a question.
     related_question: float
+    # From this one on, a longer text may mention a statement. Rather too low than too high.
+    related_mention: float
 
     async def embed(self, texts: Sequence[str]) -> Embedded:
         """One request. Raises ModelProviderError."""
@@ -113,6 +115,7 @@ class OpenAICompatEmbedder:
     query_timeout_s = 5.0
     related_meaning = 0.7  # not measured: that of qwen3-embedding:8b, see ollama
     related_question = 0.58  # the same
+    related_mention = 0.45  # the same
 
     def __init__(self, config: ProviderConfig, *, http_client: httpx2.AsyncClient | None = None):
         self.name = config.name
@@ -177,6 +180,7 @@ class EmbeddingGateway:
         self.query_timeout_s = embedder.query_timeout_s
         self.related_meaning = embedder.related_meaning
         self.related_question = embedder.related_question
+        self.related_mention = embedder.related_mention
 
     async def embed(self, texts: Sequence[str], tokens: Sequence[int]) -> list[array[float]]:
         """One vector per text of a document. ``tokens`` are estimates.
