@@ -14,6 +14,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Date,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
@@ -30,11 +31,12 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from polaris.core.events import InvocationStatus, RunStatus
+from polaris.memory.kinds import FactKind
 from polaris.rag.parsing import Format
 from polaris.rag.status import DocumentStatus
 from polaris.security.permissions import ApprovalStatus, AskReason, Permission
@@ -51,7 +53,7 @@ metadata = MetaData(
 
 
 # The newest migration, which this code needs. A test compares it with migrations/.
-SCHEMA_REVISION = "0007"
+SCHEMA_REVISION = "0008"
 
 
 def create_engine(database_url: str) -> AsyncEngine:
@@ -101,6 +103,7 @@ sessions = Table(
     _timestamp("last_active_at"),
     Column("closed_at", DateTime(timezone=True)),
     _timestamp("created_at"),
+    UniqueConstraint("id", "user_id"),  # for the foreign key of the episodes
     Index(None, "user_id", "last_active_at"),
 )
 
@@ -345,4 +348,104 @@ notes = Table(
     _timestamp("created_at"),
     UniqueConstraint("user_id", "idempotency_key"),
     Index(None, "user_id", "created_at"),
+)
+
+# --- memory (Plan.md §5, §14.3) ---
+
+
+def _optional_embedding() -> tuple[Column[object], Column[object], CheckConstraint]:
+    """Memories are also stored while the embedding service does not answer, and get their
+    vector later. No HNSW index: a user has few enough of them to compare all."""
+    return (
+        Column("embedding", Vector(EMBEDDING_DIMENSIONS)),
+        Column("embedding_model", Text),
+        CheckConstraint("(embedding IS NULL) = (embedding_model IS NULL)", name="embedding"),
+    )
+
+
+episodes = Table(
+    "episodes",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("user_id", Text, nullable=False),
+    Column("session_id", Uuid, nullable=False),
+    Column("day", Date, nullable=False),  # in the time zone that the caller chose
+    Column("summary", Text, nullable=False),
+    # The messages it is about, both included.
+    Column("first_msg_id", BigInteger, nullable=False),
+    Column("last_msg_id", BigInteger, nullable=False),
+    Column("tsv", TSVECTOR, nullable=False),  # from rag.terms, not to_tsvector
+    *_optional_embedding(),
+    _timestamp("created_at"),
+    CheckConstraint("first_msg_id <= last_msg_id", name="messages"),
+    # The user cannot be another one than that of the session.
+    ForeignKeyConstraint(
+        ["session_id", "user_id"], ["sessions.id", "sessions.user_id"], ondelete="CASCADE"
+    ),
+    Index(None, "user_id", "created_at"),
+    Index(None, "user_id", "day"),
+    Index(None, "session_id"),
+    Index("ix_episodes_tsv", "tsv", postgresql_using="gin"),
+)
+
+daily_notes = Table(
+    "daily_notes",
+    metadata,
+    Column("user_id", Text, primary_key=True),
+    Column("day", Date, primary_key=True),
+    Column("body", Text, nullable=False),
+    _timestamp("updated_at"),
+)
+
+# One row per version. Current is the one that is neither superseded nor deleted.
+memory_facts = Table(
+    "memory_facts",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("user_id", Text, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("content", Text, nullable=False),
+    Column("content_hash", Text, nullable=False),  # see memory.facts.content_hash
+    # No foreign keys: a fact stays when the session it came from is deleted.
+    Column("source_episode_ids", ARRAY(Uuid), nullable=False),
+    Column("version", Integer, nullable=False),
+    Column("superseded_by", Uuid),
+    Column("tsv", TSVECTOR, nullable=False),
+    *_optional_embedding(),
+    _timestamp("created_at"),
+    _timestamp("confirmed_at"),
+    Column("deleted_at", DateTime(timezone=True)),
+    _one_of("kind", FactKind),
+    UniqueConstraint("id", "user_id"),  # for the foreign keys to this table
+    # Checked at the end of the transaction: the old version has to make way before a new one
+    # with the same content can be added.
+    ForeignKeyConstraint(
+        ["superseded_by", "user_id"],
+        ["memory_facts.id", "memory_facts.user_id"],
+        deferrable=True,
+        initially="DEFERRED",
+    ),
+    Index(None, "superseded_by"),
+    Index(
+        "uq_memory_facts_current",
+        "user_id",
+        "content_hash",
+        unique=True,
+        postgresql_where=text("superseded_by IS NULL AND deleted_at IS NULL"),
+    ),
+    Index("ix_memory_facts_tsv", "tsv", postgresql_using="gin"),
+)
+
+# What the user wanted to be forgotten, so that it is not learned again from old episodes.
+memory_tombstones = Table(
+    "memory_tombstones",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("user_id", Text, nullable=False),
+    Column("fact_id", Uuid, nullable=False),
+    Column("content_norm_hash", Text, nullable=False),
+    *_optional_embedding(),
+    _timestamp("deleted_at"),
+    ForeignKeyConstraint(["fact_id", "user_id"], ["memory_facts.id", "memory_facts.user_id"]),
+    Index(None, "user_id", "content_norm_hash"),
 )
