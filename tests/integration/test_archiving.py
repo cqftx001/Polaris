@@ -28,7 +28,7 @@ from polaris.memory.writing import Writer
 from polaris.model.embedding import EmbeddingGateway
 from polaris.model.gateway import ModelGateway, RetryPolicy
 from polaris.model.mock import EmitUsage, Fail, MockEmbedder, MockProvider, Text, Turn
-from polaris.model.types import ModelErrorKind, ModelEvent, ModelProviderError, ModelRequest
+from polaris.model.types import Finish, ModelErrorKind, ModelEvent, ModelProviderError, ModelRequest
 from polaris.observability import tracing
 from tests.integration.api_server import SCRIPTS, Running, running_server
 from tests.integration.test_compaction import ANN, DONE, EVE, Setup, look
@@ -269,6 +269,9 @@ async def test_all_at_once(memory: Memory) -> None:
             memory.curator.round(),
         )
         assert made[0] + made[1] <= 1
+        # Those who share an archiver, as in the server, do not pay twice.
+        assert len(memory.asked) <= 2
+        memory.asked.clear()
         [episode] = await memory.stored(session)
         ids = await memory.ids(session)
         assert (episode.first_msg_id, episode.last_msg_id) == (ids[0], ids[-1])
@@ -287,6 +290,61 @@ async def test_a_run_that_starts_meanwhile(memory: Memory) -> None:
     first, second = await memory.stored(session)
     ids = await memory.ids(session)
     assert [first.last_msg_id, second.first_msg_id] == ids[1:3]
+
+
+async def test_the_hook_waits_for_all_parts(memory: Memory) -> None:
+    """Another one archives the first part of two, and then fails."""
+    memory.limits = ContextLimits()
+    session = await memory.talk("数" * 12_000, "B" + "数" * 12_000)
+    first, _, last, *_ = await memory.ids(session)
+
+    async def other() -> None:
+        memory.pause = None
+        await memory.episodes.archive(
+            session,
+            user_id=ANN,
+            watermark=None,
+            first_msg_id=first,
+            last_msg_id=last - 1,
+            day=date(2026, 12, 25),
+            summary="theirs",
+        )
+
+    memory.pause = other
+    assert await memory.archiver.archive(session, user_id=ANN) == 1
+    episodes = await memory.stored(session)
+    assert [episode.summary for episode in episodes] == ["theirs", "- They talked."]
+
+
+async def test_a_session_that_goes_on_during_the_scan(memory: Memory) -> None:
+    slow, session = await memory.talk("a"), await memory.talk("b")
+    await memory.quiet(slow, minutes=60)
+    await memory.quiet(session)
+
+    async def go_on() -> None:
+        memory.pause = None
+        await memory.ask(session, "c", DONE)
+
+    memory.pause = go_on
+    await memory.curator.round()
+    [episode] = await memory.stored(session)
+    assert episode.last_msg_id == (await memory.ids(session))[1]
+
+
+async def test_a_model_that_never_ends(memory: Memory, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("polaris.memory.writing._DEADLINE_S", 0.05)
+    stuck, session = await memory.talk("a"), await memory.talk("b")
+    for closed in (stuck, session):
+        await memory.sessions.close(closed, user_id=ANN)
+
+    async def hangs() -> None:
+        memory.pause = None
+        await asyncio.sleep(60)
+
+    memory.pause = hangs
+    async with asyncio.timeout(5):
+        await memory.curator.round()
+    assert [len(await memory.stored(s)) for s in (stuck, session)] == [0, 1]
 
 
 async def test_a_crash_before_the_episode_is_stored(memory: Memory) -> None:
@@ -403,6 +461,31 @@ async def test_a_rejected_run_does_not_spoil_the_episode(memory: Memory) -> None
     assert "BADWORD" not in (await memory.stored(session))[-1].summary
 
 
+async def test_a_question_before_a_rejected_one_is_kept(memory: Memory) -> None:
+    async def failed(session: UUID, question: str, kind: ModelErrorKind) -> None:
+        run_id = await memory.start(session, question, [Fail(kind)])
+        await memory.work(run_id, RunStatus.FAILED)
+
+    for before in ([], ["what is MVCC"]):
+        session = await memory.talk(*before)
+        await failed(session, "what is a lock", ModelErrorKind.FATAL)
+        await failed(session, "BADWORD", REJECTED)
+        assert await memory.archiver.archive(session, user_id=ANN) == 1
+        [episode] = await memory.stored(session)
+        assert episode.summary.endswith("\n- what is a lock")
+        assert episode.summary.startswith("- They talked." if before else "There is no summary.")
+    assert len(memory.asked) == 1
+
+
+async def test_a_filtered_answer_is_a_refusal(memory: Memory) -> None:
+    session = await memory.talk("q")
+    memory.written = [[Text("- They"), Finish("content_filter")]]
+    assert await memory.archiver.archive(session, user_id=ANN) == 1
+    assert len(memory.asked) == 1
+    [episode] = await memory.stored(session)
+    assert episode.summary.startswith("There is no summary.")
+
+
 # --- vectors ---
 
 
@@ -491,12 +574,18 @@ async def test_the_note_of_a_day(memory: Memory) -> None:
     assert await memory.episodes.daily_note(first, user_id=EVE)
 
     # One that arrives late makes a new version, also if that happens during the call.
-    late = await memory.talk("late")
-    await memory.on("2026-12-25T10:00:00Z", late)
+    # The day of an episode is that of its last message.
+    late = await memory.talk("late", "later")
+    await memory.on("2026-12-24T10:00:00Z", late)
+    await memory.sql(
+        "UPDATE messages SET created_at = '2026-12-25T10:00:00Z' WHERE id = :i",
+        i=(await memory.ids(late))[-1],
+    )
     again = await memory.talk("again")
     await memory.on("2026-12-25T10:00:00Z", again)
     memory.written = [[Text("late one")]]
     await memory.archiver.archive(late, user_id=ANN)
+    assert [episode.day for episode in await memory.stored(late)] == [first]
 
     async def arrives() -> None:
         memory.pause = None

@@ -47,7 +47,7 @@ async def load_input(conn: AsyncConnection, run_id: UUID) -> RunInput:
         conn,
         (runs.c.session_id == run.session_id)
         & (runs.c.input_msg_id <= run.input_msg_id)
-        & runs.c.id.not_in(left_out),
+        & runs.c.id.not_in(list(left_out)),
     )
     message = messages.c
     covered = done.covered
@@ -82,23 +82,24 @@ async def _latest(conn: AsyncConnection, of: ColumnElement[bool]) -> Compacted:
     return Compacted.model_validate(stored) if stored else Compacted()
 
 
-async def rejected_runs(conn: AsyncConnection, session_id: Any, before: int) -> list[UUID]:
+async def rejected_runs(conn: AsyncConnection, session_id: Any, before: int) -> dict[UUID, bool]:
     """Runs whose messages the provider does not take, which would block the session.
 
     That is a run that ended because its request was rejected. The reason can also be in the
-    unanswered runs right before it: what those added last was never sent until then.
+    unanswered runs right before it: what those added last was never sent until then. True for
+    the runs that were rejected themselves.
     """
     query = (
         select(runs.c.id, runs.c.status, runs.c.status_reason)
         .where(runs.c.session_id == session_id, runs.c.input_msg_id < before)
         .order_by(runs.c.input_msg_id.desc())
     )
-    found: list[UUID] = []
+    found: dict[UUID, bool] = {}
     suspicious = False
     for run_id, status, reason in await conn.execute(query):
         suspicious = reason == REJECTED or (suspicious and status != RunStatus.SUCCEEDED)
         if suspicious:
-            found.append(run_id)
+            found[run_id] = reason == REJECTED
     return found
 
 

@@ -137,7 +137,9 @@ class Sessions:
                 .where(*own)
                 .values(closed_at=func.coalesce(sessions.c.closed_at, func.now()))
             )
-        return await self.get(session_id, user_id=user_id)
+            # Before the lock ends: a message that comes now opens it again.
+            closed = await conn.execute(_sessions(user_id).where(sessions.c.id == session_id))
+            return _record(closed.mappings().one())
 
     async def start_run(
         self,

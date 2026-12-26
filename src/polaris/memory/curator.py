@@ -117,10 +117,10 @@ class Curator:
     # --- sessions ---
 
     async def _archive_sessions(self) -> None:
-        for session_id, user_id in await self._rows(self._due_sessions()):
+        for session_id, user_id, upto in await self._rows(self._due_sessions()):
             with self._later.unless_waiting(session_id) as due:
                 if due:
-                    await self._archiver.archive(session_id, user_id=user_id)
+                    await self._archiver.archive(session_id, user_id=user_id, upto=upto)
 
     def _due_sessions(self) -> Any:
         asked = exists().where(
@@ -128,9 +128,11 @@ class Curator:
             messages.c.id > func.coalesce(sessions.c.archived_upto_msg_id, 0),
             messages.c.role == "user",
         )
+        # The user may go on while the sessions before this one are archived.
+        last = select(func.max(messages.c.id)).where(messages.c.session_id == sessions.c.id)
         quiet = sessions.c.last_active_at <= func.now() - self._options.idle_after
         return (
-            select(sessions.c.id, sessions.c.user_id)
+            select(sessions.c.id, sessions.c.user_id, last.scalar_subquery())
             .where(
                 sessions.c.closed_at.is_not(None) | quiet,
                 asked,

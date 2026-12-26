@@ -6,6 +6,7 @@ tokens.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from polaris.context.compaction import THINKING_TOKENS, usable_text
@@ -19,6 +20,8 @@ from polaris.security.untrusted import untrusted
 logger = logging.getLogger(__name__)
 
 _ATTEMPTS = 2
+# With the retries of the gateway. An answer that never ends must not hold up everything else.
+_DEADLINE_S = 180.0
 # The same request would fail again, however long we wait.
 _ABOUT_THE_CONTENT = {ModelErrorKind.REJECTED, ModelErrorKind.CONTEXT_TOO_LONG}
 
@@ -30,7 +33,7 @@ class Writer:
     async def write(self, instructions: str, text: str, source: str, *, tokens: int) -> str | None:
         """At most about ``tokens`` of text. None if the model cannot write about this.
 
-        Raises ModelProviderError and IncompleteResponse if it may work later.
+        Raises ModelProviderError, IncompleteResponse and TimeoutError if it may work later.
         """
         request = ModelRequest(
             [
@@ -42,7 +45,8 @@ class Writer:
         for _ in range(_ATTEMPTS):
             with tracing.model_call(self._gateway.provider_name, self._gateway.model):
                 try:
-                    response = await self._gateway.complete(request)
+                    async with asyncio.timeout(_DEADLINE_S):
+                        response = await self._gateway.complete(request)
                 except ModelProviderError as error:
                     tracing.model_gave_no_answer("model_error", error.kind)
                     if error.kind not in _ABOUT_THE_CONTENT:
@@ -62,4 +66,6 @@ class Writer:
             if not response.tool_calls and usable_text(written, response.finish_reason, tokens):
                 return written
             logger.warning("the text about a %s cannot be used", source)
+            if response.finish_reason == "content_filter":
+                return None
         return None

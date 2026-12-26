@@ -8,6 +8,7 @@ does the work, because the summary is a model call with the limits of the run.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
@@ -108,7 +109,14 @@ def usable_text(text: str, finish_reason: str, tokens: int) -> bool:
     return finish_reason == "stop" and bool(text.strip()) and estimate_tokens(text) <= 2 * tokens
 
 
+# Nothing in a message can look like the beginning of the next one.
+_HEADING = re.compile(r"^(?=[ \t]*(user|assistant|result of\b.*):)", re.IGNORECASE | re.MULTILINE)
+
+
 def _line(entry: Entry, longest: int) -> str:
+    def cut(text: str) -> str:
+        return _HEADING.sub("| ", _cut(text, longest))
+
     match entry.message:
         case AssistantMessage(content=content, tool_calls=calls):
             asked = [
@@ -116,11 +124,11 @@ def _line(entry: Entry, longest: int) -> str:
                 for call in calls
                 for arguments in [json.dumps(call.arguments, ensure_ascii=False)]
             ]
-            return "\n".join(["Assistant:", *filter(None, [_cut(content, longest)]), *asked])
+            return "\n".join(["Assistant:", *filter(None, [cut(content)]), *asked])
         case ToolMessage(name=name, content=content, is_error=failed):
-            return f"Result of {name}{' (failed)' if failed else ''}:\n{_cut(content, longest)}"
+            return f"Result of {name}{' (failed)' if failed else ''}:\n{cut(content)}"
         case message:
-            return f"User:\n{_cut(message.content, longest)}"
+            return f"User:\n{cut(message.content)}"
 
 
 def _cut(text: str, limit: int) -> str:
