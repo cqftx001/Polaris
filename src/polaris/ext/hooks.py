@@ -123,6 +123,15 @@ class Hooks:
         self._pre_compact: list[_Hook] = []
         self._stop: list[_Hook] = []
 
+    def copy(self) -> Hooks:
+        """Hooks that are added to the copy are not in this one."""
+        other = Hooks()
+        other._pre_tool_use = list(self._pre_tool_use)
+        other._post_tool_use = list(self._post_tool_use)
+        other._pre_compact = list(self._pre_compact)
+        other._stop = list(self._stop)
+        return other
+
     def on_pre_tool_use(
         self, name: str, handler: PreToolUse, *, timeout_s: float = DEFAULT_TIMEOUT_S
     ) -> None:

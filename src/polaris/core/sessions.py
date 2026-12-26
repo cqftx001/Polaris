@@ -49,6 +49,7 @@ class SessionRecord(DomainModel):
     id: UUID
     title: str | None
     active_run_id: UUID | None  # the run that has not ended yet
+    closed_at: AwareDatetime | None  # the user ended it; a new message opens it again
     last_active_at: AwareDatetime
     created_at: AwareDatetime
 
@@ -118,6 +119,26 @@ class Sessions:
             for row in rows
         ]
 
+    async def close(self, session_id: UUID, *, user_id: str) -> SessionRecord:
+        """The user is done with it, so it can be archived now. Repeating this is harmless."""
+        own = (sessions.c.id == session_id, sessions.c.user_id == user_id)
+        async with self._engine.begin() as conn:
+            # As in start_run, so that no run can start in between.
+            found = await conn.execute(
+                select(sessions.c.id).where(*own).with_for_update(key_share=True)
+            )
+            if found.first() is None:
+                raise SessionNotFound(f"session {session_id} does not exist")
+            active = select(runs.c.id).where(active_run(session_id))
+            if (busy := (await conn.execute(active)).scalar_one_or_none()) is not None:
+                raise SessionBusy(busy)
+            await conn.execute(
+                update(sessions)
+                .where(*own)
+                .values(closed_at=func.coalesce(sessions.c.closed_at, func.now()))
+            )
+        return await self.get(session_id, user_id=user_id)
+
     async def start_run(
         self,
         session_id: UUID,
@@ -157,7 +178,7 @@ class Sessions:
                     raise IdempotencyConflict("the key was used for a different message")
                 return run_id, False
             # The unique index on runs enforces this too, for any other way to create one.
-            active = select(runs.c.id).where(_active(session_id))
+            active = select(runs.c.id).where(active_run(session_id))
             if (busy := (await conn.execute(active)).scalar_one_or_none()) is not None:
                 raise SessionBusy(busy)
 
@@ -197,12 +218,17 @@ class Sessions:
             await conn.execute(
                 update(sessions)
                 .where(sessions.c.id == session_id)
-                .values(last_active_at=func.now(), title=func.coalesce(sessions.c.title, title))
+                .values(
+                    last_active_at=func.now(),
+                    title=func.coalesce(sessions.c.title, title),
+                    closed_at=None,
+                )
             )
         return run_id, True
 
 
-def _active(session_id: Any) -> Any:
+def active_run(session_id: Any) -> Any:
+    """The condition for the run of a session that has not ended. There is at most one."""
     return (
         (runs.c.session_id == session_id)
         & runs.c.parent_ref.is_(None)
@@ -211,7 +237,7 @@ def _active(session_id: Any) -> Any:
 
 
 def _sessions(user_id: str) -> Any:
-    active = select(runs.c.id).where(_active(sessions.c.id)).scalar_subquery()
+    active = select(runs.c.id).where(active_run(sessions.c.id)).scalar_subquery()
     return select(sessions, active.label("active_run_id")).where(sessions.c.user_id == user_id)
 
 

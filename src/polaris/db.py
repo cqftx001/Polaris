@@ -53,7 +53,7 @@ metadata = MetaData(
 
 
 # The newest migration, which this code needs. A test compares it with migrations/.
-SCHEMA_REVISION = "0008"
+SCHEMA_REVISION = "0009"
 
 
 def create_engine(database_url: str) -> AsyncEngine:
@@ -394,6 +394,8 @@ daily_notes = Table(
     Column("user_id", Text, primary_key=True),
     Column("day", Date, primary_key=True),
     Column("body", Text, nullable=False),
+    # How many episodes of the day it was made from. With another number it is out of date.
+    Column("episodes", Integer, nullable=False, server_default=text("0")),
     _timestamp("updated_at"),
 )
 

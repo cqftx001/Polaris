@@ -230,6 +230,24 @@ async def test_without_a_summary_nothing_is_left_out(failure: str) -> None:
     assert (agent.compactions, agent.restarts) == ([], 0)
 
 
+async def test_a_slow_hook_does_not_hold_up_the_user_or_the_budget() -> None:
+    for budget, reason in ((60.0, StopReason.CANCELLED), (0.2, StopReason.BUDGET)):
+        agent = Agent(steps=7, size=900, readable=False)
+
+        async def hook(
+            compaction: Compaction, agent: Agent = agent, budget: float = budget
+        ) -> None:
+            if budget == 60.0:
+                agent.cancel.set()
+            await asyncio.sleep(60)
+
+        agent.hooks.on_pre_compact("hook", hook, timeout_s=50)
+        async with asyncio.timeout(5):
+            outcome = await agent.run(budget=Budget(max_wall_seconds=budget))
+        assert outcome.reason is reason
+        assert not agent.summaries
+
+
 async def test_a_summary_is_charged_but_is_no_step() -> None:
     agent = Agent(steps=12, size=900, readable=False)
     outcome = await agent.run()

@@ -22,6 +22,7 @@ from polaris.api.sse import StreamOptions
 from polaris.core.loop import AgentLoop
 from polaris.ext.mcp_host.host import McpHost
 from polaris.ext.skills import Skill
+from polaris.memory.curator import MemoryOptions
 from polaris.model.embedding import EmbeddingGateway
 from polaris.model.gateway import ModelGateway, RetryPolicy
 from polaris.model.mock import Delay, Fail, MockProvider, Text, ToolCall, Turn
@@ -148,6 +149,7 @@ def build_app(
     skills: Sequence[Skill] = (),
     mcp: McpHost | None = None,
     sandbox: Sandbox | None = None,
+    memory: MemoryOptions | None = None,
 ) -> FastAPI:
     registry = ToolRegistry(
         [
@@ -177,6 +179,7 @@ def build_app(
         skills=skills,
         mcp=mcp,
         sandbox=sandbox,
+        memory=memory,
         on_stop=provider.aclose,
     )
 
@@ -346,6 +349,7 @@ async def running_server(
     skills: Sequence[Skill] = (),
     mcp: McpHost | None = None,
     sandbox: Sandbox | None = None,
+    memory: MemoryOptions | None = None,
 ) -> AsyncIterator[Running]:
     provider = ScriptedProvider()
     app = build_app(
@@ -357,6 +361,7 @@ async def running_server(
         skills,
         mcp,
         sandbox,
+        memory,
     )
     port = free_port()
     server = Server(app, "127.0.0.1", port)

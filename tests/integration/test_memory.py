@@ -135,7 +135,7 @@ def test_every_method_needs_the_user(repository: type) -> None:
 async def test_episodes_of_another_user(engine: AsyncEngine, episodes: Episodes) -> None:
     hers, his = await new_session(engine), await new_session(engine, BOB)
     for user in (ALICE, BOB):  # his note is the later one
-        await episodes.save_daily_note(TODAY, f"note of {user}", user_id=user)
+        await episodes.save_daily_note(TODAY, f"note of {user}", user_id=user, episodes=1)
     with pytest.raises(SessionNotFound):
         await archived(episodes, hers, user=BOB)
     assert await watermark(engine, hers) is None
@@ -156,6 +156,7 @@ async def test_episodes_of_another_user(engine: AsyncEngine, episodes: Episodes)
         note = await episodes.daily_note(TODAY, user_id=user)
         assert note
         assert note.body == f"note of {user}"
+        assert len(await episodes.list_daily_notes(user_id=user, limit=9)) == 1
     assert await episodes.daily_note(TODAY, user_id="carol") is None
 
 
@@ -264,11 +265,13 @@ async def test_two_archive_the_same_messages(engine: AsyncEngine, episodes: Epis
 
 async def test_a_daily_note_is_replaced(episodes: Episodes) -> None:
     for body in ("one", "two"):
-        await episodes.save_daily_note(TODAY, body, user_id=ALICE)
-    await episodes.save_daily_note(date(2026, 12, 25), "before", user_id=ALICE)
+        await episodes.save_daily_note(TODAY, body, user_id=ALICE, episodes=1)
+    await episodes.save_daily_note(date(2026, 12, 25), "before", user_id=ALICE, episodes=1)
     note = await episodes.daily_note(TODAY, user_id=ALICE)
     assert note
     assert (note.day, note.body) == (TODAY, "two")
+    listed = await episodes.list_daily_notes(user_id=ALICE, limit=9)
+    assert [item.day for item in listed] == [TODAY, date(2026, 12, 25)]
 
 
 # --- finding ---

@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from polaris.context.compaction import MAX_CONTEXT_TOKENS
 from polaris.observability import logs
@@ -71,6 +72,8 @@ class ApiSettings:
     context_tokens: int = 64_000
     skills_dir: Path = Path("skills")  # there may be none
     mcp_config: Path = Path("config/mcp_servers.toml")  # there may be none
+    memory: bool = True
+    timezone: ZoneInfo | None = None  # None: the one of this computer
 
 
 def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
@@ -100,7 +103,25 @@ def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
         context_tokens=_context_tokens(source.get("POLARIS_CONTEXT_TOKENS") or default_context),
         skills_dir=_skills_dir(source.get("POLARIS_SKILLS_DIR")),
         mcp_config=mcp_config_path(source),
+        memory=_on(source, "POLARIS_MEMORY"),
+        timezone=_timezone(source.get("POLARIS_TIMEZONE")),
     )
+
+
+def _on(source: Mapping[str, str], name: str) -> bool:
+    value = source.get(name) or "on"
+    if value not in ("on", "off"):
+        raise ValueError(f"{name} must be on or off")
+    return value == "on"
+
+
+def _timezone(name: str | None) -> ZoneInfo | None:
+    try:
+        return ZoneInfo(name) if name else None
+    except (KeyError, ValueError, OSError):
+        raise ValueError(
+            "POLARIS_TIMEZONE must be the name of a time zone, e.g. Asia/Shanghai"
+        ) from None
 
 
 def _skills_dir(value: str | None) -> Path:

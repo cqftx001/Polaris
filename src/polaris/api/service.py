@@ -17,11 +17,15 @@ from polaris.core.budget import Budget
 from polaris.core.events import InvocationStatus, RunStatus
 from polaris.core.journal import Journal
 from polaris.core.loop import AgentLoop
-from polaris.core.sessions import Sessions
+from polaris.core.sessions import SessionRecord, Sessions
 from polaris.core.worker import Worker
 from polaris.db import schema_problem
 from polaris.ext.mcp_host.host import McpHost
 from polaris.ext.skills import Skill, skill_index, skill_tool
+from polaris.memory.archive import HOOK_TIMEOUT_S, Archiver
+from polaris.memory.curator import Curator, MemoryOptions
+from polaris.memory.episodes import Episodes
+from polaris.memory.writing import Writer
 from polaris.model.embedding import EmbeddingGateway
 from polaris.rag.citations import Citations
 from polaris.rag.documents import DocumentRecord, Documents
@@ -61,6 +65,7 @@ class Service:
         skills: Sequence[Skill] = (),
         mcp: McpHost | None = None,
         sandbox: Sandbox | None = None,
+        memory: MemoryOptions | None = None,
     ):
         self._engine = engine
         self.broadcaster = Broadcaster()
@@ -83,7 +88,16 @@ class Service:
         self.mcp = mcp
         if mcp:
             tools.extend(mcp.tools)
-        loop = loop.with_tools(*tools, skills=skill_index(skills))
+        self.episodes = Episodes(engine)
+        self._curator: Curator | None = None
+        hooks = loop.hooks.copy()
+        if memory:
+            writer = Writer(loop.gateway)
+            archiver = Archiver(engine, self.episodes, writer, local_day=memory.local_day)
+            hooks.on_pre_compact("memory", archiver.before_compaction, timeout_s=HOOK_TIMEOUT_S)
+            self._curator = Curator(engine, archiver, writer, embeddings, memory)
+        self._curating: asyncio.Task[None] | None = None
+        loop = loop.with_tools(*tools, skills=skill_index(skills), hooks=hooks)
         self.registry = loop.registry
         self.sessions = Sessions(engine, self.journal)
         self.worker = Worker(engine, loop, journal=self.journal)
@@ -111,10 +125,12 @@ class Service:
         self._task.add_done_callback(_log_end)
         if self._ingester:
             self._ingesting = asyncio.create_task(self._ingester.run())
+        if self._curator:
+            self._curating = asyncio.create_task(self._curator.run())
 
     async def stop(self) -> None:
         self.broadcaster.close()
-        if tasks := {task for task in (self._task, self._ingesting) if task}:
+        if tasks := {t for t in (self._task, self._ingesting, self._curating) if t}:
             for task in tasks:
                 task.cancel()
             await asyncio.wait(tasks)
@@ -143,6 +159,12 @@ class Service:
         )
         self.worker.submit(run_id)  # also a run that exists already: see Sessions.start_run
         return run_id
+
+    async def close_session(self, session_id: UUID, *, user_id: str) -> SessionRecord:
+        closed = await self.sessions.close(session_id, user_id=user_id)
+        if self._curator:
+            self._curator.wake()
+        return closed
 
     def require_embeddings(self) -> None:
         if self._ingester is None:

@@ -11,7 +11,8 @@ restart or a crash. Each execution is a root span:
     decision, expiry, cancel_request    what happened while nobody was working on the run
 
 Processing an uploaded document leaves a trace of its own, with the document's id: an
-``ingest_document`` span for each attempt.
+``ingest_document`` span for each attempt. So does archiving a session outside of a run,
+with the id of the session. Daily notes, and the vectors of memories, have traces with random ids.
 
 A step or call that is only read back from the journal gets no span, but a ``replayed`` event
 in the execution that reads it. So the trace is complete even though a crash loses the spans
@@ -29,12 +30,13 @@ or send the trace id to other servers.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from opentelemetry import trace
 from opentelemetry.context import Context
@@ -463,6 +465,46 @@ def searched(
             "polaris.search.exact": exact,
         },
     )
+
+
+# --- memory ---
+
+
+@contextmanager
+def archiving(session_id: UUID) -> Iterator[None]:
+    """In the trace of the run whose context gets compacted, or else in one with the id of the
+    session."""
+    with contextlib.ExitStack() as stack:
+        if _run_id.get() is None:
+            stack.enter_context(_root(session_id, is_run=False))
+        stack.enter_context(_span("archive_session", {"polaris.session.id": str(session_id)}))
+        yield
+
+
+def archived(*, messages: int, episodes: int, plain: int) -> None:
+    """``plain``: episodes without a summary by the model."""
+    _set(
+        _current.get(),
+        {
+            "polaris.archive.messages": messages,
+            "polaris.archive.episodes": episodes,
+            "polaris.archive.plain_episodes": plain,
+        },
+    )
+
+
+@contextmanager
+def daily_note(episodes: int) -> Iterator[None]:
+    attributes: dict[str, Attribute] = {"polaris.daily_note.episodes": episodes}
+    with _root(uuid4(), is_run=False), _span("write_daily_note", attributes):
+        yield
+
+
+@contextmanager
+def memory_vectors(texts: int) -> Iterator[None]:
+    attributes: dict[str, Attribute] = {"polaris.embedding.texts": texts}
+    with _root(uuid4(), is_run=False), _span("embed_memories", attributes):
+        yield
 
 
 # --- the only code that touches spans ---

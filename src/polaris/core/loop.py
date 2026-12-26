@@ -23,7 +23,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from polaris.context.builder import Compacted, Context, Layers, RunInput
-from polaris.context.compaction import KEEP, ContextLimits, summary_request, usable_summary
+from polaris.context.compaction import KEEP, ContextLimits, summary_request, usable_text
 from polaris.context.entries import Entry
 from polaris.context.tokens import estimate_tools
 from polaris.core.budget import (
@@ -301,14 +301,26 @@ class AgentLoop:
     def registry(self) -> ToolRegistry:
         return self._executor.registry
 
-    def with_tools(self, *tools: Tool[Any], skills: str = "") -> AgentLoop:
-        """The same loop with more tools, and the index of the skills. This one stays as it is."""
+    @property
+    def gateway(self) -> ModelGateway:
+        return self._gateway
+
+    @property
+    def hooks(self) -> Hooks:
+        return self._hooks
+
+    def with_tools(
+        self, *tools: Tool[Any], skills: str = "", hooks: Hooks | None = None
+    ) -> AgentLoop:
+        """The same loop with more tools, and the index of the skills. This one stays as it is.
+
+        ``hooks`` replace its own."""
         return AgentLoop(
             self._gateway,
             ToolExecutor(self.registry.extended(tools)),
             pricing=self._pricing,
             repeats=self._repeats,
-            hooks=self._hooks,
+            hooks=hooks or self._hooks,
             limits=self._limits,
             layers=replace(self._layers, skills=skills or self._layers.skills),
             clock=self._clock,
@@ -508,11 +520,13 @@ class AgentLoop:
     ) -> Context | _Stop | None:
         """None if there is no summary: then nothing may be left out (§14.6)."""
         covered = tuple(entry.message for entry in older)
-        if await self._hooks.pre_compact(Compaction(run.run_id, covered)):
+        asked = asyncio.create_task(self._hooks.pre_compact(Compaction(run.run_id, covered)))
+        await self._wait(run, asked)  # they may call a model, which takes a while
+        if stop := run.stop_before_step():
+            return stop
+        if asked.cancelled() or asked.result():
             logger.warning("a PreCompact hook did not allow the compaction, or failed")
             return None
-        if stop := run.stop_before_step():  # the hooks may have taken a while
-            return stop
         request = summary_request(context.compacted, older, self._limits)
         with tracing.model_call(self._gateway.provider_name, self._gateway.model):
             response = await self._complete(run, request, None)
@@ -524,7 +538,9 @@ class AgentLoop:
                 return response
             self._charge(run, response, steps=0)
         text = storable(response.content).strip()
-        if response.tool_calls or not usable_summary(text, response.finish_reason, self._limits):
+        if response.tool_calls or not usable_text(
+            text, response.finish_reason, self._limits.summary_tokens
+        ):
             logger.warning("the summary cannot be used")
             return None
         made = context.cover(older, text, new_id())
@@ -616,20 +632,8 @@ class AgentLoop:
         forward: Callable[[GatewayEvent], Awaitable[None]] | None,
     ) -> ModelResponse | _Stop:
         """One model call within the limits of the run."""
-        remaining = run.budget.max_wall_seconds - run.current_usage().wall_seconds
         call = asyncio.create_task(self._gateway.complete(request, forward))
-        cancelled = asyncio.create_task(run.cancel.wait())
-        try:
-            await asyncio.wait(
-                {call, cancelled},
-                timeout=max(0.0, remaining),
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-        finally:
-            interrupted = not call.done()
-            call.cancel()
-            cancelled.cancel()
-            await asyncio.wait({call, cancelled})
+        interrupted = await self._wait(run, call)
         # Being interrupted explains any model error that arrives while shutting down.
         if interrupted and (
             call.cancelled()
@@ -645,6 +649,24 @@ class AgentLoop:
             return _Stop(RunStatus.FAILED, StopReason.MODEL_ERROR, kind)
         except IncompleteResponse:
             return _Stop(RunStatus.FAILED, StopReason.MODEL_ERROR, "incomplete_response")
+
+    async def _wait(self, run: _Run, task: asyncio.Task[Any]) -> bool:
+        """Until it is done, or the user cancels the run, or its time is up. Then the task is
+        cancelled, and this returns True."""
+        remaining = run.budget.max_wall_seconds - run.current_usage().wall_seconds
+        cancelled = asyncio.create_task(run.cancel.wait())
+        try:
+            await asyncio.wait(
+                {task, cancelled},
+                timeout=max(0.0, remaining),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            interrupted = not task.done()
+            task.cancel()
+            cancelled.cancel()
+            await asyncio.wait({task, cancelled})
+        return interrupted
 
     async def _run_tools(
         self, run: _Run, step_no: int, calls: tuple[ToolCall, ...], stop: _Stop | None

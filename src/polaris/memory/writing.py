@@ -1,0 +1,65 @@
+"""Asks the model for a text about earlier conversations: an episode or a daily note.
+
+These calls do not belong to a run, so they are not in the budget of one. The log has their
+tokens.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from polaris.context.compaction import THINKING_TOKENS, usable_text
+from polaris.core.messages import SystemMessage, UserMessage
+from polaris.core.text import storable
+from polaris.model.gateway import ModelGateway
+from polaris.model.types import ModelErrorKind, ModelProviderError, ModelRequest
+from polaris.observability import tracing
+from polaris.security.untrusted import untrusted
+
+logger = logging.getLogger(__name__)
+
+_ATTEMPTS = 2
+# The same request would fail again, however long we wait.
+_ABOUT_THE_CONTENT = {ModelErrorKind.REJECTED, ModelErrorKind.CONTEXT_TOO_LONG}
+
+
+class Writer:
+    def __init__(self, gateway: ModelGateway):
+        self._gateway = gateway
+
+    async def write(self, instructions: str, text: str, source: str, *, tokens: int) -> str | None:
+        """At most about ``tokens`` of text. None if the model cannot write about this.
+
+        Raises ModelProviderError and IncompleteResponse if it may work later.
+        """
+        request = ModelRequest(
+            [
+                SystemMessage(content=instructions),
+                UserMessage(content=untrusted(text, source)),
+            ],
+            max_output_tokens=tokens + THINKING_TOKENS,
+        )
+        for _ in range(_ATTEMPTS):
+            with tracing.model_call(self._gateway.provider_name, self._gateway.model):
+                try:
+                    response = await self._gateway.complete(request)
+                except ModelProviderError as error:
+                    tracing.model_gave_no_answer("model_error", error.kind)
+                    if error.kind not in _ABOUT_THE_CONTENT:
+                        raise
+                    logger.warning("the model does not write about a %s: %s", source, error.kind)
+                    return None
+                tracing.model_answered(
+                    usage=response.usage, finish_reason=response.finish_reason, cost_usd=None
+                )
+            logger.info(
+                "wrote about a %s with %d input and %d output tokens",
+                source,
+                response.usage.input_tokens,
+                response.usage.output_tokens,
+            )
+            written = str(storable(response.content)).strip()
+            if not response.tool_calls and usable_text(written, response.finish_reason, tokens):
+                return written
+            logger.warning("the text about a %s cannot be used", source)
+        return None

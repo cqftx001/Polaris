@@ -13,6 +13,7 @@ from polaris.core.events import RunStatus
 from polaris.core.journal import PendingApproval
 from polaris.core.sessions import SessionRecord, StoredMessage
 from polaris.ext.mcp_host.connection import ServerState
+from polaris.memory.episodes import DailyNoteSummary
 from polaris.rag.citations import Citation
 from polaris.rag.documents import DocumentRecord
 from polaris.rag.parsing import MESSAGES
@@ -130,6 +131,10 @@ class Health(DomainModel):
 
 class NoteList(DomainModel):
     notes: list[NoteSummary]  # without their text
+
+
+class DailyNoteList(DomainModel):
+    notes: list[DailyNoteSummary]  # without their text
 
 
 class DocumentProblem(DomainModel):
