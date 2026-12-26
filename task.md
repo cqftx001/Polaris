@@ -21,8 +21,8 @@
 | T1.9 | 基础 OTel trace + 结构化日志 | ✅ | claude/project-thread-pnkg1o / #11 |
 | T2.1 | 文档入库 | ✅ | claude/project-thread-pnkg1o / #12 |
 | T2.2 | Hybrid 检索 + RRF | ✅ | claude/project-thread-pnkg1o / #13 |
-| T2.3 | ContextBuilder + 压缩 + 任务账本 | 👀 | claude/project-thread-pnkg1o |
-| T2.4 | Skills | ⬜ | |
+| T2.3 | ContextBuilder + 压缩 + 任务账本 | ✅ | claude/project-thread-pnkg1o / #15 |
+| T2.4 | Skills | 👀 | claude/project-thread-pnkg1o |
 | T2.5 | MCP Host：按配置和工具清单加载多个 server | ⬜ | |
 | T2.6 | Docker 沙箱 `run_python` | ⬜ | |
 | T2.7 | `save_note` + 带引用讲解 + E1 数据集 | ⬜ | |
@@ -604,7 +604,7 @@
 - T2.7：引用用 `chunk_id`，工具的结构化结果里有。E1 要比较三种模式，并决定 rerank、每个文档的条数上限和邻近片段合并。
 - T3.4：记忆召回可以直接用 `rag/fusion.py`。
 
-## T2.3 ContextBuilder + 压缩 + 任务账本 👀
+## T2.3 ContextBuilder + 压缩 + 任务账本 ✅
 
 **步骤**
 1. `context/`：条目和位置、token 估算、账本、上下文组装、摘要请求。
