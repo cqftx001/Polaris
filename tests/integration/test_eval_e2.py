@@ -146,6 +146,8 @@ async def test_from_the_sessions_to_the_judgements(
     assert [bool(row["verdict"]) for row in read(out)] == [False, True]
     assert "l2" not in str(judge.requests)
     assert "2026-12-21" not in str(judge.requests)
+    # But what the user has said, or it would take what only a memory can know for invented.
+    assert all("I use Go." in str(request) for request in judge.requests)
 
 
 async def test_what_is_done_is_kept_when_the_quota_ends(

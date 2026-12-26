@@ -122,7 +122,7 @@ def _answers(
         return [*lines, NOT_RUN, ""]
     repeats = sorted({row["repeat"] for row in answers})
     lines += [
-        "答对：评分模型认为要点全部做到，没有用过期的说法，也没有和要点矛盾的话。"
+        "答对：评分模型认为要点全部做到，没有用过期的说法，也没有编造用户的事。"
         "要点以外的内容没有逐句核对。"
         "来源召回：答案所在的会话都有记忆给了模型，来自情景或事实都算。"
         "它不看那条记忆里有没有写到答案，所以是上限。"
@@ -133,7 +133,7 @@ def _answers(
             else "每题只跑了一次，所以看不出波动。"
         ),
         "",
-        "| 数据 | 记忆 | 题数 | 答对 | 做到的要点 | 来源召回 | 用了过期说法 | 和要点矛盾 |",
+        "| 数据 | 记忆 | 题数 | 答对 | 做到的要点 | 来源召回 | 用了过期说法 | 编造用户的事 |",
         "|---|---|---|---|---|---|---|---|",
     ]
     for split, split_name in SPLITS.items():
@@ -223,7 +223,7 @@ def _wrong(
             continue
         question = by_id[row["question"]]
         if verdict["invented"]:
-            why = "和要点矛盾"
+            why = "编造用户的事"
         elif any(verdict["outdated"]):
             why = "用了过期说法"
         elif not question["sessions"]:
