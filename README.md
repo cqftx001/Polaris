@@ -97,6 +97,32 @@ and uploaded them again. Deleting a document does not remove passages that a con
 already quoted. A run that has read passages from documents counts as having seen untrusted content: tools
 that change something outside or send data out then ask first, even if a rule allows them.
 
+### Citations
+
+When an answer uses a passage, the model writes its mark behind the statement, e.g. `[c41]`. It can
+make marks up, so the server checks each one against the passages that `search_documents` has really
+returned in this conversation. `citations` in `GET /v1/runs/{id}`, and in each message of
+`GET /v1/sessions/{id}/messages`, lists them once each:
+
+- `valid`: with the document, headings, page and the beginning of the passage. Also after the
+  document was deleted.
+- `unknown`: no such passage was shown before this answer. Do not trust that statement.
+- `gone`: it was shown before Polaris kept what is needed to say more.
+
+This says where a statement is from, not that the passage supports it. The answer itself is not
+changed. Marks in code do not count, and only the first 200 different ones are checked.
+
+## Notes
+
+Ask Polaris to save something, and it writes a note (the `save_note` tool). It does not ask first,
+because the note stays with you; a rule can change that.
+
+```bash
+curl -s $API/notes -H "$AUTH"              # newest first, without their text
+curl -s $API/notes/$ID -H "$AUTH"
+curl -s -X DELETE $API/notes/$ID -H "$AUTH"
+```
+
 ## Skills
 
 A skill is a folder in `skills/` (or `POLARIS_SKILLS_DIR`) with a `SKILL.md`: instructions for one
