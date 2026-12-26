@@ -51,7 +51,7 @@ metadata = MetaData(
 
 
 # The newest migration, which this code needs. A test compares it with migrations/.
-SCHEMA_REVISION = "0006"
+SCHEMA_REVISION = "0007"
 
 
 def create_engine(database_url: str) -> AsyncEngine:
@@ -329,4 +329,20 @@ chunks = Table(
         postgresql_using="hnsw",
         postgresql_ops={"embedding": "vector_cosine_ops"},
     ),
+)
+
+# What the user asked to keep (T2.7).
+notes = Table(
+    "notes",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("user_id", Text, nullable=False),
+    # The invocation that saved it, which may run again after a crash. No foreign key: the
+    # note stays when its session is deleted.
+    Column("idempotency_key", Uuid, nullable=False),
+    Column("title", Text, nullable=False),
+    Column("body", Text, nullable=False),
+    _timestamp("created_at"),
+    UniqueConstraint("user_id", "idempotency_key"),
+    Index(None, "user_id", "created_at"),
 )

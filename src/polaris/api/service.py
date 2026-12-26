@@ -23,11 +23,13 @@ from polaris.db import schema_problem
 from polaris.ext.mcp_host.host import McpHost
 from polaris.ext.skills import Skill, skill_index, skill_tool
 from polaris.model.embedding import EmbeddingGateway
+from polaris.rag.citations import Citations
 from polaris.rag.documents import DocumentRecord, Documents
 from polaris.rag.ingest import Ingester
 from polaris.rag.parsing import detect
 from polaris.rag.retrieve import Retriever
 from polaris.security.rules import Rules
+from polaris.tools.notes import Notes, note_tool
 from polaris.tools.registry import Tool
 from polaris.tools.results import ToolResults, read_tool
 from polaris.tools.sandbox import Sandbox, sandbox_tool
@@ -66,7 +68,13 @@ class Service:
         self.rules = Rules(engine)
         self.retriever = Retriever(engine, embeddings)
         self.skills = tuple(skills)
-        tools: list[Tool[Any]] = [search_tool(self.retriever), read_tool(ToolResults(engine))]
+        self.citations = Citations(engine)
+        self.notes = Notes(engine)
+        tools: list[Tool[Any]] = [
+            search_tool(self.retriever),
+            read_tool(ToolResults(engine)),
+            note_tool(self.notes),
+        ]
         if skills:
             tools.append(skill_tool(skills))
         if sandbox:

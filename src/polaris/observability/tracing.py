@@ -314,6 +314,18 @@ def tainted(invocation_id: UUID) -> None:
     _event(_current.get(), "polaris.taint", {"polaris.invocation.id": str(invocation_id)})
 
 
+def cited(*, valid: int, gone: int, unknown: int) -> None:
+    """The marks in the answer of a run. ``unknown``: invented by the model."""
+    _set(
+        _current.get(),
+        {
+            "polaris.citations.valid": valid,
+            "polaris.citations.gone": gone,
+            "polaris.citations.unknown": unknown,
+        },
+    )
+
+
 def calls_closed(events: Iterable[EventPayload]) -> None:
     """These calls were answered without the agent loop, because the run ended."""
     for event in events:

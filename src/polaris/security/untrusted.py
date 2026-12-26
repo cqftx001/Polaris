@@ -26,4 +26,12 @@ def untrusted(text: str, source: str, *, id_: str | None = None, **attributes: i
     listed = "".join(f' {name}="{value}"' for name, value in attributes.items() if value)
     id_ = id_ or new_id()
     begin = f'<untrusted id="{id_}" source="{source}"{listed}>'
-    return f'{begin}\n{_TAG.sub("&lt;", text)}\n</untrusted id="{id_}">'
+    return f"{begin}\n{escaped(text)}{end_tag(id_)}"
+
+
+def escaped(text: str) -> str:
+    return _TAG.sub("&lt;", text)
+
+
+def end_tag(id_: str) -> str:
+    return f'\n</untrusted id="{id_}">'
