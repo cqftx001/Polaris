@@ -215,8 +215,9 @@ Other MCP clients can use it too. For Claude Code, put this into the `.mcp.json`
 }
 ```
 
-Both variables must be set where you start Claude Code. Such a client does not say whose data it is, so `STUDY_DEFAULT_USER` does. It does not say either
-which calls belong together, so there each call of `record_review` counts.
+Both variables must be set where you start Claude Code. Such a client does not say whose data it
+is, so `STUDY_DEFAULT_USER` does. It does not say either which calls belong together, so there each
+call of `record_review` counts.
 
 Its tests: `make study-check study-test`.
 
