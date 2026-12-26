@@ -182,8 +182,8 @@ What it costs: one call to the model for each archived part of up to about 20,00
 for each daily note. A short conversation took about 700 tokens in and 500 out, its note 500 and
 1,100. They are sent to the provider that answers, are not in the budget of a run, and the log has
 their tokens. At the first start, all earlier conversations are archived too. If the model refuses a
-conversation, only your questions are kept. Runs it had already refused are left out. `POLARIS_MEMORY=off` turns all of this off. If there are
-embeddings, the summaries are sent there as well.
+conversation, only your questions are kept. Runs it had already refused are left out. If there are
+embeddings, the summaries are sent there as well. `POLARIS_MEMORY=off` turns all of this off.
 
 ## Skills
 
