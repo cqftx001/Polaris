@@ -141,3 +141,16 @@ async def test_a_run_goes_on_without_the_server(start: Any, tmp_path: Path) -> N
             await asyncio.sleep(0.02)
         await api.wait(await api.ask("mcp write"), "succeeded")
         assert "not available at the moment" in await result(running)
+
+
+async def test_an_approved_call_runs_once(start: Any, tmp_path: Path) -> None:
+    async with start(server(write=EXTERNAL)) as running:
+        api = running.api
+        run_id = await api.ask("mcp write")
+        run = await api.wait(run_id, "paused")
+        assert not (tmp_path / "written").exists()
+        [asked] = run["needs_approval"]
+        path = f"/v1/runs/{run_id}/invocations/{asked['invocation_id']}/approval"
+        await api.call("POST", path, 202, json={"decision": "approve"})
+        await api.wait(run_id, "succeeded")
+    assert (tmp_path / "written").read_text() == "x\n"

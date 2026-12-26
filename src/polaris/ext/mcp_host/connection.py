@@ -30,7 +30,10 @@ ANSWER_WITHIN_S = 60.0  # to say hello and list the tools; ``uvx`` may have to d
 MAX_PAGES = 20
 MAX_TOOLS = 500
 _BACKOFF_S = (1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0)
-_STABLE_S = 60.0  # after this long, a crash counts as the first one again
+_STABLE_S = 60.0  # after being ready for this long, a crash counts as the first one again
+
+_now = time.monotonic
+_sleep = anyio.sleep
 
 
 class ServerState(StrEnum):
@@ -141,6 +144,7 @@ class Connection:
         self._changed: frozenset[str] = frozenset()
         self._scope: anyio.CancelScope | None = None  # needs a running event loop
         self._stopped = False
+        self._ready_since: float | None = None
 
     @property
     def state(self) -> ServerState:
@@ -162,7 +166,7 @@ class Connection:
         with anyio.CancelScope() as self._scope:
             failures = 0
             while not self._stopped:
-                began = time.monotonic()
+                self._ready_since = None
                 try:
                     await self._serve()
                     logger.warning("MCP server %s stopped", self.name)
@@ -171,9 +175,9 @@ class Connection:
                 finally:
                     self._lost()
                     self.settled.set()
-                if time.monotonic() - began > _STABLE_S:
+                if self._ready_since is not None and _now() - self._ready_since > _STABLE_S:
                     failures = 0
-                await anyio.sleep(_BACKOFF_S[min(failures, len(_BACKOFF_S) - 1)])
+                await _sleep(_BACKOFF_S[min(failures, len(_BACKOFF_S) - 1)])
                 failures += 1
 
     async def _serve(self) -> None:
@@ -191,6 +195,7 @@ class Connection:
             self._changed = self._compare(listed)
             if not ended.is_set():
                 self._session = session
+                self._ready_since = _now()
                 logger.info("MCP server %s is ready", self.name)
             self.settled.set()
             await ended.wait()

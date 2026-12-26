@@ -20,6 +20,7 @@ from polaris.ext.mcp_host.config import (
     SchemaArgs,
     ServerConfig,
     ToolConfig,
+    check_declared,
     full_name,
     load_config,
     load_lock,
@@ -70,8 +71,8 @@ class McpHost:
                     "run `make mcp-lock`",
                     name,
                 )
-            for tool in server.tools.keys() - known.keys():
-                logger.warning("MCP server %s: configured tool %s is not locked", name, tool)
+            else:
+                check_declared(name, server, known)
             for tool, locked in sorted(known.items()):
                 declared = server.tools.get(tool, ToolConfig())
                 self._tools[declared.audience].append(

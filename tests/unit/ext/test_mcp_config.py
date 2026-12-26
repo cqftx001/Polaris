@@ -83,6 +83,14 @@ def test_the_lock_file_has_a_stable_text(tmp_path: Path) -> None:
     assert load_lock(tmp_path / "missing") == {}
 
 
+def test_text_hidden_in_characters_without_a_shape_is_escaped() -> None:
+    """Variation selectors can encode any bytes, and fillers look like nothing."""
+    hidden = "\ufe00\ufe0f\U000e0100\U000e01ef\u3164\u115f\u2800\u034f\u180b\uffa0"
+    text = dump_lock({"a": {"t": LockedTool(description=hidden, input_schema=OBJECT)}})
+    assert text.isascii()
+    assert json.loads(text)["servers"]["a"]["t"]["description"] == hidden
+
+
 def test_a_reader_of_the_lock_file_sees_hidden_characters(tmp_path: Path) -> None:
     hidden = "搜索\u200b\u202e\U000e0041\u00a0é"
     text = dump_lock({"a": {"t": LockedTool(description=hidden, input_schema=OBJECT)}})

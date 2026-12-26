@@ -23,6 +23,7 @@ from polaris.ext.mcp_host.config import (
     ServerConfig,
     ToolConfig,
     canonical,
+    check_declared,
     check_tool,
     dump_lock,
     full_name,
@@ -52,6 +53,7 @@ async def update(path: Path, names: Sequence[str] = ()) -> None:
             tools = await read_tools(name, config[name])
         except Exception as error:
             raise ValueError(f"server {name} did not answer ({type(error).__name__})") from error
+        check_declared(name, config[name], tools)
         after[name] = {}
         for tool_name, tool in sorted(tools.items()):
             entry = locked(tool)
@@ -60,8 +62,6 @@ async def update(path: Path, names: Sequence[str] = ()) -> None:
             _show(name, tool, before.get(name, {}).get(tool_name), config[name])
         for gone in sorted(before.get(name, {}).keys() - tools.keys()):
             print(f"{full_name(name, gone)}: gone")
-        for missing in sorted(config[name].tools.keys() - tools.keys()):
-            print(f"{full_name(name, missing)}: in {path}, but the server has no such tool")
     text = dump_lock(after)
     lock_path.write_text(text, "utf-8")
     if (count := sum(map(len, after.values()))) > MANY_TOOLS:

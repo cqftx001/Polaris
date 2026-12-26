@@ -15,7 +15,7 @@ import json
 import re
 import tomllib
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from itertools import islice
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -37,6 +37,12 @@ MANY_TOOLS = 30
 SERVER_NAME = r"[a-z0-9]+(?:[_-][a-z0-9]+)*"
 _ENV_NAME = r"^[A-Za-z_][A-Za-z0-9_]*$"
 _MAX_ERRORS = 5
+# Marks and letters without a shape, which Unicode mostly lists as "default ignorable".
+# Variation selectors, for one, can encode whole sentences.
+_BLANK = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0"
+    "\U000e0000-\U000e0fff]"
+)
 
 
 def full_name(server: str, tool: str) -> str:
@@ -132,7 +138,8 @@ def dump_lock(lock: Lock) -> str:
 
 def visible(char: str) -> str:
     """The character itself, or its JSON escape if it is invisible or changes the direction."""
-    hidden = unicodedata.category(char) in {"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp", "Zs"}
+    category = unicodedata.category(char)
+    hidden = category in {"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp", "Zs"} or _BLANK.match(char)
     return json.dumps(char)[1:-1] if hidden else char
 
 
@@ -162,6 +169,17 @@ def check_tool(server: str, name: str, tool: LockedTool) -> None:
         raise ValueError(f"{known_as}: {error}") from None
     except Exception as error:  # from the validator, e.g. RecursionError
         raise ValueError(f"{known_as}: unusable schema ({type(error).__name__})") from None
+
+
+def check_declared(server: str, config: ServerConfig, tools: Collection[str]) -> None:
+    """Raises ValueError if something is declared about a tool that does not exist.
+
+    With a typo in its name, the real tool would get the defaults. Then the model could call a
+    tool that is only for programs.
+    """
+    if missing := sorted(config.tools.keys() - set(tools)):
+        names = ", ".join(full_name(server, name) for name in missing)
+        raise ValueError(f"configured, but the server has no such tool: {names}")
 
 
 def canonical(tool: LockedTool) -> str:

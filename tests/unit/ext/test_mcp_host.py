@@ -20,6 +20,7 @@ from polaris.ext.mcp_host import connection, host, lock
 from polaris.ext.mcp_host.config import LockedTool, dump_lock, load_lock
 from polaris.ext.mcp_host.connection import ServerState
 from polaris.ext.mcp_host.host import McpHost, load_host
+from polaris.observability import tracing
 from polaris.tools.executor import ToolExecutor
 from polaris.tools.registry import ToolContext, ToolRegistry
 
@@ -131,11 +132,16 @@ async def test_tools_for_programs_are_not_for_the_model(setup: Setup) -> None:
     assert setup.read("graded") == []
 
 
-async def test_the_server_learns_only_what_the_configuration_says(setup: Setup) -> None:
+async def test_the_server_learns_only_what_the_configuration_says(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
     await setup.lock(server("friend", "send_identity = true\n") + server("other"))
+    provider = tracing.create_provider()
+    monkeypatch.setattr(tracing, "_tracer", provider.get_tracer("polaris"))
     async with setup.running() as running:
-        friend = await call(running, "mcp__friend__about")
-        other = await call(running, "mcp__other__about")
+        with tracing.execution(CTX.run_id, epoch=1, crashes=0):
+            friend = await call(running, "mcp__friend__about")
+            other = await call(running, "mcp__other__about")
     assert isinstance(friend.data, dict) and isinstance(other.data, dict)
     meta = friend.data["meta"]
     assert isinstance(meta, dict)
@@ -368,12 +374,11 @@ async def test_a_hostile_server_hurts_only_itself(
 async def test_locking_shows_what_the_server_claims(
     setup: Setup, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    await setup.lock(server(write="retry_safe = true\n", ghost=READ))
+    await setup.lock(server(write="retry_safe = true\n"))
     out = capsys.readouterr().out
     assert "mcp__test__write: new" in out
     assert "'read_only_hint': True} (has no effect)" in out
     assert "side_effect=not declared, so external" in out
-    assert "mcp__test__ghost: in" in out
     (setup.path / "description").write_text("Another.")
     await lock.update(setup.config, ["test"])
     out = capsys.readouterr().out
@@ -388,6 +393,13 @@ async def test_a_failed_locking_changes_nothing(setup: Setup) -> None:
         with pytest.raises(ValueError, match="bad"):
             await lock.update(setup.config)
         assert (setup.path / "mcp_tools.lock").read_text() == before
+    # A typo here could give a tool for programs to the model.
+    setup.config.write_text(server(grad='audience = "program"\n'))
+    with pytest.raises(ValueError, match="mcp__test__grad"):
+        load_host(setup.config)
+    with pytest.raises(ValueError, match="mcp__test__grad"):
+        await lock.update(setup.config)
+    setup.config.write_text(server())
     with pytest.raises(ValueError, match="nobody"):
         await lock.update(setup.config, ["nobody"])
 
@@ -401,3 +413,32 @@ async def test_logs_have_no_content(setup: Setup, caplog: pytest.LogCaptureFixtu
     assert "MCP server test, tool echo: ok" in caplog.text
     assert "MCP server test, tool write: error" in caplog.text
     assert "PRIVATE" not in caplog.text
+
+
+async def test_the_pause_before_a_restart_grows(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also if each attempt takes longer than it takes to count as stable."""
+    await setup.lock(server())
+    pauses: list[float] = []
+    clock = [0.0]
+
+    async def slow_failure(self: connection.Connection) -> None:
+        clock[0] += 100
+        if len(pauses) == 4:  # this time it was ready for long
+            self._ready_since = clock[0] - 100
+        raise OSError
+
+    async def sleep(seconds: float) -> None:
+        pauses.append(seconds)
+        if len(pauses) == 6:
+            only.stop()
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(connection, "_BACKOFF_S", (1.0, 2.0, 4.0))
+    monkeypatch.setattr(connection.Connection, "_serve", slow_failure)
+    monkeypatch.setattr(connection, "_now", lambda: clock[0])
+    monkeypatch.setattr(connection, "_sleep", sleep)
+    [only] = load_host(setup.config)._connections.values()
+    await only.run()
+    assert pauses == [1, 2, 4, 4, 1, 2]

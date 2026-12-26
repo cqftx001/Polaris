@@ -166,7 +166,8 @@ Before you add a server, keep in mind:
 
 - It runs as you, so it can read your files. It does not get Polaris's keys or its database
   address, only `PATH`, `HOME` and the like, and what `env` names. Only add servers you trust.
-- `mcp-server-fetch`, which is configured already, can also open addresses inside your own
+- `mcp-server-fetch` is configured already, but it is only started once `config/mcp_tools.lock`
+  has its tools: run `make mcp-lock`, which downloads it. It can also open addresses inside your own
   network, such as a router's page. So it asks before each call, unless you set a rule.
 - What a server prints to stderr is only shown by `make mcp-lock`.
 
