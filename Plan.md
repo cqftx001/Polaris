@@ -170,7 +170,7 @@ flowchart LR
 ### 4.4 两套状态怎么不打架
 
 1. LangGraph 用 PostgreSQL checkpointer 保存工作流阶段状态（计划、子任务列表、各子任务结果引用、轮次）。
-2. 节点调用 Harness 时，run_id = `UUIDv5(POLARIS_NS, thread_id:node:subtask_id:attempt)`，是确定的（细则见 §14.1）。
+2. 节点调用 Harness 时，run_id 由 thread_id、node、subtask_id 和 attempt 算出，是确定的（细则见 §14.1）。
 3. Harness 提供 `get_or_start_run(run_id, input)`：run 已成功就直接返回结果；在跑就等待；失败按策略重试或返回失败结果；不存在才新建。
 4. LangGraph 恢复后节点从头重跑，但重跑时拿到的是同一个 run_id，所以已完成的子任务不会重复调用模型或工具。
 5. 节点内部不直接做副作用，副作用都在 Harness 的工具里，受 Harness 的执行日志和幂等键保护。程序节点调用工具（包括 MCP 工具，如 `update_mastery` 调 `mcp__study__record_attempt`）也走 Harness：包成一个只有一次工具调用、不调用真实模型的程序 run，同样过权限检查、写执行日志、能崩溃恢复（§14.8）。例外只有无副作用的沙箱验证（`verify` 节点），可以直接调用。
@@ -292,7 +292,7 @@ memory_facts(id, user_id, kind, content, source_episode_ids,
              version, superseded_by, tsv, embedding, created_at, confirmed_at, deleted_at)
 memory_tombstones(id, user_id, fact_id, content_norm_hash, embedding, deleted_at)   -- §14.3
 notes(id, user_id, idempotency_key UNIQUE, title, body, created_at)
--- LangGraph checkpointer 自带的表，由其迁移脚本创建
+-- LangGraph checkpointer 自带的表（checkpoints 等 4 张），由我们的迁移 0012 创建，结构和它的 setup() 相同
 -- study schema（study MCP server 自己的迁移，和底座表之间不建外键，v3.2）
 study.knowledge_items(user_id, knowledge_id, title, source_ref, created_at)   -- PK(user_id, knowledge_id)，v3.3
 study.mastery_events(user_id, event_id, knowledge_id, source, score, payload_hash, result_json, created_at)
@@ -331,6 +331,8 @@ eval_runs(...)  eval_results(...)
 > - **污点**：`episodes`、`memory_facts` 增加 `tainted`，来源不明算有污点。§14.4 的"召回内容按不可信处理"改为：文字总是标成不可信，但只有召回了带污点的记忆，run 才带污点，否则每个 run 都会让白名单失效。用户可以在对话之外确认一条事实，去掉它的污点。
 > - **忘记**：`episodes` 增加 `hidden_at`、`rewrite_due`。忘掉一条事实时，它的来源情景、含有相同词语或意思相近的情景立刻不再召回，由后台任务去掉相关内容重写后才恢复；模型不肯写就一直不用。当天的笔记一起删除重写。新的情景先做同样的检查，再提炼事实和写笔记。
 > - **工具**：`forget` 在有污点的 run 里需要批准，为此工具增加了 `asks_if_tainted`；`remember` 不需要，但存下的事实带污点。`tool_invocations` 增加 `created_at`，崩溃后重做的调用不会推翻用户后来的决定。
+
+> 修订（T4.1，2026-12-26）：`runs` 增加 `profile`，默认 `chat`。LangGraph 的 4 张表由迁移 0012 创建，服务启动时不调用 `setup()`：用户仍然只需要 `make migrate`，也不用在启动时给建表权限。有测试比较两者的结构，升级这个包后如果需要新的表结构，测试会失败，再补一个迁移。还有没结束的工作流 run 时，不能回退到 0011：旧代码不认识 `profile`，会给它们全部工具。这些表里没有用户 id，对外提供工作流接口时要另外检查 thread 属于谁（T4.2）。
 
 ## 8. 评测（4 类）
 
@@ -505,7 +507,7 @@ English:
 
 ### 14.1 确定性 run_id 与幂等
 
-- **生成**：`run_id = UUIDv5(POLARIS_NS, f"{thread_id}:{node}:{subtask_id}:{attempt}")`。`POLARIS_NS` 是写死在代码里的固定 UUID。选 UUIDv5 而不是裸 SHA-256，是因为它能直接存进 PostgreSQL 的 UUID 主键。
+- **生成**：`run_id = UUIDv5(POLARIS_NS, json([thread_id, node, subtask_id, attempt, call]))`，`call` 只有程序 run 才有（§14.8）。用 JSON 而不是冒号拼接，否则 `a:b` + `c` 和 `a` + `b:c` 会得到同一个 id（T4.1 修订）。`POLARIS_NS` 是写死在代码里的固定 UUID。选 UUIDv5 而不是裸 SHA-256，是因为它能直接存进 PostgreSQL 的 UUID 主键。
 - **input_hash**：对 run 输入做规范化 JSON（键排序、无多余空白、UTF-8），取 SHA-256，存入 `runs.input_hash`。
 - **原子创建**：`INSERT INTO runs(...) VALUES(...) ON CONFLICT (id) DO NOTHING RETURNING id`。插入成功说明是新 run；没有返回行说明已存在，再 `SELECT` 读出。
 - **校验**：已存在的 run 若 `input_hash` 不同，抛 `IdempotencyConflict`，节点失败，不覆盖原 run。这能发现"同一个 id 对应了不同输入"的 bug。
@@ -612,11 +614,14 @@ Worker 启动时按以下顺序处理：
 | run 为 NEEDS_ATTENTION（不可安全重试且结果不明） | 工作流停在该节点，等用户处理 |
 | run 为 CANCELLED | 工作流以 `ABORTED` 结束 |
 
-- **重试**：程序 run 的 `run_id = UUIDv5(POLARIS_NS, f"{thread_id}:{node}:{item_id}:{attempt}:call{n}")`，`n` 是第几次调用，存在 LangGraph 状态里，和 `attempt` 一样先持久化再调用。
-  - 崩溃恢复时 `n` 不变，还是同一个 run。
-  - 重试时 `n + 1`，新建一个 run。必须换 run_id，因为 §14.1 规定结束的 run 不会重跑，沿用旧 id 只会一直拿到上次的错误。
-  - 换了 run_id，`invocation_id` 也会变。所以会被程序节点自动重试的写工具，必须用参数里的稳定键（如 `event_id`）去重，不能靠 `_meta`。
-  - 最多调用 3 次，间隔 10 秒和 60 秒，留出 server 重启的时间。仍然失败就用 `interrupt` 停下，告诉用户哪条成绩没记上，由用户选择重试或跳过。参数和 `event_id` 都在工作流状态里，不会丢；选择跳过时，最后以 `COMPLETED_WITH_SKIPS` 结束。
+- **重试**（T4.1 修订）：程序 run 的 id 里多一个 `call`，表示第几次调用。
+  - `call` 不用存进 LangGraph 状态：节点重跑时从第 1 次开始读，前几次的结果都在执行日志里，读到还没做的那次才真正调用。间隔从上次调用结束时算起，重跑不会重新等。
+  - 每次重试都是新的 run。必须换 run_id，因为 §14.1 规定结束的 run 不会重跑，沿用旧 id 只会一直拿到上次的错误。
+  - 换了 run_id，`invocation_id` 也会变。所以会被程序节点自动重试的写工具，必须用参数里的稳定键（如 `event_id`）去重，不能靠 `_meta`。`retry_safe` 说的是同一个 `invocation_id` 重做没有问题，在这里不够：写工具只有在节点声明参数里有这样的键（`has_key=True`）时才自动重试，否则只调用一次。前一次调用带来的污点传给下一次。
+  - 程序 run 用固定的小预算（1 次工具调用），用量计入工作流，但不会因为工作流的预算用完而不做：否则做完的结果会存不下来。
+  - 最多调用 3 次，间隔 10 秒和 60 秒，留出 server 重启的时间。没有副作用的工具不声明 `retry_safe` 也可以重试。仍然失败就返回"暂时失败"，由图里的节点用 `interrupt` 停下，告诉用户哪条成绩没记上，由用户选择重试（`attempt + 1`）或跳过。参数和 `event_id` 都在工作流状态里，不会丢；选择跳过时，最后以 `COMPLETED_WITH_SKIPS` 结束。
+- **向用户提问**：LangGraph 重跑节点时按顺序返回以前的回答，不管问的是什么。run 批准后节点重跑，批准那一问不再出现，它的回答就会被当成下一问的。所以每个回答都带上它回答的是哪一问，对不上的跳过（`workflow/runs.py` 的 `ask`）。同一个 thread 里每一问的名字必须不同：同时有两问同名时恢复会报错，先后两问同名则分不出来，要由节点把 item 和 attempt 写进名字。
+- **漏掉的唤醒**：用户可能在图存下提问之前就已经批准，之后没有事件再来唤醒它。所以运行图的一方在每次停下后和服务启动时，都要用 `Runs.decided` 对照执行日志，把已经处理完的提问直接恢复（T4.2 接上）。
 - **只给程序用的工具**：`mcp_servers.toml` 里 `audience = "program"` 的工具不放进模型所用执行器的注册表（用 `ToolRegistry.subset`），只从列表里隐藏是不够的，模型可能猜到名字直接调用。T2.5 就要实现，不等 T4.1。`record_attempt` 属于这一类，否则模型可以在对话里自己编一个分数写进去。
 
 ## 15. 扩展边界和插件接入（v3.3）

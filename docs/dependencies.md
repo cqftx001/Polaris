@@ -39,7 +39,9 @@ Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.
 
 **langgraph-checkpoint-postgres 3.3.0**
 - `from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver`; `async with AsyncPostgresSaver.from_conn_string(url) as saver: await saver.setup()`.
-- `setup()` creates the checkpoint tables. The PyPI page says to call it the first time; calling it again is harmless (checked by running the test repeatedly).
+- `setup()` creates the checkpoint tables. Polaris does not call it: migration 0012 makes the same ones, and `test_langgraph_finds_the_tables_it_would_make` fails if a new version of the package wants something else.
+- By default the saver restores any class that a checkpoint names, with a warning. `workflow/graph.py` passes `JsonPlusSerializer(allowed_msgpack_modules=...)` with the few that a state may hold.
+- A node that runs again gets its earlier `interrupt` answers by position, whatever it asks now. `workflow/runs.py::ask` therefore checks what an answer is about. Several open interrupts are answered with `Command(resume={interrupt_id: value})`; those left out are asked again.
 - It uses psycopg 3, not asyncpg. When creating a connection by hand, the page requires `autocommit=True` and `row_factory=dict_row`. `from_conn_string` handles this.
 - The URL must be a plain `postgresql://...` URL (see `Settings.libpq_database_url`).
 - A graph interrupted with one saver instance resumes with a new one: `tests/integration/test_postgres_contract.py::test_checkpointer_survives_a_new_saver_instance`.

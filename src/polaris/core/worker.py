@@ -24,6 +24,7 @@ import asyncio
 import logging
 import time
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any, Protocol
@@ -38,9 +39,11 @@ from polaris.core.events import RunStatus
 from polaris.core.ids import invocation_id
 from polaris.core.journal import Journal, JournalError, RunNotFound, RunRecord, StaleWorker
 from polaris.core.loop import AgentLoop, Progress, StopReason
+from polaris.core.profiles import CHAT, Profile
 from polaris.db import worker_state
 from polaris.observability import logs, tracing
 from polaris.rag.citations import Citations
+from polaris.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -100,14 +103,17 @@ class Worker:
         takeover_delay_s: float | None = None,
         scan_s: float = 10.0,
         recall: Recall | None = None,
+        profiles: Mapping[str, Profile] | None = None,
     ):
         """``takeover_delay_s``: only for callers that know the last worker is dead. ``recall``:
-        looks into the memory for the question of a run."""
+        looks into the memory for the question of a run. ``loop`` is for the conversations,
+        ``profiles`` are for the runs that workflows start."""
         self.journal = journal or Journal(engine)
         self.ready = asyncio.Event()  # set while this is the only worker
         self._engine = engine
         self._citations = Citations(engine)
         self._loop = loop
+        self._profiles: dict[str, Profile] = {**(profiles or {}), CHAT: lambda given: loop}
         self._concurrency = concurrency
         self._max_resumes = max_resumes
         self._retry_delay_s = retry_delay_s
@@ -286,20 +292,28 @@ class Worker:
         run = await self.journal.get_run(run_id, user_id=None)
         if run.cancel_requested:
             cancel.set()
+        if (profile := self._profiles.get(run.profile)) is None:
+            # Not with another one instead: it could have tools that this run must not have.
+            reason = f"{StopReason.UNKNOWN_PROFILE}:{run.profile}"
+            status = await self.journal.abandon_run(run_id, reason, epoch=epoch)
+            tracing.stopped(status, StopReason.UNKNOWN_PROFILE, None)
+            logger.error("there is no profile %r, so the run is now %s", run.profile, status)
+            return
         progress = await self.journal.progress(run_id)
         resumed = crashes > 0 or bool(progress.responses) or progress.partial_text
         tracing.loaded(resumed=resumed, replayed_steps=len(progress.responses), tainted=run.tainted)
-        self._trace_replay(run_id, progress)
-        logger.info("run %s", "resumed" if resumed else "started")
         given = await self.journal.run_input(run_id)
+        loop = profile(given)
+        self._trace_replay(run_id, progress, loop.registry)
+        logger.info("run %s", "resumed" if resumed else "started")
         if given.memory is None and not progress.responses:
             given = await self._remind(run, given, epoch)
-        outcome = await self._loop.run(
+        outcome = await loop.run(
             run_id,
             given,
             user_id=run.user_id,
             budget=run.budget,
-            emit=self.journal.sink(run_id, self._loop.registry, epoch=epoch),
+            emit=self.journal.sink(run_id, loop.registry, epoch=epoch),
             cancel=cancel,
             progress=progress,
         )
@@ -346,12 +360,12 @@ class Worker:
             count = Counter(citation.status.value for citation in citations)
             tracing.cited(valid=count["valid"], gone=count["gone"], unknown=count["unknown"])
 
-    def _trace_replay(self, run_id: UUID, progress: Progress) -> None:
+    def _trace_replay(self, run_id: UUID, progress: Progress, tools: ToolRegistry) -> None:
         for response in progress.responses:
             tracing.replayed_step(response.step_no, response.usage, response.finish_reason)
             for index, call in enumerate(response.tool_calls):
                 known = progress.calls[response.step_no, index]
-                tool = self._loop.registry.get(call.name)
+                tool = tools.get(call.name)
                 tracing.replayed_call(
                     tool.name if tool else None,
                     response.step_no,

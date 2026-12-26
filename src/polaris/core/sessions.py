@@ -23,6 +23,7 @@ from polaris.core.budget import Budget
 from polaris.core.events import RunStatus
 from polaris.core.journal import IdempotencyConflict, Journal, content_hash, insert_run
 from polaris.core.messages import Message, UserMessage
+from polaris.core.profiles import CHAT
 from polaris.core.text import storable
 from polaris.db import messages, runs, sessions
 
@@ -201,6 +202,7 @@ class Sessions:
                 user_id=user_id,
                 budget=budget,
                 session_id=session_id,
+                profile=CHAT,
                 tainted=(await conn.execute(tainted)).scalar_one(),
             )
             added = await conn.execute(

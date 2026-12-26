@@ -132,6 +132,12 @@ class Hooks:
         other._stop = list(self._stop)
         return other
 
+    def for_tools(self) -> Hooks:
+        """Only those about tool calls, for a run in which no model decides."""
+        other = self.copy()
+        other._pre_compact, other._stop = [], []
+        return other
+
     def on_pre_tool_use(
         self, name: str, handler: PreToolUse, *, timeout_s: float = DEFAULT_TIMEOUT_S
     ) -> None:

@@ -140,6 +140,7 @@ class StopReason(StrEnum):
     APPROVAL_NEEDED = "approval_needed"  # detail: the tool name. The run is PAUSED
     # Set by the worker: the run kept failing without getting any further.
     RECOVERY_FAILED = "recovery_failed"
+    UNKNOWN_PROFILE = "unknown_profile"  # detail: its name
 
 
 _ABOUT_A_TOOL = {

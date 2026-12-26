@@ -60,7 +60,9 @@ What a client of the event stream has to do:
 - On `waiting`, ask the user. For `"action": "decide"`, `GET /v1/runs/{id}` lists the tool
   calls in `needs_decision`, and
   `POST /v1/runs/{id}/invocations/{invocation_id}/decision` takes
-  `{"decision": "succeeded" | "failed" | "retry"}`. For `"action": "approve"`, the event
+  `{"decision": "succeeded" | "failed" | "retry", "retries": N}` with the `retries` listed there
+  (0 if you leave it out, so a client has to send it to decide about a call that it has retried).
+  A request that arrives twice then counts once: the second gets a 409. For `"action": "approve"`, the event
   itself lists the calls in `approvals`, with their arguments, the reason and the expiry, and
   `POST /v1/runs/{id}/invocations/{invocation_id}/approval` takes
   `{"decision": "approve" | "deny", "note": "..."}`.
@@ -378,6 +380,19 @@ data out once the conversation has read untrusted content, such as a web page: t
 may be what caused the call. An approval counts for one call with exactly the arguments shown.
 Without an answer within `POLARIS_APPROVAL_HOURS` (24 by default) the call is denied and the
 run goes on.
+
+## Workflows
+
+`src/polaris/workflow` is the base for tasks with several stages. There is no workflow for users yet.
+LangGraph decides what comes next and stores the state in PostgreSQL. The work itself is done by
+runs, with the same permissions, budgets and recovery as a conversation:
+
+- `Runs.run(...)` has a model work on a subtask, with a profile that says which tools it has.
+- `Runs.call_tool(...)` calls one tool without a model, for example to store a result.
+
+A node names a run by its place in the workflow. If it runs again after a crash, it gets the same
+run, so results that are stored are not worked out again. If a run waits for an approval, so does
+the workflow.
 
 ## Long conversations
 
