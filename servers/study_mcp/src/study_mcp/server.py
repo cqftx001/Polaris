@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import math
 import os
 import re
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4, uuid5
 
@@ -21,6 +22,8 @@ from study_mcp.store import MAX_CANDIDATES, STUDY_NS, Event, Item, Store, new_it
 from study_mcp.titles import MAX_SOURCE_CHARS, MAX_TITLE_CHARS, clean, clean_title
 
 logger = logging.getLogger(__name__)
+
+Handler = Callable[..., Awaitable[CallToolResult]]
 
 _UUID = r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
 _MAX_ID_CHARS = 200
@@ -47,7 +50,16 @@ def create_server(store: Store, default_user: str | None = None) -> MCPServer:
             )
         return user_id
 
-    @server.tool(annotations=ToolAnnotations(idempotent_hint=True, destructive_hint=False))
+    def tool(annotations: ToolAnnotations) -> Callable[[Handler], Handler]:
+        def add(handler: Handler) -> Handler:
+            # Python 3.12 keeps the indentation of a docstring and 3.13 does not. Clients compare
+            # the description with their lock file, so it must be the same text everywhere.
+            server.add_tool(handler, description=inspect.getdoc(handler), annotations=annotations)
+            return handler
+
+        return add
+
+    @tool(ToolAnnotations(idempotent_hint=True, destructive_hint=False))
     async def record_attempt(
         ctx: Context,
         event_id: Annotated[Id, Field(description="The same id counts once.")],
@@ -73,7 +85,7 @@ def create_server(store: Store, default_user: str | None = None) -> MCPServer:
 
         return await _answer(record())
 
-    @server.tool(annotations=ToolAnnotations(idempotent_hint=True, destructive_hint=False))
+    @tool(ToolAnnotations(idempotent_hint=True, destructive_hint=False))
     async def record_review(
         ctx: Context,
         rating: Literal["forgot", "fuzzy", "remembered"],
@@ -121,7 +133,7 @@ def create_server(store: Store, default_user: str | None = None) -> MCPServer:
 
         return await _answer(record())
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    @tool(ToolAnnotations(read_only_hint=True))
     async def list_due_reviews(
         ctx: Context, limit: Annotated[int, Field(ge=1, le=50)] = 10
     ) -> CallToolResult:
@@ -135,7 +147,7 @@ def create_server(store: Store, default_user: str | None = None) -> MCPServer:
 
         return await _answer(due())
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    @tool(ToolAnnotations(read_only_hint=True))
     async def get_mastery(
         ctx: Context, knowledge_id: ItemId = None, title: ItemTitle = None
     ) -> CallToolResult:

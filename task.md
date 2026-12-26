@@ -27,7 +27,7 @@
 | T2.6 | Docker 沙箱 `run_python` | ⬜ | |
 | T2.7 | `save_note` + 带引用讲解 + E1 数据集 | ⬜ | |
 | T2.8 | Ollama provider | ⬜ | |
-| T2.9 | study MCP server（在 T2.5 之后做） | 👀 | claude/project-thread-pnkg1o |
+| T2.9 | study MCP server（在 T2.5 之后做） | ✅ | claude/project-thread-pnkg1o / #18 |
 | T3.1 | 记忆表与 Repository | ⬜ | |
 | T3.2 | PreCompact 归档 + 每日汇总 | ⬜ | |
 | T3.3 | 事实提炼 | ⬜ | |
@@ -716,7 +716,7 @@
 - server 自己崩溃后，它留下的、不理会 stdin 关闭的后台进程不会被清理。
 - 用 kill -9 杀掉 Polaris 时来不及清理，正常的 server 会因为 stdin 关闭而自己退出。
 
-## T2.9 study MCP server 👀
+## T2.9 study MCP server ✅
 
 **步骤**
 1. `servers/study_mcp`：独立的 uv 项目，自己的依赖和锁文件，不 import `polaris`，反过来也一样（测试会检查）。
@@ -743,6 +743,7 @@
 
 **云端测试**：614 个单测、292 个集成测试和 server 的 49 个测试通过。
 - 并发：8 个客户端各带一个 server 进程，把 300 次答题重复提交到 1800 次，其中 74 次用 kill -9 杀掉 server。最后正好 300 条记录，按顺序重算的掌握度和连续次数与库里一致。
+- CI 抓到一个缺陷：Python 3.13 会去掉 docstring 的缩进，3.12 不会，所以在 3.12 上有 3 个工具的描述和清单不一致，被停用。本机和云端恰好都用 3.13 跑 server，没有发现。现在描述统一处理，两个版本都测过；server 也固定用 3.12 开发。
 - Claude Code 2.1.358 按 README 的配置能连上，并列出 4 个工具。云端没有登录 Claude，所以没有让它的模型真正调用过工具。
 
 **已知限制**

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import sys
 from collections.abc import AsyncIterator, Callable
@@ -348,6 +349,8 @@ async def test_it_lists_its_tools_without_a_database() -> None:
             "record_review",
         ]
         assert not any("user" in tool.input_schema["properties"] for tool in tools.values())
+        for tool in tools.values():  # the same text on every Python version
+            assert tool.description == inspect.cleandoc(tool.description or "")
         result = await session.call_tool("list_due_reviews", {})
         assert result.is_error and "STUDY_DATABASE_URL is not set" in text(result)
     server = params(
