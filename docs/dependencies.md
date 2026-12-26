@@ -102,6 +102,12 @@ Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.
 - `enable_thinking: false` turns it off for `kimi-k3.1-pro`, and `temperature: 0` is accepted. Polaris sends neither.
 - A used-up free quota is a 403 for chat, but a 400 with the code `AllocationQuota.FreeTierOnly` for embeddings. Both count as `fatal`, not as a rejected text.
 
+**Ollama (T2.8, measured 2026-12-25 with 0.40.25 on an M3 Max)**
+- `qwen3-embedding:8b` returns 1024 dimensions when asked, of length 1, in the order of the texts, with token counts. A cold start takes 1 to 4 s, ten passages of 800 Chinese characters about 9 s. A query that arrives during such a batch waits for all of it, so Polaris sends two texts per request.
+- `/v1/embeddings` loads the model with a context of 32,768 (10 GB) and silently cuts longer texts: 60,000 characters came back as a vector of the first 32,767 tokens. Polaris uses `/api/embed` with `truncate: false` and `num_ctx: 8192` (6.3 GB), which answers 400 instead. The vectors are the same.
+- The [model card](https://huggingface.co/Qwen/Qwen3-Embedding-8B) wants `Instruct: ...\nQuery:` in front of queries, in English, and nothing in front of documents. With six invented questions the right passage was first either way; the distance to the best wrong one grew for four and shrank for two. Too few to measure the gain.
+- `/v1/chat/completions` with `qwen3:8b`: streaming, usage, one tool call and the answer after it work with the provider as it is. Thoughts come as `reasoning`, which Polaris ignores. The model was loaded with a context of 32,768; the compatible API [cannot change it](https://docs.ollama.com/api/openai-compatibility).
+
 **text-embedding-v4 (T2.1, checked 2026-12-25, never answered for real yet: no free quota left)**
 - `POST {base}/embeddings` with `dimensions: 1024` and `encoding_format: "float"`. At most 10 texts per request.
 - 8,192 tokens at most. Alibaba's pages differ on whether that is per text or per request, so a request stays below 7,000 by an estimate that is rather too high.
