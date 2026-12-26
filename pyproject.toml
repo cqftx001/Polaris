@@ -72,12 +72,13 @@ select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "SIM", "RUF"]
 "migrations/versions/*" = ["E501"]  # generated code
 "src/polaris/rag/*" = ["RUF001"]  # Chinese punctuation is meant
 "src/polaris/security/untrusted.py" = ["RUF001"]  # so are lookalikes
+"eval/report.py" = ["RUF001"]  # a report in Chinese
 "tests/*" = ["ASYNC110", "RUF001"]  # tests poll the database, which has no event to wait for
 
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "eval"]
 mypy_path = "src"
 
 [[tool.mypy.overrides]]

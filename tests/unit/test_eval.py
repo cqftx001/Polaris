@@ -1,0 +1,185 @@
+"""The parts of the E1 evaluation that decide its numbers (T2.7)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from eval import e1
+from eval.report import render
+
+QUESTIONS = [
+    {"id": id_, "split": split, "answerable": answerable, "category": "mysql", "question": "Q?"}
+    for id_, split, answerable in [("a", "test", True), ("b", "test", True), ("u", "test", False)]
+]
+CONFIG: dict[str, Any] = {
+    "started": "2026-12-26T00:00:00+00:00",
+    "git_sha": "a" * 40,
+    "git_changes": False,
+    "uv_lock_sha256": "b" * 64,
+    "dataset": {
+        "version": "e1-v1",
+        "corpus": "https://example.com/notes",
+        "corpus_folder": "notes",
+        "corpus_commit": "c" * 40,
+        "questions_sha256": "d" * 64,
+    },
+    "prompts_sha256": {"answer": "e" * 64, "judge": "f" * 64},
+    "search": {
+        "chunk_chars": 1000,
+        "overlap_chars": 120,
+        "candidates": 20,
+        "rrf_k": 60,
+        "passages_in_prompt": 5,
+    },
+    "temperature": 0,
+    "models": {"embedding": "m@1024"},
+}
+
+
+def searched(id_: str, mode: str, rank: int | None) -> dict[str, Any]:
+    return {"question": id_, "mode": mode, "rank": rank, "seconds": 0.01, "hits": []}
+
+
+def answered(id_: str, mode: str, repeat: int = 0, **marks: str) -> dict[str, Any]:
+    return {
+        "question": id_,
+        "mode": mode,
+        "repeat": repeat,
+        "finish": "stop",
+        "citations": marks,
+        "input_tokens": 100,
+        "output_tokens": 10,
+        "seconds": 1.0,
+    }
+
+
+def judged(
+    id_: str, mode: str, points: list[bool], repeat: int = 0, **changes: Any
+) -> dict[str, Any]:
+    verdict = {"points": points, "wrong": False, "declined": False, "citations": {}} | changes
+    row = {"question": id_, "mode": mode, "repeat": repeat, "verdict": verdict}
+    return row | {"input_tokens": 50, "output_tokens": 5}
+
+
+def row_of(report: str, *starts: str) -> list[str]:
+    """The cells of the first table row that begins with these."""
+    for line in report.splitlines():
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        if cells[: len(starts)] == list(starts):
+            return cells[len(starts) :]
+    raise AssertionError(f"no row {starts}")
+
+
+def test_the_dataset() -> None:
+    questions = e1.load_questions()
+    answerable = [q for q in questions if q.answerable]
+    assert len(answerable) == 60
+    assert len({q.id for q in questions}) == len(questions)
+    assert all(q.evidence and q.sources and q.key_points for q in answerable)
+    assert not any(q.evidence or q.sources for q in questions if not q.answerable)
+    names = {
+        line.split("  ")[1] for line in (e1.DATASET / "corpus.sha256").read_text().splitlines()
+    }
+    assert {source.removeprefix("notes/") for q in answerable for source in q.sources} <= names
+
+
+def test_a_changed_dataset_or_corpus_is_refused(tmp_path: Path) -> None:
+    data = b'{"id": "x"}\n'
+    (tmp_path / "questions.jsonl").write_bytes(data)
+    (tmp_path / "dataset.json").write_text(json.dumps({"questions_sha256": "0" * 64}))
+    with pytest.raises(ValueError, match="new version"):
+        e1.load_questions(tmp_path)
+    (tmp_path / "corpus.sha256").write_text(f"{e1.sha256(data)}  a/b.md\n")
+    with pytest.raises(ValueError, match=r"a/b\.md"):
+        e1.load_corpus(tmp_path / "notes", tmp_path)
+    (tmp_path / "notes" / "a").mkdir(parents=True)
+    (tmp_path / "notes" / "a" / "b.md").write_bytes(data)
+    assert e1.load_corpus(tmp_path / "notes", tmp_path) == {"a/b.md": data}
+
+
+def test_rank_of() -> None:
+    assert e1.rank_of(["x", "y"], ["a", "by", "x"]) == 2
+    assert e1.rank_of(["x"], ["a"]) is None
+    assert e1.rank_of([], ["a"]) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "good"),
+    [
+        ('{"points": [true, false], "wrong": false, "declined": false, "citations": {}}', True),
+        ('```json\n{"points": [true, true], "wrong": false, "declined": false, '
+         '"citations": {}}\n```', True),
+        ('{"points": [true], "wrong": false, "declined": false, "citations": {}}', False),
+        ('{"points": [true, true], "wrong": false, "declined": false, '
+         '"citations": {"c1": true}}', False),
+        ('{"points": [true, true]}', False),
+        ("Both points are there.", False),
+    ],
+)  # fmt: skip
+def test_parse_verdict(text: str, good: bool) -> None:
+    question = next(q for q in e1.load_questions() if len(q.key_points) == 2)
+    assert (e1.parse_verdict(text, question, set()) is not None) is good
+
+
+def test_the_report_counts_searches() -> None:
+    rows = [
+        searched("a", "keyword", 1),
+        searched("b", "keyword", None),
+        searched("a", "hybrid", 2),
+        searched("b", "hybrid", 6),
+        searched("u", "keyword", None),  # it has no right passage, so it does not count
+    ]
+    report = render(CONFIG, QUESTIONS, rows, [], [], [])
+    assert row_of(report, "测试集", "仅关键词")[:5] == ["2", "50.0%", "50.0%", "50.0%", "0.500"]
+    assert row_of(report, "测试集", "混合")[:5] == ["2", "0.0%", "50.0%", "50.0%", "0.333"]
+    assert row_of(report, "混合 对 仅关键词") == ["1", "0", "0", "1"]
+    assert row_of(report, "MySQL") == ["2", "1/2", "未测", "1/2"]
+    assert "- b Q?（第 6 段）" in report
+
+
+def test_the_report_counts_answers() -> None:
+    answers = [
+        answered("a", "hybrid", c1="valid", c2="unknown"),
+        answered("b", "hybrid"),
+        answered("u", "hybrid"),
+        answered("a", "hybrid", 1, c1="valid"),
+        answered("b", "hybrid", 1, c1="valid"),
+        answered("u", "hybrid", 1),
+    ]
+    judgements = [
+        judged("a", "hybrid", [True, True], citations={"c1": True}),
+        judged("b", "hybrid", [True, False]),
+        judged("u", "hybrid", [True], declined=True),
+        judged("a", "hybrid", [True, True], 1, citations={"c1": False}),
+        judged("b", "hybrid", [True, True], 1, wrong=True),
+        {**judged("u", "hybrid", [True], 1), "verdict": None},
+    ]
+    human = [
+        {"question": "a", "mode": "hybrid", "repeat": 0, "right": True},
+        {"question": "b", "mode": "hybrid", "repeat": 0, "right": True},
+    ]
+    report = render(CONFIG, QUESTIONS, [], answers, judgements, human)
+    assert row_of(report, "测试集", "混合") == [
+        "3",
+        "50.0%（50.0%–50.0%）",  # right
+        "87.5%（75.0%–100.0%）",  # points
+        "25.0%（0.0%–50.0%）",  # wrong
+        "75.0%（50.0%–100.0%）",  # marks that are valid
+        "50.0%（0.0%–100.0%）",  # and support the statement
+        "25.0%（0.0%–50.0%）",  # without a mark
+        "0.0%（0.0%–0.0%）",  # declined although there is an answer
+        "100.0%（1/1）",  # declined because there is none
+    ]
+    assert "有 1 个回答没有可用的评分" in report
+    assert "复核了 2 个回答，1 个和评分模型一致" in report
+    assert "评分模型判错而人判对 1 个" in report
+
+
+def test_what_was_not_run_is_said() -> None:
+    report = render(CONFIG, QUESTIONS, [], [], [], [])
+    assert report.count("\n未测\n") == 2
+    assert "还没有验证" in report

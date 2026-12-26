@@ -315,6 +315,8 @@ class OpenAICompatProvider:
                 kwargs["tools"] = request.tools
             if request.max_output_tokens is not None:
                 kwargs["max_tokens"] = request.max_output_tokens
+            if request.temperature is not None:
+                kwargs["temperature"] = request.temperature
 
             response = await self._client.chat.completions.create(**kwargs)
             partials: dict[int, _PartialCall] = {}

@@ -21,6 +21,7 @@ class ModelRequest:
     messages: list[Message]
     tools: list[dict[str, Any]] = field(default_factory=list)
     max_output_tokens: int | None = None
+    temperature: float | None = None  # None: the provider's default
 
 
 @dataclass(frozen=True)
