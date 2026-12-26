@@ -301,8 +301,8 @@ class AgentLoop:
     def registry(self) -> ToolRegistry:
         return self._executor.registry
 
-    def with_tools(self, *tools: Tool[Any]) -> AgentLoop:
-        """The same loop with more tools. This one stays as it is."""
+    def with_tools(self, *tools: Tool[Any], skills: str = "") -> AgentLoop:
+        """The same loop with more tools, and the index of the skills. This one stays as it is."""
         return AgentLoop(
             self._gateway,
             ToolExecutor(self.registry.extended(tools)),
@@ -310,7 +310,7 @@ class AgentLoop:
             repeats=self._repeats,
             hooks=self._hooks,
             limits=self._limits,
-            layers=self._layers,
+            layers=replace(self._layers, skills=skills or self._layers.skills),
             clock=self._clock,
         )
 

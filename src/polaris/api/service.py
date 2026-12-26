@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from datetime import timedelta
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -19,12 +20,14 @@ from polaris.core.loop import AgentLoop
 from polaris.core.sessions import Sessions
 from polaris.core.worker import Worker
 from polaris.db import schema_problem
+from polaris.ext.skills import Skill, skill_index, skill_tool
 from polaris.model.embedding import EmbeddingGateway
 from polaris.rag.documents import DocumentRecord, Documents
 from polaris.rag.ingest import Ingester
 from polaris.rag.parsing import detect
 from polaris.rag.retrieve import Retriever
 from polaris.security.rules import Rules
+from polaris.tools.registry import Tool
 from polaris.tools.results import ToolResults, read_tool
 from polaris.tools.search import search_tool
 
@@ -51,13 +54,18 @@ class Service:
         stream_options: StreamOptions | None = None,
         approval_ttl: timedelta = timedelta(hours=24),
         embeddings: EmbeddingGateway | None = None,
+        skills: Sequence[Skill] = (),
     ):
         self._engine = engine
         self.broadcaster = Broadcaster()
         self.journal = Journal(engine, self.broadcaster.notify, approval_ttl=approval_ttl)
         self.rules = Rules(engine)
         self.retriever = Retriever(engine, embeddings)
-        loop = loop.with_tools(search_tool(self.retriever), read_tool(ToolResults(engine)))
+        self.skills = tuple(skills)
+        tools: list[Tool[Any]] = [search_tool(self.retriever), read_tool(ToolResults(engine))]
+        if skills:
+            tools.append(skill_tool(skills))
+        loop = loop.with_tools(*tools, skills=skill_index(skills))
         self.registry = loop.registry
         self.sessions = Sessions(engine, self.journal)
         self.worker = Worker(engine, loop, journal=self.journal)

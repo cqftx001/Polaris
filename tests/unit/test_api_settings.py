@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -59,6 +60,17 @@ def test_the_size_of_the_context_is_checked() -> None:
     for wrong in ("x", "31999", "1000001", "-1"):
         with pytest.raises(ValueError, match="POLARIS_CONTEXT_TOKENS"):
             load_api_settings({**env, "POLARIS_CONTEXT_TOKENS": wrong})
+
+
+def test_a_configured_directory_for_skills_must_exist(tmp_path: Path) -> None:
+    env = {"POLARIS_PROVIDER": "qwen", "POLARIS_API_TOKENS": f"me:{GOOD}"}
+    assert load_api_settings(env).skills_dir == Path("skills")
+    assert load_api_settings({**env, "POLARIS_SKILLS_DIR": ""}).skills_dir == Path("skills")
+    env["POLARIS_SKILLS_DIR"] = str(tmp_path)
+    assert load_api_settings(env).skills_dir == tmp_path
+    env["POLARIS_SKILLS_DIR"] = str(tmp_path / "missing")
+    with pytest.raises(ValueError, match="POLARIS_SKILLS_DIR"):
+        load_api_settings(env)
 
 
 def test_an_authenticator_needs_a_token() -> None:

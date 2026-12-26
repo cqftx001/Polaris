@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from polaris.context.entries import Entry
 from polaris.core._base import DomainModel
 from polaris.core.messages import AssistantMessage, ToolCall, ToolMessage, UserMessage
+from polaris.tools.registry import SKILL_TOOL
 
 MAX_LINES = 60
 _QUESTION_CHARS = 200
@@ -49,6 +50,8 @@ def _lines(entries: Iterable[Entry]) -> list[str]:
                 if result.is_error:  # it may have run, or not: only the text says so
                     outcome = f"failed: {_ends(result.content)}"
                 known = f" (result id {entry.handle})" if entry.handle else ""
+                if result.name == SKILL_TOOL:  # to be loaded again, see builder._placeholder
+                    known = ""
                 shown = _short(arguments, _ARGUMENTS_CHARS)
                 lines.append(f"- Tool {result.name} {shown}{known}: {outcome}")
     return lines

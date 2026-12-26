@@ -96,6 +96,28 @@ and uploaded them again. Deleting a document does not remove passages that a con
 already quoted. A run that has read passages from documents counts as having seen untrusted content: tools
 that change something outside or send data out then ask first, even if a rule allows them.
 
+## Skills
+
+A skill is a folder in `skills/` (or `POLARIS_SKILLS_DIR`) with a `SKILL.md`: instructions for one
+kind of task.
+
+```markdown
+---
+name: interview-concept
+description: What it is for, and when to use it.
+---
+The instructions. They can name further text files in the folder.
+```
+
+The model only sees the names and descriptions. It loads the text with the `load_skill` tool when
+a request fits, and further files one by one. Skills are read when the server starts, so restart
+it after a change. The log names a skill that cannot be used, and why. Scripts are not run, and a
+skill cannot give a permission. Its text counts as yours, not as untrusted content: only add
+skills that you have read.
+
+Two come with Polaris: `interview-concept` and `coding-problem`, for interview questions with
+answers in Chinese and English. `GET /v1/skills` lists what is loaded.
+
 ## Permissions
 
 Tools that only read, or write locally, run without asking. Tools that change something

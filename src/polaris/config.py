@@ -9,6 +9,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
+from pathlib import Path
 
 from polaris.context.compaction import MAX_CONTEXT_TOKENS
 from polaris.observability import logs
@@ -68,6 +69,7 @@ class ApiSettings:
     tokens: Mapping[str, str] = field(repr=False)  # token to user id
     approval_ttl: timedelta = timedelta(hours=24)
     context_tokens: int = 64_000
+    skills_dir: Path = Path("skills")  # there may be none
 
 
 def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
@@ -93,7 +95,16 @@ def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
         tokens=parse_tokens(source.get("POLARIS_API_TOKENS", "")),
         approval_ttl=approval_ttl,
         context_tokens=_context_tokens(source.get("POLARIS_CONTEXT_TOKENS") or "64000"),
+        skills_dir=_skills_dir(source.get("POLARIS_SKILLS_DIR")),
     )
+
+
+def _skills_dir(value: str | None) -> Path:
+    if not value:
+        return Path("skills")
+    if not Path(value).is_dir():
+        raise ValueError("POLARIS_SKILLS_DIR is not a directory")
+    return Path(value)
 
 
 # One tool result can take 20,000 of them, and it must fit beside the rest.

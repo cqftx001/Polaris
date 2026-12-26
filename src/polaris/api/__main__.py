@@ -6,6 +6,7 @@ from polaris.api.app import Server, create_app
 from polaris.config import load_api_settings, load_log_settings, load_settings
 from polaris.context.compaction import ContextLimits
 from polaris.core.loop import AgentLoop
+from polaris.ext.skills import load_skills
 from polaris.model.embedding import (
     EmbeddingGateway,
     OpenAICompatEmbedder,
@@ -60,6 +61,7 @@ def main() -> int:
         settings.tokens,
         approval_ttl=settings.approval_ttl,
         embeddings=embeddings,
+        skills=load_skills(settings.skills_dir),
         on_stop=stop,
     )
     Server(app, settings.host, settings.port).run()  # exits with 3 if the app cannot start
