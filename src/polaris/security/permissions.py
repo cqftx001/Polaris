@@ -64,6 +64,6 @@ def decide(
     if rule is None and external:
         return Verdict(Permission.ASK, AskReason.DEFAULT)
     # Untrusted content could have caused the call. Reading can leak data too, e.g. in a URL.
-    if tainted and (external or tool.data_egress):
+    if tainted and (external or tool.data_egress or tool.asks_if_tainted):
         return Verdict(Permission.ASK, AskReason.TAINT)
     return Verdict(Permission.ALLOW)

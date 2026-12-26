@@ -20,6 +20,7 @@ from polaris.api.schemas import (
     Health,
     McpServerList,
     McpServerView,
+    MemoryList,
     MessageList,
     MessageView,
     NoteList,
@@ -44,6 +45,7 @@ from polaris.core.messages import TOOL_NAME_PATTERN, AssistantMessage
 from polaris.core.sessions import SessionRecord
 from polaris.ext.mcp_host.config import SERVER_NAME
 from polaris.memory.episodes import DailyNote
+from polaris.memory.facts import Fact
 from polaris.memory.kinds import FactKind
 from polaris.rag.parsing import MAX_FILE_BYTES, MESSAGES, DocumentError
 from polaris.security.rules import Rule
@@ -176,6 +178,12 @@ async def start_run(
 @router.get("/runs/{run_id}")
 async def get_run(run_id: UUID, app: App, user: User) -> RunView:
     return await _view(app, run_id, user)
+
+
+@router.get("/runs/{run_id}/memories")
+async def get_run_memories(run_id: UUID, app: App, user: User) -> MemoryList:
+    """What the run was told from the memory. Without the text of what is forgotten by now."""
+    return MemoryList(memories=await app.recalled(run_id, user_id=user))
 
 
 @router.post("/runs/{run_id}/cancel", status_code=202)
@@ -449,3 +457,17 @@ async def list_facts(
 async def get_fact_history(fact_id: UUID, app: App, user: User) -> FactList:
     """All versions of a fact, the latest first, whichever of them is named."""
     return FactList(facts=await app.facts.history(fact_id, user_id=user))
+
+
+@router.post("/facts/{fact_id}/confirm")
+async def confirm_fact(fact_id: UUID, app: App, user: User) -> Fact:
+    """You have read it and it is right. It no longer counts as something that a document or a
+    web page may have put there, so conversations that recall it need no extra approvals."""
+    return await app.facts.confirm(fact_id, user_id=user, trusted=True)
+
+
+@router.delete("/facts/{fact_id}", status_code=204)
+async def forget_fact(fact_id: UUID, app: App, user: User) -> None:
+    """Forgets all versions of it. Summaries of conversations that mention it are not used until
+    they are written again without it. The messages themselves stay in their sessions."""
+    await app.forget_fact(fact_id, user_id=user)

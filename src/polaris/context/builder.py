@@ -1,7 +1,8 @@
 """What the model gets to see (Plan.md §6.4, T2.3).
 
-The order: rules, tools (sent beside the messages), skills, then what was recalled from the
-memory, the ledger and the summary of what was compacted, and the recent messages.
+The order: rules, tools (sent beside the messages), skills, then the ledger and the summary of
+what was compacted, and the recent messages. What was recalled from the memory is different for
+every question, so it stands right before that one and not before the history.
 
 What stays the same comes first, so that the provider can reuse its work for it. Between two
 compactions a request only grows at its end. That is why the ledger covers no more than what
@@ -56,9 +57,6 @@ _NEXT = "[The message of the user:]"
 class Layers:
     rules: str = RULES
     skills: str = ""  # the index of the skills (T2.4)
-    # What was recalled (T3.4). Not trusted, so it is no part of the rules, and wrapped already:
-    # only once, so that it stays the same.
-    memory: str = ""
 
 
 class Compacted(DomainModel):
@@ -78,6 +76,10 @@ class RunInput:
 
     entries: tuple[Entry, ...]
     compacted: Compacted = field(default_factory=Compacted)
+    # What was recalled for the question (T3.4), as text that is marked as untrusted already. It
+    # is no message: nobody said it, so it gets into no history, summary or episode. None:
+    # nothing was looked for yet.
+    memory: str | None = None
 
     @staticmethod
     def of(messages: Sequence[Message]) -> RunInput:
@@ -91,6 +93,7 @@ class Context:
     compacted: Compacted
     layers: Layers = field(default_factory=Layers)
     tools_tokens: int = 0  # the definitions of the tools
+    memory: str = ""
     readable: bool = True  # there is a tool to read a cleared result again
 
     @staticmethod
@@ -105,7 +108,7 @@ class Context:
             else:
                 entries.append(entry)
         layers = replace(layers, rules="\n\n".join(rules))
-        context = Context((), given.compacted, layers, tools_tokens, readable)
+        context = Context((), given.compacted, layers, tools_tokens, given.memory or "", readable)
         return context.extended(with_call_indexes(entries))
 
     def extended(self, entries: Sequence[Entry]) -> Context:
@@ -125,7 +128,10 @@ class Context:
         if record := self._record():
             # Some providers reject two messages of the user in a row.
             if shown and isinstance(shown[0], UserMessage):
-                shown[0] = UserMessage(content=f"{record}\n\n{_NEXT}\n{shown[0].content}")
+                first = shown[0].content
+                if not (self.memory and self.entries[0] is self.question):
+                    first = f"{_NEXT}\n{first}"
+                shown[0] = UserMessage(content=f"{record}\n\n{first}")
             else:
                 shown.insert(0, UserMessage(content=record))
         return [SystemMessage(content=system), *shown]
@@ -137,9 +143,6 @@ class Context:
 
     def _record(self) -> str:
         done = self.compacted
-        parts = []
-        if self.layers.memory:
-            parts.append(self.layers.memory)
         if done.summary or done.ledger.lines:
             texts = []
             if done.ledger.lines:
@@ -147,12 +150,14 @@ class Context:
             if done.summary:
                 texts.append(f"Summary:\n{done.summary}")
             text = untrusted("\n\n".join(texts), "conversation", id_=done.seal)
-            parts.append(f"{_BEFORE}\n{text}")
-        return "\n\n".join(parts)
+            return f"{_BEFORE}\n{text}"
+        return ""
 
     def _shown(self, entry: Entry) -> Message:
         if self._clearable(entry) and self.compacted.cleared.covers(entry):
             return _placeholder(entry)
+        if self.memory and entry is self.question:
+            return UserMessage(content=f"{self.memory}\n\n{_NEXT}\n{entry.message.content}")
         return entry.message
 
     def _clearable(self, entry: Entry) -> bool:

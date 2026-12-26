@@ -138,6 +138,7 @@ class _Open:
     index: int
     said: Candidate
     numbers: frozenset[int]  # of the facts it can be about
+    unwanted: tuple[UUID, ...]
 
 
 @dataclass(frozen=True)
@@ -145,6 +146,7 @@ class _Plan:
     new: _New
     action: Action
     fact: Fact | None = None
+    unwanted: tuple[UUID, ...] = ()  # forgotten facts that may say the same
 
 
 class Learner:
@@ -195,7 +197,8 @@ class Learner:
             try:
                 async with self._facts.batch(snapshot, user_id=user_id) as conn:
                     for plan in plans:
-                        outcome = await self._apply(plan, episode.id, later, user_id, conn)
+                        outcome = await self._apply(plan, episode, later, user_id, conn)
+                        await self._withdraw(plan, outcome, episode.id, user_id, conn)
                         counts[outcome] += 1
                     await self._episodes.mark_learned(episode.id, user_id=user_id, conn=conn)
             except Changed:
@@ -251,9 +254,9 @@ class Learner:
                 plans[index] = _Plan(new, Action.SKIP if new.said.ended else Action.ADD)
                 continue
             known += [fact for fact in near if fact not in known]
-            forgotten |= dict.fromkeys(unwanted)
+            forgotten |= dict.fromkeys(words for _, words in unwanted)
             numbers = frozenset(known.index(fact) + 1 for fact in near)
-            open_.append(_Open(index, new.said, numbers))
+            open_.append(_Open(index, new.said, numbers, tuple(id_ for id_, _ in unwanted)))
         if open_:
             decisions = await self._writer.ask(
                 _DECIDE,
@@ -266,7 +269,7 @@ class Learner:
                 logger.warning("the model does not decide about %d candidates", len(open_))
             for item, (action, number) in zip(open_, decisions or [], strict=False):
                 fact = known[number - 1] if number else None
-                plans[item.index] = _Plan(news[item.index], action, fact)
+                plans[item.index] = _Plan(news[item.index], action, fact, item.unwanted)
         return [plans[index] for index in sorted(plans)]
 
     async def _neighbours(self, new: _New, user_id: str) -> list[Fact]:
@@ -277,7 +280,7 @@ class Learner:
         same_words = await self._facts.by_words(query_terms(new.said.content), user_id=user_id)
         return near + [fact for fact in same_words[:_BY_WORDS] if fact not in near]
 
-    async def _unwanted(self, new: _New, user_id: str) -> list[str]:
+    async def _unwanted(self, new: _New, user_id: str) -> list[tuple[UUID, str]]:
         if new.embedding is None or self._embeddings is None:
             return []
         return await self._facts.forgotten_like(
@@ -287,15 +290,20 @@ class Learner:
     async def _apply(
         self,
         plan: _Plan,
-        episode_id: UUID,
+        episode: Episode,
         later: frozenset[UUID],
         user_id: str,
         conn: AsyncConnection,
     ) -> str:
         """``later``: episodes about later messages than this one."""
         said, fact = plan.new.said, plan.fact
-        source: Any = {"user_id": user_id, "source_episode_ids": [episode_id], "conn": conn}
-        new: Any = {**source, "kind": said.kind, "embedding": plan.new.embedding}
+        source: Any = {"user_id": user_id, "source_episode_ids": [episode.id], "conn": conn}
+        new: Any = {
+            **source,
+            "kind": said.kind,
+            "embedding": plan.new.embedding,
+            "tainted": episode.tainted,
+        }
         if plan.action is Action.SKIP:
             return "skipped"
         if fact and plan.action is not Action.NOOP and later.intersection(fact.source_episode_ids):
@@ -317,6 +325,16 @@ class Learner:
                 return change.outcome
             # An earlier candidate has taken its place already. Both are true then.
         return (await self._facts.add(said.content, **new)).outcome
+
+    async def _withdraw(
+        self, plan: _Plan, outcome: str, episode_id: UUID, user_id: str, conn: AsyncConnection
+    ) -> None:
+        """The episode says what the user wanted to be forgotten, so it must not either."""
+        found: Any = {"user_id": user_id, "conn": conn}
+        if outcome == Outcome.FORGOTTEN:
+            await self._facts.found_forgotten(episode_id, content=plan.new.said.content, **found)
+        elif plan.action is Action.SKIP and plan.unwanted:
+            await self._facts.found_forgotten(episode_id, fact_ids=plan.unwanted, **found)
 
 
 def _without_asking(said: Candidate, same: Fact) -> Action:

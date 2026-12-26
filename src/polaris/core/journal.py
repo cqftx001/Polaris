@@ -77,6 +77,7 @@ from polaris.db import (
     compactions,
     messages,
     run_events,
+    run_memories,
     runs,
     sessions,
     steps,
@@ -639,7 +640,9 @@ class Journal:
                             await _update_run(conn, run_id, resume_count=0)
                             # Also if it failed: an error can quote what the tool has read.
                             tool = registry.get(payload.tool_name)
-                            if ran and (tool is None or tool.untrusted_output):
+                            if ran and (
+                                tool is None or tool.untrusted_output or payload.result.tainted
+                            ):
                                 await _update_run(conn, run_id, tainted=True)
                                 tainted_by.append(payload.invocation_id)
                     case RunContinued():
@@ -674,6 +677,20 @@ class Journal:
             )
             await _update_usage(conn, run_id, event)
             await _write_events(conn, run_id, [event])
+
+    async def save_memories(
+        self, run_id: UUID, block: str, items: Sequence[BaseModel], *, tainted: bool, epoch: int
+    ) -> None:
+        """What the run is told from the memory, before its first model call (T3.4)."""
+        async with self.writing(run_id) as conn:
+            status = await _lock_run(conn, run_id, epoch=epoch)
+            if status is not RunStatus.RUNNING:
+                raise JournalError(f"run {run_id} is {status}, so it cannot recall anything")
+            stored = storable([_json(item) for item in items])
+            values = {"run_id": run_id, "block": storable(block), "items_json": stored}
+            await conn.execute(insert(run_memories).values(values))
+            if tainted:
+                await _update_run(conn, run_id, tainted=True)
 
     async def request_cancel(self, run_id: UUID, *, user_id: str | None) -> bool:
         """Ask for the run to be cancelled. False if it has already ended.

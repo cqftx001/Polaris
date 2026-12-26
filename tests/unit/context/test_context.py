@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from itertools import pairwise
 from uuid import UUID
 
@@ -135,11 +136,33 @@ def test_the_same_context_is_made_again_from_what_is_stored() -> None:
 
 def test_the_input_of_a_subtask_gets_one_system_message() -> None:
     given = RunInput.of([SystemMessage(content="Be brief."), UserMessage(content="Go")])
-    layers = Layers(skills="Skills: none", memory="Likes trees.")
+    given = replace(given, memory="Likes trees.")
+    layers = Layers(skills="Skills: none")
     messages = Context.start(given, layers).messages
     check(messages)
     assert messages[0].content == f"{RULES}\n\nBe brief.\n\nSkills: none"
     assert "Likes trees." in messages[1].content  # not trusted, so not in the system message
+
+
+def test_the_memory_stands_right_before_the_question() -> None:
+    old: list[Message] = [UserMessage(content="Hi"), AssistantMessage(content="Hello")]
+    given = replace(RunInput.of([*old, UserMessage(content="Which tree?")]), memory="Likes oaks.")
+    context = Context.start(given, Layers())
+    for n in range(1, 6):
+        context = context.extended(step(n, calls=2))
+    asked = "Likes oaks.\n\n[The message of the user:]\nWhich tree?"
+    # The history before it is the same as without a memory, so the provider can reuse it.
+    assert [m.content for m in context.messages[1:4]] == ["Hi", "Hello", asked]
+
+    older = context.older_than(1)
+    assert "oaks" not in str(summary_request(context.compacted, older, LIMITS).messages)
+    covered = context.cover(older, "It is an oak.", "seal")
+    check(covered.messages)
+    [_, first, *_] = covered.messages
+    assert first.content.startswith("[Automatic note")
+    assert first.content.endswith(f'</untrusted id="seal">\n\n{asked}')
+    assert first.content.count("[The message of the user:]") == 1
+    assert context.tokens - replace(context, memory="").tokens > 5
 
 
 def test_the_ledger_stays_short() -> None:

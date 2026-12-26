@@ -92,6 +92,7 @@ class ToolResult(DomainModel):
     content: str
     data: JsonValue = None
     truncated: bool = False
+    tainted: bool = False  # it has untrusted text, although its tool usually has none
     # The whole text, if ``content`` is only a part of it. The journal stores it on its own;
     # it must not get into the events, so it is never part of the JSON.
     full_content: str | None = Field(default=None, exclude=True, repr=False)

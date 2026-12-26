@@ -87,6 +87,7 @@ class ToolContext:
 class ToolOutput:
     content: str  # text shown to the model
     data: JsonValue = None  # structured output for programs
+    tainted: bool = False  # this one has untrusted text, although ``untrusted_output`` is off
 
 
 @dataclass(frozen=True)
@@ -101,6 +102,8 @@ class Tool[A]:
     # documents, answers of MCP servers. Such a result taints the run.
     untrusted_output: bool = True
     retry_safe: bool = False
+    # Ask the user once the run has read untrusted content, though nothing leaves Polaris.
+    asks_if_tainted: bool = False
     max_reruns: int = 2  # how often recovery may run an interrupted call again (§6.2)
     timeout_s: float = 30.0
     max_output_chars: int = 20_000

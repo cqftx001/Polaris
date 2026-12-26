@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -166,4 +167,80 @@ def test_retired_facts_do_not_come_back_with_a_downgrade(empty_schema: str) -> N
     with engine.connect() as conn:
         assert set(conn.execute(query).scalars()) == {first, second}
     command.upgrade(config, "head")
+    engine.dispose()
+
+
+def test_where_old_memories_are_from(empty_schema: str) -> None:
+    config = alembic_config(empty_schema)
+    command.upgrade(config, "0010")
+    engine = create_engine(empty_schema)
+    session, clean, dirty, unknown, forgotten = (uuid4() for _ in range(5))
+
+    def run(conn: Connection, statement: str, **values: Any) -> Any:
+        return conn.execute(text(statement), values)
+
+    with engine.begin() as conn:
+        run(conn, "INSERT INTO sessions (id, user_id) VALUES (:i, 'u')", i=session)
+        for tainted in (False, True):
+            id_ = uuid4()
+            run(
+                conn,
+                "INSERT INTO runs (id, session_id, user_id, input_hash, status, budget_json,"
+                " usage_json, tainted) VALUES (:i, :s, 'u', '', 'succeeded', '{}', '{}', :t)",
+                i=id_,
+                s=session,
+                t=tainted,
+            )
+            run(
+                conn,
+                "INSERT INTO messages (session_id, run_id, role, content_json)"
+                " VALUES (:s, :r, 'user', '{}')",
+                s=session,
+                r=id_,
+            )
+        for id_, first, last in ((clean, 1, 1), (dirty, 1, 2), (unknown, 8, 9), (forgotten, 1, 1)):
+            run(
+                conn,
+                "INSERT INTO episodes (id, user_id, session_id, day, summary, first_msg_id,"
+                " last_msg_id, tsv) VALUES (:i, 'u', :s, :d, 's', :f, :l, '')",
+                i=id_,
+                s=session,
+                d=f"2026-12-0{1 if id_ == forgotten else 2}",
+                f=first,
+                l=last,
+            )
+        sources = {"a": [clean], "b": [clean, dirty], "c": [], "d": [uuid4()], "e": [forgotten]}
+        for content, ids in sources.items():
+            id_ = uuid4()
+            run(
+                conn,
+                "INSERT INTO memory_facts (id, user_id, kind, content, content_hash, version,"
+                " source_episode_ids, tsv) VALUES (:i, 'u', 'weak', :c, :c, 1, :s, '')",
+                i=id_,
+                c=content,
+                s=ids,
+            )
+            if content == "e":
+                run(
+                    conn,
+                    "INSERT INTO memory_tombstones (id, user_id, fact_id, content_norm_hash)"
+                    " VALUES (:i, 'u', :i, 'e')",
+                    i=id_,
+                )
+        run(
+            conn,
+            "INSERT INTO daily_notes (user_id, day, body, episodes)"
+            " VALUES ('u', '2026-12-01', '', 1), ('u', '2026-12-02', '', 3)",
+        )
+    command.upgrade(config, "head")
+    with engine.connect() as conn:
+        rows = run(conn, "SELECT id FROM episodes WHERE tainted")
+        assert set(rows.scalars()) == {dirty, unknown}
+        rows = run(conn, "SELECT content FROM memory_facts WHERE tainted ORDER BY content")
+        assert list(rows.scalars()) == ["b", "c", "d"]
+        rows = run(conn, "SELECT id FROM episodes WHERE hidden_at IS NOT NULL AND rewrite_due")
+        assert list(rows.scalars()) == [forgotten]
+        rows = run(conn, "SELECT episodes FROM daily_notes ORDER BY day")
+        assert list(rows.scalars()) == [-1, 3]
+    command.downgrade(config, "0010")
     engine.dispose()

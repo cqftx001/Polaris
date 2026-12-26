@@ -593,6 +593,6 @@ async def test_the_server_exports_and_stops_in_time(
     assert took < 3  # up to 2 seconds as before, and 1 for the traces
     if not hang:
         names = [span.name for span in stub.received]
-        assert sorted(names) == ["chat none", "invoke_agent polaris", "step"]
+        assert sorted(names) == ["chat none", "invoke_agent polaris", "recall_memory", "step"]
         assert {span.trace_id.hex() for span in stub.received} == {UUID(run_id).hex}
         assert SECRET not in str(stub.received)

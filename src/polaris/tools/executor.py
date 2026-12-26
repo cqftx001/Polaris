@@ -158,6 +158,7 @@ def _succeeded(
             content=content,
             data=storable(output.data),
             truncated=truncated,
+            tainted=output.tainted,
             full_content=text[:MAX_STORED_CHARS] if truncated and readable else None,
         )
     except Exception:

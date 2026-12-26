@@ -378,7 +378,7 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
                 url = re.sub(r"\{(\w+)\}", lambda match: str(ids[match[1]]), path)
                 body = bodies[path] if method in {"post", "put"} and path in bodies else None
                 found.append((method.upper(), url, body))
-    assert len(found) == 28
+    assert len(found) == 31
     return found
 
 

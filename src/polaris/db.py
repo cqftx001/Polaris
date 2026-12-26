@@ -30,6 +30,7 @@ from sqlalchemy import (
     false,
     func,
     text,
+    true,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.exc import ProgrammingError
@@ -53,7 +54,7 @@ metadata = MetaData(
 
 
 # The newest migration, which this code needs. A test compares it with migrations/.
-SCHEMA_REVISION = "0010"
+SCHEMA_REVISION = "0011"
 
 
 def create_engine(database_url: str) -> AsyncEngine:
@@ -229,6 +230,16 @@ tool_outputs = Table(
     Column("content", Text, nullable=False),
 )
 
+# What a run was told from the memory. There is a row also if that was nothing.
+run_memories = Table(
+    "run_memories",
+    metadata,
+    Column("run_id", ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True),
+    Column("block", Text, nullable=False),  # as the model sees it
+    Column("items_json", JSONB, nullable=False),  # memory.recall.Memory
+    _timestamp("created_at"),
+)
+
 # What the model sees in place of older messages, from the step ``step_no`` of the run on.
 # Each row holds all of it, so only the latest one counts. The messages stay as they are.
 compactions = Table(
@@ -378,6 +389,12 @@ episodes = Table(
     *_optional_embedding(),
     _timestamp("created_at"),
     Column("learned_at", DateTime(timezone=True)),  # when facts were learned from it
+    # One of its runs had read untrusted content (§14.4), or nobody knows.
+    Column("tainted", Boolean, nullable=False, server_default=true()),
+    # The user has forgotten something that it mentions, so it is not recalled. That ends when
+    # it was written again without that; if the model could not, it stays like this.
+    Column("hidden_at", DateTime(timezone=True)),
+    Column("rewrite_due", Boolean, nullable=False, server_default=false()),
     CheckConstraint("first_msg_id <= last_msg_id", name="messages"),
     # The user cannot be another one than that of the session.
     ForeignKeyConstraint(
@@ -426,6 +443,10 @@ memory_facts = Table(
     _timestamp("confirmed_at"),
     Column("retired_at", DateTime(timezone=True)),  # it no longer holds, but stays traceable
     Column("deleted_at", DateTime(timezone=True)),  # the user wants it to be forgotten
+    # It comes from a run that had read untrusted content, or nobody knows.
+    Column("tainted", Boolean, nullable=False, server_default=true()),
+    # Runs in which the user asked to remember or forget it. Their episodes will mention it.
+    Column("run_ids", ARRAY(Uuid), nullable=False, server_default="{}"),
     _one_of("kind", FactKind),
     UniqueConstraint("id", "user_id"),  # for the foreign keys to this table
     # Checked at the end of the transaction: the old version has to make way before a new one

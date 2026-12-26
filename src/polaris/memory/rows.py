@@ -1,17 +1,18 @@
 """What episodes and facts have in common: finding them by words and by meaning (Plan.md §5.3).
 
-T3.4 fuses the two lists. All vectors of the user are compared, see ``db``.
+``recall`` fuses the two lists. All vectors of the user are compared, see ``db``.
 """
 
 from __future__ import annotations
 
 import asyncio
 from array import array
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Table, cast, func, select, update
+from sqlalchemy import ColumnElement, Table, case, cast, func, select, update
 from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -31,6 +32,14 @@ class Embedding:
 
     def columns(self) -> dict[str, Any]:
         return {"embedding": list(self.vector), "embedding_model": self.model}
+
+
+@dataclass(frozen=True)
+class Hit[Record]:
+    record: Record
+    words: frozenset[str]  # that it has
+    vector: list[float] | None  # None if it has none of the same model
+    similarity: float | None  # with what was searched for
 
 
 class MemoryRows[Record: DomainModel]:
@@ -72,6 +81,54 @@ class MemoryRows[Record: DomainModel]:
             .limit(CANDIDATES)
         )
 
+    async def search(
+        self,
+        words: list[str],
+        embedding: Embedding | None,
+        *where: ColumnElement[bool],
+        user_id: str,
+    ) -> tuple[list[Hit[Record]], list[Hit[Record]]]:
+        """Those with some of the words, and the nearest ones. In both the best first."""
+        by_words: list[Hit[Record]] = []
+        nearest: list[Hit[Record]] = []
+        found = self._select(user_id).where(*where).limit(CANDIDATES)
+        if words:
+            query = cast(tsquery(words), TSQUERY)
+            rank = func.ts_rank(self._table.c.tsv, query)
+            matching = found.where(self._table.c.tsv.op("@@")(query))
+            by_words = await self._hits(matching.order_by(rank.desc(), self._table.c.id), embedding)
+        if embedding:
+            distance = self._table.c.embedding.cosine_distance(list(embedding.vector))
+            same = found.where(self._table.c.embedding_model == embedding.model)
+            nearest = await self._hits(same.order_by(distance, self._table.c.id), embedding)
+        return by_words, nearest
+
+    async def _hits(self, query: Any, embedding: Embedding | None) -> list[Hit[Record]]:
+        """``query``: of ``_select``. The vectors are only read if they can be compared."""
+        columns: Sequence[Any] = [func.tsvector_to_array(self._table.c.tsv).label("_words")]
+        if embedding:
+            same = self._table.c.embedding_model == embedding.model
+            distance = self._table.c.embedding.cosine_distance(list(embedding.vector))
+            columns = [
+                *columns,
+                case((same, self._table.c.embedding)).label("_vector"),
+                case((same, 1 - distance)).label("_similarity"),
+            ]
+        async with self._engine.connect() as conn:
+            rows = (await conn.execute(query.add_columns(*columns))).mappings().all()
+        hits = []
+        for row in rows:
+            vector = row.get("_vector")
+            hits.append(
+                Hit(
+                    self._record(**{name: row[name] for name in self._record.model_fields}),
+                    frozenset(row["_words"]),
+                    None if vector is None else [float(x) for x in vector],
+                    row.get("_similarity"),
+                )
+            )
+        return hits
+
     async def without_vector(self, model: str, *, user_id: str, limit: int) -> list[Record]:
         """Those that ``nearest`` cannot find with this model, oldest first."""
         return await self._load(
@@ -82,7 +139,8 @@ class MemoryRows[Record: DomainModel]:
         )
 
     async def set_vector(self, id: UUID, embedding: Embedding, *, user_id: str) -> bool:
-        """False if the row is gone. Its text never changes, so the vector cannot be outdated."""
+        """False if the row is gone. Only the curator changes the text of one, and it also adds
+        the vectors, one thing after the other. So a vector cannot be outdated."""
         own = (self._table.c.id == id, self._table.c.user_id == user_id, *self.current)
         async with self._engine.begin() as conn:
             result = await conn.execute(update(self._table).where(*own).values(embedding.columns()))

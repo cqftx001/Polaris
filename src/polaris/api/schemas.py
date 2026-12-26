@@ -15,6 +15,7 @@ from polaris.core.sessions import SessionRecord, StoredMessage
 from polaris.ext.mcp_host.connection import ServerState
 from polaris.memory.episodes import DailyNoteSummary
 from polaris.memory.facts import Fact
+from polaris.memory.recall import Memory
 from polaris.rag.citations import Citation
 from polaris.rag.documents import DocumentRecord
 from polaris.rag.parsing import MESSAGES
@@ -140,6 +141,10 @@ class DailyNoteList(DomainModel):
 
 class FactList(DomainModel):
     facts: list[Fact]
+
+
+class MemoryList(DomainModel):
+    memories: list[Memory]
 
 
 class DocumentProblem(DomainModel):
