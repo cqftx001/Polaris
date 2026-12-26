@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from datetime import date
 from typing import Annotated
 from uuid import UUID
 
@@ -11,6 +12,7 @@ from starlette.datastructures import UploadFile
 from polaris.api.errors import ApiError
 from polaris.api.schemas import (
     Approval,
+    DailyNoteList,
     Decision,
     DocumentList,
     DocumentView,
@@ -40,6 +42,7 @@ from polaris.core.events import InvocationStatus, RunStatus
 from polaris.core.messages import TOOL_NAME_PATTERN, AssistantMessage
 from polaris.core.sessions import SessionRecord
 from polaris.ext.mcp_host.config import SERVER_NAME
+from polaris.memory.episodes import DailyNote
 from polaris.rag.parsing import MAX_FILE_BYTES, MESSAGES, DocumentError
 from polaris.security.rules import Rule
 from polaris.tools.notes import Note
@@ -117,6 +120,15 @@ async def list_sessions(
 @router.get("/sessions/{session_id}")
 async def get_session(session_id: UUID, app: App, user: User) -> SessionRecord:
     return await app.sessions.get(session_id, user_id=user)
+
+
+@router.post("/sessions/{session_id}/close")
+async def close_session(session_id: UUID, app: App, user: User) -> SessionRecord:
+    """You are done with it, so that Polaris can remember it now and not after 30 minutes.
+
+    409 while a run is active. A new message opens the session again.
+    """
+    return await app.close_session(session_id, user_id=user)
 
 
 @router.get("/sessions/{session_id}/messages")
@@ -398,3 +410,21 @@ async def search(body: SearchRequest, app: App, user: User) -> SearchView:
     found = await app.retriever.search(body.query, user_id=user, limit=body.limit, mode=body.mode)
     hits = [SearchHit.model_validate(asdict(hit)) for hit in found.hits]
     return SearchView(hits=hits, complete=found.complete)
+
+
+@router.get("/daily-notes")
+async def list_daily_notes(
+    app: App, user: User, limit: Limit = 50, offset: Annotated[int, Query(ge=0, le=10**6)] = 0
+) -> DailyNoteList:
+    """The days that have a note, the latest first."""
+    found = await app.episodes.list_daily_notes(user_id=user, limit=limit, offset=offset)
+    return DailyNoteList(notes=found)
+
+
+@router.get("/daily-notes/{day}")
+async def get_daily_note(day: date, app: App, user: User) -> DailyNote:
+    """What you studied that day, as Markdown. It is written when the day is over."""
+    note = await app.episodes.daily_note(day, user_id=user)
+    if note is None:
+        raise ApiError(404, "not_found", "There is no note for this day.")
+    return note

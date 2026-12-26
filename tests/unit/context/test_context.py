@@ -6,7 +6,7 @@ from uuid import UUID
 import pytest
 
 from polaris.context.builder import RULES, Context, Layers, RunInput
-from polaris.context.compaction import ContextLimits, summary_request, usable_summary
+from polaris.context.compaction import ContextLimits, summary_request, usable_text
 from polaris.context.entries import Entry
 from polaris.context.ledger import MAX_LINES, Ledger
 from polaris.context.tokens import estimate_message, estimate_tokens
@@ -178,7 +178,7 @@ def test_a_long_message_is_only_cut_if_there_is_no_room() -> None:
     ],
 )
 def test_only_a_whole_and_short_summary_is_used(text: str, reason: str, usable: bool) -> None:
-    assert usable_summary(text, reason, LIMITS) is usable
+    assert usable_text(text, reason, LIMITS.summary_tokens) is usable
 
 
 def test_a_new_compaction_needs_some_growth() -> None:

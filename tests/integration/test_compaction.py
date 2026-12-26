@@ -23,6 +23,7 @@ from polaris.core.messages import ToolMessage, UserMessage
 from polaris.core.sessions import Sessions
 from polaris.core.worker import Worker
 from polaris.db import create_engine
+from polaris.ext.hooks import Hooks
 from polaris.model.gateway import ModelGateway
 from polaris.model.mock import EmitUsage, Fail, MockProvider, Text, ToolCall, Turn
 from polaris.model.openai_compat import to_wire_messages
@@ -60,6 +61,7 @@ class Setup:
     def __init__(self, engine: Any):
         self.limits = ContextLimits(8_000)
         self.readable = True
+        self.hooks = Hooks()
         self.engine = engine
         self.journal = Journal(engine)
         self.sessions = Sessions(engine, self.journal)
@@ -101,6 +103,7 @@ class Setup:
             ModelGateway(self, sleep=no_sleep),
             ToolExecutor(self.tools if self.readable else self.tools.subset(["look"])),
             limits=self.limits,
+            hooks=self.hooks,
         )
         worker = Worker(
             self.engine, loop, journal=self.journal, takeover_delay_s=0, lock_wait_s=10, scan_s=60

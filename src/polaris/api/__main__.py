@@ -9,6 +9,7 @@ from polaris.context.compaction import ContextLimits
 from polaris.core.loop import AgentLoop
 from polaris.ext.mcp_host.host import load_host
 from polaris.ext.skills import load_skills
+from polaris.memory.curator import MemoryOptions
 from polaris.model.connect import embedder_for, provider_for
 from polaris.model.embedding import (
     EmbeddingGateway,
@@ -81,6 +82,7 @@ def main() -> int:
         skills=load_skills(settings.skills_dir),
         mcp=mcp,
         sandbox=Sandbox(),  # without Docker the tool says that it is not available
+        memory=MemoryOptions(settings.timezone) if settings.memory else None,
         on_stop=stop,
     )
     Server(app, settings.host, settings.port).run()  # exits with 3 if the app cannot start

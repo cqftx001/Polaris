@@ -150,3 +150,19 @@ def test_the_server_uses_ollama_where_it_is_configured(
 def test_the_example_leaves_the_size_of_the_context_to_the_provider() -> None:
     lines = Path(".env.example").read_text().splitlines()
     assert "POLARIS_CONTEXT_TOKENS=" in lines
+
+
+def test_the_memory_and_the_time_zone() -> None:
+    env = {"POLARIS_PROVIDER": "qwen", "POLARIS_API_TOKENS": f"me:{GOOD}"}
+    settings = load_api_settings(env)
+    assert (settings.memory, settings.timezone) == (True, None)
+    settings = load_api_settings(
+        env | {"POLARIS_MEMORY": "off", "POLARIS_TIMEZONE": "Asia/Shanghai"}
+    )
+    assert (settings.memory, str(settings.timezone)) == (False, "Asia/Shanghai")
+    for name, value in (
+        ("POLARIS_MEMORY", "no"),
+        *(("POLARIS_TIMEZONE", zone) for zone in ("Nowhere/City", "America", "../etc/passwd")),
+    ):
+        with pytest.raises(ValueError, match=name):
+            load_api_settings(env | {name: value})

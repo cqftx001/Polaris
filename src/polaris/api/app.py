@@ -26,6 +26,7 @@ from polaris.core.worker import WorkerAlreadyRunning
 from polaris.db import create_engine
 from polaris.ext.mcp_host.host import McpHost
 from polaris.ext.skills import Skill
+from polaris.memory.curator import MemoryOptions
 from polaris.model.embedding import EmbeddingGateway
 from polaris.rag.parsing import MAX_FILE_BYTES
 from polaris.tools.sandbox import Sandbox
@@ -53,10 +54,12 @@ def create_app(
     skills: Sequence[Skill] = (),
     mcp: McpHost | None = None,
     sandbox: Sandbox | None = None,
+    memory: MemoryOptions | None = None,
     on_stop: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
     """``tokens`` maps each API token to its user id. Without ``embeddings`` the server takes no
-    documents. ``on_stop`` runs after the last run.
+    documents, without ``memory`` it remembers no conversations. ``on_stop`` runs
+    after the last run.
     """
     options = stream_options or StreamOptions()
 
@@ -74,6 +77,7 @@ def create_app(
                 skills=skills,
                 mcp=mcp,
                 sandbox=sandbox,
+                memory=memory,
             )
             app.state.service = service
             try:

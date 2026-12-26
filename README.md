@@ -154,6 +154,37 @@ curl -s $API/notes/$ID -H "$AUTH"
 curl -s -X DELETE $API/notes/$ID -H "$AUTH"
 ```
 
+## Memory
+
+Polaris keeps what your conversations were about: topics, conclusions, what you prefer and what you
+had trouble with. It does so when
+
+- you end a session: `curl -s -X POST $API/sessions/$SESSION/close -H "$AUTH"` (409 while a run is
+  active; a new message opens it again);
+- a session was quiet for 30 minutes;
+- a long conversation is about to be shortened, see [below](#long-conversations). If that fails, no
+  messages are replaced by a summary (old tool results can still be cleared).
+
+When a day is over, it writes a study note about it: what you learned, what was difficult, what to
+review. If more of that day is archived later, the note is written again.
+
+```bash
+curl -s $API/daily-notes -H "$AUTH"                         # the days, the latest first
+curl -s $API/daily-notes/2026-12-25 -H "$AUTH" | jq -r .body  # Markdown
+```
+
+`POLARIS_TIMEZONE` says when a day ends. Without it, it is the time zone of the computer, which in a
+container is often UTC.
+
+Nothing reads this memory in a conversation yet.
+
+What it costs: one call to the model for each archived part of up to about 20,000 tokens, and one
+for each daily note. A short conversation took about 700 tokens in and 500 out, its note 500 and
+1,100. They are sent to the provider that answers, are not in the budget of a run, and the log has
+their tokens. At the first start, all earlier conversations are archived too. If the model refuses a
+conversation, only your questions are kept. Runs it had already refused are left out. If there are
+embeddings, the summaries are sent there as well. `POLARIS_MEMORY=off` turns all of this off.
+
 ## Skills
 
 A skill is a folder in `skills/` (or `POLARIS_SKILLS_DIR`) with a `SKILL.md`: instructions for one

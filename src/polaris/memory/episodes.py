@@ -8,6 +8,7 @@ and the scan for idle sessions want the same ones (§14.3).
 from __future__ import annotations
 
 from datetime import date
+from typing import Any
 from uuid import UUID, uuid4
 
 from pydantic import AwareDatetime
@@ -38,10 +39,13 @@ class Episode(DomainModel):
     created_at: AwareDatetime
 
 
-class DailyNote(DomainModel):
+class DailyNoteSummary(DomainModel):
     day: date
-    body: str
     updated_at: AwareDatetime
+
+
+class DailyNote(DailyNoteSummary):
+    body: str
 
 
 class Episodes(MemoryRows[Episode]):
@@ -115,23 +119,39 @@ class Episodes(MemoryRows[Episode]):
             .order_by(episodes.c.created_at, episodes.c.id)
         )
 
-    async def save_daily_note(self, day: date, body: str, *, user_id: str) -> None:
-        """Replaces the one of that day."""
+    async def save_daily_note(self, day: date, body: str, *, user_id: str, episodes: int) -> None:
+        """Replaces the one of that day. ``episodes``: how many it was made from."""
         statement = upsert(daily_notes).values(
-            user_id=user_id, day=day, body=clean(body, MAX_NOTE_CHARS)
+            user_id=user_id, day=day, body=clean(body, MAX_NOTE_CHARS), episodes=episodes
         )
         async with self._engine.begin() as conn:
             await conn.execute(
                 statement.on_conflict_do_update(
                     index_elements=["user_id", "day"],
-                    set_={"body": statement.excluded.body, "updated_at": func.now()},
+                    set_={
+                        "body": statement.excluded.body,
+                        "episodes": episodes,
+                        "updated_at": func.now(),
+                    },
                 )
             )
 
     async def daily_note(self, day: date, *, user_id: str) -> DailyNote | None:
-        query = select(daily_notes.c.day, daily_notes.c.body, daily_notes.c.updated_at).where(
-            daily_notes.c.user_id == user_id, daily_notes.c.day == day
-        )
+        query = _notes(DailyNote, user_id).where(daily_notes.c.day == day)
         async with self._engine.connect() as conn:
             row = (await conn.execute(query)).mappings().one_or_none()
         return DailyNote(**row) if row else None
+
+    async def list_daily_notes(
+        self, *, user_id: str, limit: int, offset: int = 0
+    ) -> list[DailyNoteSummary]:
+        """The latest day first."""
+        query = _notes(DailyNoteSummary, user_id).order_by(daily_notes.c.day.desc())
+        async with self._engine.connect() as conn:
+            rows = (await conn.execute(query.limit(limit).offset(offset))).mappings().all()
+        return [DailyNoteSummary(**row) for row in rows]
+
+
+def _notes(model: type[DomainModel], user_id: str) -> Any:
+    columns = (daily_notes.c[name] for name in model.model_fields)
+    return select(*columns).where(daily_notes.c.user_id == user_id)

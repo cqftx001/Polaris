@@ -8,6 +8,7 @@ import os
 import re
 import sys
 from collections.abc import AsyncIterator, Callable
+from datetime import date
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -354,7 +355,9 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
         "invocation_id": run["needs_decision"][0]["invocation_id"],
         "tool_name": "send",
         "note_id": await server.service.notes.save("t", "b", user_id=ALICE, key=uuid4()),
+        "day": date(2026, 12, 25),
     }
+    await server.service.episodes.save_daily_note(ids["day"], "b", user_id=ALICE, episodes=1)
     bodies = {
         "/v1/sessions": {},
         "/v1/sessions/{session_id}/runs": {"content": "hello"},
@@ -371,7 +374,7 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
                 url = re.sub(r"\{(\w+)\}", lambda match: str(ids[match[1]]), path)
                 body = bodies[path] if method in {"post", "put"} and path in bodies else None
                 found.append((method.upper(), url, body))
-    assert len(found) == 23
+    assert len(found) == 26
     return found
 
 
@@ -407,7 +410,7 @@ async def test_other_users_see_and_change_nothing(server: Running, api: Api) -> 
         elif url == "/v1/documents":  # this server takes none
             assert (method, answer.status_code) in {("GET", 200), ("POST", 503)}
             assert method == "POST" or answer.json() == {"documents": []}
-        elif url == "/v1/notes":
+        elif url in {"/v1/notes", "/v1/daily-notes"}:
             assert (answer.status_code, answer.json()) == (200, {"notes": []})
         elif url == "/v1/skills":  # the same for everyone, and nobody's data
             assert (answer.status_code, answer.json()) == (200, {"skills": []})
