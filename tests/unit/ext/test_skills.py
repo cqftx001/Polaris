@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from uuid import UUID
 
@@ -8,6 +9,7 @@ import pytest
 
 from polaris.context.builder import Context, Layers, RunInput
 from polaris.context.entries import Entry
+from polaris.context.ledger import Ledger
 from polaris.core.messages import AssistantMessage, ToolCall, ToolMessage, UserMessage
 from polaris.ext.skills import (
     MAX_FILES,
@@ -83,6 +85,8 @@ def test_no_skills_leave_no_trace(tmp_path: Path) -> None:
         ("---\n- a list\n---\nText.", "no keys"),
         ("---\nname: [\n---\nText.", "not valid YAML"),
         ("---\nname: !!python/object/apply:os.getcwd []\n---\nText.", "not valid YAML"),
+        ("---\nname: bad\nflag: !!bool maybe\n---\nText.", "not valid YAML"),
+        ("---\nname: bad\nsize: !!int ''\n---\nText.", "not valid YAML"),
         ("---\nname: Bad\ndescription: x\n---\nText.", "lower-case"),
         ("---\nname: other\ndescription: x\n---\nText.", "differs"),
         ("---\nname: bad\n---\nText.", "no description"),
@@ -187,3 +191,37 @@ def test_the_shipped_skills_are_usable(caplog: pytest.LogCaptureFixture) -> None
     for skill in skills.values():
         assert "search_documents" in skill.text
         assert "英文" in skill.text
+
+
+def test_a_description_can_always_be_sent(tmp_path: Path) -> None:
+    """Half an emoji, as some generators escape it, would make every request fail."""
+    write(tmp_path, "s", '---\nname: s\ndescription: "a \\ud83d b \\0 c"\n---\nText.')
+    assert "- s: a \ufffd b \ufffd c" in skill_index(load_skills(tmp_path)).encode().decode()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
+def test_unreadable_folders_are_named_in_the_log(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = tmp_path / "skills"
+    folder = write(root, "s").parent
+    write(root, "s", "x", "closed/x.md")
+    (folder / "linked").symlink_to(tmp_path)
+    (folder / "closed").chmod(0)
+    try:
+        assert [skill.files for skill in load_skills(root)] == [{}]
+        assert "'closed'" in caplog.text and "'linked'" in caplog.text
+        root.chmod(0)
+        assert load_skills(root) == ()
+        assert str(root) in caplog.text
+    finally:
+        root.chmod(0o700)
+        (folder / "closed").chmod(0o700)
+
+
+def test_the_ledger_does_not_offer_to_read_a_skill_as_a_result() -> None:
+    asked = AssistantMessage(tool_calls=(ToolCall(id="c", name=SKILL_TOOL, arguments={}),))
+    result = ToolMessage(tool_call_id="c", name=SKILL_TOOL, content="x")
+    run = UUID(int=7)
+    entries = [Entry(asked, None, run, 1), Entry(result, None, run, 1, 0)]
+    assert Ledger().extended(entries).lines == ("- Tool load_skill {}: ok",)

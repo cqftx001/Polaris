@@ -586,6 +586,8 @@ async def test_the_real_entry_point(new_database: Callable[..., str]) -> None:
                 except httpx2.TransportError:
                     await asyncio.sleep(0.05)
         assert await api.session()
+        # The skills of the repository, where the tests are started.
+        assert len((await api.call("GET", "/v1/skills"))["skills"]) == 2
         process.terminate()
         _, output = await asyncio.wait_for(process.communicate(), 10)
     finally:

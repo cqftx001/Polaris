@@ -24,6 +24,7 @@ from pathlib import Path
 import yaml
 from pydantic import Field
 
+from polaris.core.text import storable
 from polaris.tools.executor import ToolError
 from polaris.tools.registry import SKILL_TOOL, SideEffect, Tool, ToolArgs, ToolContext
 
@@ -66,25 +67,33 @@ class Skill:
 
 def load_skills(directory: Path) -> tuple[Skill, ...]:
     """All usable skills, by name. A broken one is left out, so that the others still work."""
-    if not directory.is_dir():
+    where = directory.absolute()  # the default depends on where the server was started
+    try:
+        folders = sorted(directory.iterdir())
+    except OSError as error:
+        logger.warning("no skills: cannot read %s (%s)", where, type(error).__name__)
         return ()
     found: list[Skill] = []
     size = 0
-    for folder in sorted(directory.iterdir()):
-        if folder.name.startswith(".") or not (folder.is_dir() or folder.is_symlink()):
-            continue
+    for folder in folders:
         try:
+            if folder.name.startswith(".") or not (folder.is_dir() or folder.is_symlink()):
+                continue
             skill = _load(folder)
-            size += len(skill.entry)
-            if size > MAX_INDEX_CHARS:
-                size -= len(skill.entry)
+            if size + len(skill.entry) > MAX_INDEX_CHARS:
                 raise BadSkill(f"the index would have more than {MAX_INDEX_CHARS} characters")
         except (BadSkill, OSError) as error:
-            reason = error if isinstance(error, BadSkill) else type(error).__name__
-            logger.warning("skill %r is left out: %s", folder.name, reason)
+            _left_out(f"skill {folder.name!r}", error)
             continue
+        size += len(skill.entry)
         found.append(skill)
+    logger.info("%d skills loaded from %s", len(found), where)
     return tuple(found)
+
+
+def _left_out(what: str, error: BadSkill | OSError) -> None:
+    reason = error if isinstance(error, BadSkill) else type(error).__name__
+    logger.warning("%s is left out: %s", what, reason)
 
 
 def _load(folder: Path) -> Skill:
@@ -95,7 +104,7 @@ def _load(folder: Path) -> Skill:
         raise BadSkill(f"{SKILL_FILE} does not begin with front matter between two lines of ---")
     try:
         meta = yaml.safe_load(match[1])
-    except (yaml.YAMLError, ValueError, RecursionError):
+    except Exception:  # not only YAMLError: `!!bool maybe` is a KeyError
         raise BadSkill("its front matter is not valid YAML") from None
     if not isinstance(meta, dict):
         raise BadSkill("its front matter has no keys")
@@ -106,7 +115,7 @@ def _load(folder: Path) -> Skill:
         raise BadSkill("its name differs from the name of the folder")
     if not isinstance(description, str) or not description.strip():
         raise BadSkill("it has no description")
-    if len(description := " ".join(description.split())) > MAX_DESCRIPTION_CHARS:
+    if len(description := " ".join(storable(description).split())) > MAX_DESCRIPTION_CHARS:
         raise BadSkill(f"its description has more than {MAX_DESCRIPTION_CHARS} characters")
     if not (text := match[2].strip()):
         raise BadSkill(f"{SKILL_FILE} has no text after the front matter")
@@ -116,9 +125,15 @@ def _load(folder: Path) -> Skill:
 def _files(folder: Path) -> dict[str, str]:
     """The other text files. One that cannot be used is left out, the skill stays."""
     files: dict[str, str] = {}
-    for parent, folders, names in os.walk(folder):  # does not follow links
+
+    def unreadable(error: OSError) -> None:
+        name = Path(error.filename).name
+        _left_out(f"skill {folder.name!r}: folder {name!r}", error)
+
+    for parent, folders, names in os.walk(folder, onerror=unreadable):
         folders[:] = sorted(name for name in folders if not name.startswith("."))
-        for name in sorted(names):
+        links = [name for name in folders if Path(parent, name).is_symlink()]  # not followed
+        for name in sorted([*names, *links]):
             path = Path(parent, name)
             shown = path.relative_to(folder).as_posix()
             if name.startswith(".") or shown == SKILL_FILE:
@@ -130,8 +145,7 @@ def _files(folder: Path) -> dict[str, str]:
                     raise BadSkill(f"there are more than {MAX_FILES} files")
                 files[shown] = _read(path)
             except (BadSkill, OSError) as error:
-                reason = error if isinstance(error, BadSkill) else type(error).__name__
-                logger.warning("skill %r: file %r is left out: %s", folder.name, shown, reason)
+                _left_out(f"skill {folder.name!r}: file {shown!r}", error)
     return files
 
 
