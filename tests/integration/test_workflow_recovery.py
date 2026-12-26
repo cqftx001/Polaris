@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import multiprocessing
+import signal
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +20,7 @@ import pytest
 
 from polaris.db import create_engine
 from tests.integration import workflow_child
+from tests.integration.api_server import ALICE
 from tests.integration.workflow_child import Study, add_document
 
 pytestmark = pytest.mark.integration
@@ -40,6 +42,7 @@ def process(
         raise TimeoutError("the process did not end")
     assert not (folder / "error").exists(), (folder / "error").read_text()
     writes = folder / "writes"
+    assert child.exitcode == (0 if writes.exists() else -signal.SIGKILL)
     return int(writes.read_text()) if writes.exists() else None
 
 
@@ -58,7 +61,8 @@ def stored(url: str) -> dict[str, Any]:
         runs = conn.execute("SELECT id, profile, status FROM runs ORDER BY id").fetchall()
         calls = conn.execute("SELECT id, status FROM tool_invocations ORDER BY id").fetchall()
         left = conn.execute("SELECT count(*) FROM checkpoints").fetchall()
-    return {"workflow": found, "runs": runs, "calls": calls, "left": left}
+        steps = conn.execute("SELECT run_id, step_no FROM steps ORDER BY 1, 2").fetchall()
+    return {"steps": steps, "workflow": found, "runs": runs, "calls": calls, "left": left}
 
 
 def answered(url: str) -> int:
@@ -115,18 +119,19 @@ def test_a_kill_anywhere(name: str, new_database: Callable[..., str], tmp_path: 
         if killed:
             known = answered(url)
             requests(folder)
-            assert process(url, folder, name) is not None
+            when = "go on" if stored(url)["workflow"] else "start"  # it died before it began
+            assert process(url, folder, name, when=when) is not None
             assert requests(folder) == asked - known  # nothing that is stored is asked again
         assert stored(url) == expected
         study = Study(folder)
         assert study.events == events
         assert len({event for event, _ in study.calls}) == len(events)
+        assert {user for _, user in study.calls} <= {ALICE}
         return killed
 
     points: list[tuple[int | str, str]] = [(f"model:{n}", "in") for n in range(1, asked + 1)]
     points += [(f"alone:{n}", "in") for n in range(1, int((whole / "saves").read_text()) + 1)]
-    if name == "lecture":
-        points.append(("record", "after"))
+    points.append(("record", "after") if name == "lecture" else ("branch", "in"))
     points += [(n, when) for n in range(1, writes + 1) for when in ("before", "after")]
     with ThreadPoolExecutor(4) as pool:
         checks = {point: pool.submit(check, *point) for point in points}
@@ -134,4 +139,7 @@ def test_a_kill_anywhere(name: str, new_database: Callable[..., str], tmp_path: 
     assert not failures, "\n".join(failures[:10])
     # Topics that go on at the same time do not always need the same number of writes.
     alive = [point for point, c in checks.items() if not c.result()]
+    assert all(isinstance(at, int) for at, _ in alive), alive
     assert len(alive) <= (0 if name == "lecture" else writes // 10), alive
+    alone = [folder for folder in tmp_path.glob("in_alone:*") if (folder / "results").exists()]
+    assert len(alone) >= 5, "it died before the results were stored"

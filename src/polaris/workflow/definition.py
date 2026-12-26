@@ -47,7 +47,6 @@ class Kit:
     documents: Documents
     citations: Citations
     sandbox: Sandbox | None
-    by_meaning: bool  # whether documents can be searched by it, or only by words
 
 
 class Workflow(Protocol):

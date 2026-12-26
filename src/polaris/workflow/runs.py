@@ -314,7 +314,7 @@ def _read(
 ) -> tuple[ToolOutcome, str, bool]:
     """What became of the call (§14.8). The status of the run does not say it: a run in which
     the tool failed has succeeded, and one that ended early may have done its work."""
-    if run.status is RunStatus.CANCELLED:
+    if run.status is RunStatus.CANCELLED or run.cancel_requested:  # see ``Runs.run``
         return ToolOutcome.CANCELLED, run.status_reason or "", False
     if call is None or call.result is None:
         return ToolOutcome.FAILED, run.status_reason or "", False

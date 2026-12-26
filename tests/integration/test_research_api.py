@@ -34,7 +34,9 @@ async def test_from_the_question_to_the_report(lesson: Class) -> None:
         assert progress["topics"] == [
             {"title": title, "ask": title, "found": True} for title in ("Lock", "Snapshot")
         ]
-        assert await lesson.sql("SELECT 1 FROM checkpoints") == []
+        async with asyncio.timeout(10):  # its state goes after the end
+            while await lesson.sql("SELECT 1 FROM checkpoints"):
+                await asyncio.sleep(0.02)
         path = f"/v1/workflows/{workflow_id}"
         await lesson.running.bob.call("GET", path, 404)
         # The documents of Bob are others: there are none.
@@ -64,6 +66,15 @@ async def test_without_a_model(lesson: Class) -> None:
     assert "did not finish" in progress["report"]
 
 
+async def test_a_search_without_any_words_is_none(lesson: Class) -> None:
+    """This server has no vectors, and "==" is no word."""
+    scholar = Scholar(again="==")
+    scholar.first = [("Lock", None), ("!=", None)]
+    async with lesson.open(provider=scholar):
+        progress = await lesson.end(await begin(lesson), "completed_with_skips", "missing_topics")
+    assert (progress["missing"], progress["unfinished"]) == (["!="], ["!="])
+
+
 async def test_wrong_input(lesson: Class) -> None:
     async with lesson.open(provider=Scholar()):
         for given in ({"question": " "}, {"question": 1}, {"question": "x", "more": 1}):
@@ -87,11 +98,17 @@ async def test_a_search_that_the_user_wants_to_approve(lesson: Class) -> None:
         assert view["status"] == "completed"
         assert len(await lesson.sql("SELECT 1 FROM approvals WHERE status = 'approved'")) == 3
 
-        workflow_id = await begin(lesson)
-        await lesson.until(workflow_id, "run:*")
-        await lesson.api.call("POST", f"/v1/workflows/{workflow_id}/cancel", 202)
-        await lesson.end(workflow_id, "aborted", "cancelled")
-        assert not await lesson.sql("SELECT 1 FROM runs WHERE status = 'paused'")
+        for what in ("workflow", "run"):
+            workflow_id = await begin(lesson)
+            async with asyncio.timeout(20):
+                while len(questions := (await lesson.get(workflow_id))["questions"]) < 2:
+                    await asyncio.sleep(0.02)
+            path = f"/v1/workflows/{workflow_id}"
+            if what == "run":  # one of the two that wait
+                path = f"/v1/runs/{questions[0]['run_id']}"
+            await lesson.api.call("POST", f"{path}/cancel", 202)
+            await lesson.end(workflow_id, "aborted", "cancelled")
+            assert not await lesson.sql("SELECT 1 FROM runs WHERE status = 'paused'")
 
 
 @pytest.mark.parametrize("what", ["workflow", "run"])

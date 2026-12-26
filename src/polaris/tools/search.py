@@ -79,7 +79,12 @@ def search_tool(retriever: Retriever) -> Tool[SearchArgs]:
                 end=start + text,
             )
             chunks.append(place.model_dump(mode="json"))
-        return ToolOutput(content, {"complete": result.complete, "chunks": chunks})
+        data: JsonValue = {
+            "complete": result.complete,
+            "thorough": result.thorough,
+            "chunks": chunks,
+        }
+        return ToolOutput(content, data)
 
     return Tool(
         SEARCH_TOOL,
