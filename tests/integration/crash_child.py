@@ -10,7 +10,8 @@ call with an unknown outcome, "approve", "deny" or "expire" for the call that wa
 approval, or "abandon", to give up on an interrupted run.
 
 A file "untrusted" in the work directory makes the output of ``look`` untrusted. A file
-"insist" adds a Stop hook that always wants the run to go on.
+"insist" adds a Stop hook that always wants the run to go on. A file "program_TOOL" makes the
+run a program run that calls this tool.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from sqlalchemy import event as sa_event
 from polaris.core.events import InvocationStatus
 from polaris.core.journal import Journal
 from polaris.core.loop import AgentLoop
+from polaris.core.profiles import PROGRAM
 from polaris.core.worker import Worker
 from polaris.db import create_engine
 from polaris.ext.hooks import Continue, Hooks, Stopping
@@ -42,6 +44,7 @@ from polaris.model.types import ModelEvent, ModelRequest
 from polaris.observability import tracing
 from polaris.tools.executor import ToolExecutor
 from polaris.tools.registry import SideEffect, Tool, ToolArgs, ToolContext, ToolRegistry
+from polaris.workflow.program import program_profile
 from tests.integration.traces import dump
 
 TURNS: list[Turn] = [
@@ -215,7 +218,13 @@ async def main(url: str, work_dir: Path, run_id: UUID, kill_at: str, when: str, 
     )
     max_resumes = 0 if action == "abandon" else 5
     # No delay: the test starts one process after the other.
-    working = Worker(engine, loop, max_resumes=max_resumes, takeover_delay_s=0)
+    working = Worker(
+        engine,
+        loop,
+        max_resumes=max_resumes,
+        takeover_delay_s=0,
+        profiles={PROGRAM: program_profile(tools(work_dir, kill_at))},
+    )
     worker = asyncio.create_task(working.run())
     # Not through the engine: watching must not add commits.
     plain_url = url.replace("postgresql+psycopg://", "postgresql://")

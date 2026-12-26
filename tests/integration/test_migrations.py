@@ -9,12 +9,14 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from sqlalchemy import CheckConstraint, Connection, create_engine, inspect, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 
 from polaris.config import Settings
 from polaris.core.journal import Journal
-from polaris.db import SCHEMA_REVISION, metadata
+from polaris.db import SCHEMA_REVISION, include_object, metadata
 from polaris.db import create_engine as create_async
 from tests.integration.conftest import alembic_config
 
@@ -44,7 +46,8 @@ def test_upgrade_matches_the_models_and_downgrade_removes_everything(settings: S
             command.upgrade(config, "head")
             engine = create_engine(url)
             with engine.connect() as conn:
-                assert compare_metadata(MigrationContext.configure(conn), metadata) == []
+                ours = MigrationContext.configure(conn, opts={"include_object": include_object})
+                assert compare_metadata(ours, metadata) == []
                 migrated = checks(conn)
                 conn.rollback()
                 # Let PostgreSQL normalise the models' checks the same way.
@@ -61,6 +64,53 @@ def test_upgrade_matches_the_models_and_downgrade_removes_everything(settings: S
     server.dispose()
     named = [c for t in metadata.tables.values() for c in t.constraints]
     assert len(migrated) == sum(isinstance(c, CheckConstraint) for c in named) == 13
+
+
+async def test_langgraph_finds_the_tables_it_would_make(
+    settings: Settings, empty_schema: str
+) -> None:
+    """If this fails after an update of the package, a migration has to do what is new."""
+
+    async def tables(url: str, *, setup: bool) -> list[Any]:
+        plain = make_url(url).set(drivername="postgresql").render_as_string(hide_password=False)
+        async with AsyncPostgresSaver.from_conn_string(plain) as saver:
+            if setup:
+                await saver.setup()
+            found: list[Any] = []
+            for query in (
+                "SELECT table_name, column_name, data_type, is_nullable, column_default "
+                "FROM information_schema.columns WHERE table_name LIKE 'checkpoint%' "
+                "ORDER BY table_name, column_name",
+                "SELECT indexdef FROM pg_indexes WHERE tablename LIKE 'checkpoint%' ORDER BY 1",
+                "SELECT v FROM checkpoint_migrations ORDER BY v",
+            ):
+                async with saver._cursor() as cursor:
+                    await cursor.execute(query)
+                    found.append(await cursor.fetchall())
+            return found
+
+    ours = await tables(settings.database_url, setup=False)
+    assert ours == await tables(empty_schema, setup=True)
+    assert all(ours)
+
+
+def test_open_runs_of_workflows_prevent_the_way_back(empty_schema: str) -> None:
+    """The code before has no profiles and would give them all tools."""
+    config = alembic_config(empty_schema)
+    command.upgrade(config, "head")
+    engine = create_engine(empty_schema, isolation_level="AUTOCOMMIT")
+    with engine.connect() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO runs (id, user_id, input_hash, status, budget_json, usage_json, "
+                "profile) VALUES (gen_random_uuid(), 'u', '', 'queued', '{}', '{}', 'program')"
+            )
+        )
+        with pytest.raises(DBAPIError, match="runs of workflows have not ended"):
+            command.downgrade(config, "0011")
+        conn.execute(text("UPDATE runs SET status = 'cancelled'"))
+        command.downgrade(config, "0011")
+    engine.dispose()
 
 
 def test_the_code_knows_the_newest_migration() -> None:

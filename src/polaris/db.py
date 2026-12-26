@@ -7,6 +7,7 @@ the two.
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Any
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
@@ -54,7 +55,20 @@ metadata = MetaData(
 
 
 # The newest migration, which this code needs. A test compares it with migrations/.
-SCHEMA_REVISION = "0011"
+SCHEMA_REVISION = "0012"
+
+# Made by a migration, but not in the models below: only the code of LangGraph uses them.
+_LANGGRAPH_TABLES = {
+    "checkpoints",
+    "checkpoint_blobs",
+    "checkpoint_writes",
+    "checkpoint_migrations",
+}
+
+
+def include_object(thing: Any, name: str | None, kind: str, *rest: Any) -> bool:
+    """For Alembic, which would drop what it does not find in the models."""
+    return (name if kind == "table" else thing.table.name) not in _LANGGRAPH_TABLES
 
 
 def create_engine(database_url: str) -> AsyncEngine:
@@ -115,6 +129,8 @@ runs = Table(
     Column("session_id", ForeignKey("sessions.id", ondelete="CASCADE")),
     Column("user_id", Text, nullable=False),
     Column("parent_ref", Text),
+    # Which model, instructions and tools it has, also after a crash (§14.8).
+    Column("profile", Text, nullable=False, server_default=text("'chat'")),
     Column("input_hash", Text, nullable=False),
     # What the run starts with. One of the two: a run of a session names its question, and
     # reads the messages up to that one. Any other run has its messages here.

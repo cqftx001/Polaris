@@ -25,9 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections import defaultdict
-from collections.abc import AsyncGenerator, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -35,6 +33,7 @@ from uuid import UUID
 from starlette.responses import StreamingResponse
 from starlette.types import Send
 
+from polaris.core.broadcast import Broadcaster
 from polaris.core.events import RunStatus, RunStatusChanged
 from polaris.core.journal import Journal
 
@@ -57,40 +56,6 @@ class StreamOptions:
     def interval_s(self, readers: int) -> float:
         wanted = max(self.min_interval_s, readers * self.interval_per_reader_s)
         return min(wanted, self.max_interval_s)
-
-
-class Broadcaster:
-    """Wakes the readers of a run after a write to it, within this process."""
-
-    def __init__(self) -> None:
-        self._readers: defaultdict[UUID, set[asyncio.Event]] = defaultdict(set)
-        self.closing = False
-
-    def notify(self, run_id: UUID) -> None:
-        for wake in self._readers.get(run_id, ()):
-            wake.set()
-
-    def close(self) -> None:
-        """End all streams, now and from now on. Clients reconnect to the next process."""
-        self.closing = True
-        for readers in self._readers.values():
-            for wake in readers:
-                wake.set()
-
-    @property
-    def reader_count(self) -> int:
-        return sum(len(readers) for readers in self._readers.values())
-
-    @contextmanager
-    def reading(self, run_id: UUID) -> Iterator[asyncio.Event]:
-        wake = asyncio.Event()
-        self._readers[run_id].add(wake)
-        try:
-            yield wake
-        finally:
-            self._readers[run_id].discard(wake)
-            if not self._readers[run_id]:
-                del self._readers[run_id]
 
 
 async def run_events(

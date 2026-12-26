@@ -1,0 +1,166 @@
+"""The parts of the workflow base that need no database (T4.1)."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+
+from polaris.context.builder import RunInput
+from polaris.core.budget import Budget, BudgetUsage, TokenUsage
+from polaris.core.journal import run_input_hash
+from polaris.ext.hooks import Continue, Hooks
+from polaris.tools.registry import Tool, ToolArgs, ToolContext, ToolRegistry
+from polaris.workflow.graph import _STORED
+from polaris.workflow.program import ProgramCall, program_profile
+from polaris.workflow.runs import _wait_since, run_id_for
+from polaris.workflow.state import share, total_usage
+
+
+def test_the_ids_never_change() -> None:
+    """Otherwise workflows that wait in the database would do their work again."""
+    assert str(run_id_for("t", "n", "i", 1)) == "b78c5757-222a-5d62-8048-5b6ac53d281e"
+    assert str(run_id_for("t", "n", "i", 1, 1)) == "bac2ae1c-b249-5843-a684-b9b601e7363a"
+
+
+async def test_a_node_that_runs_again_does_not_wait_again() -> None:
+    async with asyncio.timeout(1):
+        await _wait_since(datetime.now(UTC) - timedelta(seconds=61), 60)
+        await _wait_since(datetime.now(UTC) - timedelta(seconds=59.9), 60)
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.1):
+                await _wait_since(datetime.now(UTC), 60)
+
+
+def test_every_part_of_the_place_counts() -> None:
+    places: list[tuple[Any, ...]] = [
+        ("a", "b", "c", 1),
+        ("a:b", "c", "", 1),
+        ("a", "b:c", "", 1),
+        ("x", "b", "c", 1),
+        ("a", "x", "c", 1),
+        ("a", "b", "x", 1),
+        ("a", "b", "c", 2),
+        ("a", "b", "c", 1, 1),
+        ("a", "b", "c", 1, 2),
+    ]
+    assert len({run_id_for(*place) for place in places}) == len(places)
+
+
+def used(**values: Any) -> BudgetUsage:
+    return BudgetUsage(**values)
+
+
+def test_runs_share_what_is_left() -> None:
+    total = Budget(
+        max_steps=50,
+        max_total_tokens=100_000,
+        max_cost_usd=Decimal("2"),
+        max_wall_seconds=1000,
+        max_tool_calls=40,
+    )
+    spent = used(
+        steps=10,
+        tokens=TokenUsage(input_tokens=15_000, output_tokens=5_000),
+        cost_usd=Decimal("0.5"),
+        wall_seconds=250,
+        tool_calls=10,
+    )
+    each = share(total, {"a": spent}, 2)
+    assert each == Budget(
+        max_steps=16,
+        max_total_tokens=32_000,
+        max_cost_usd=Decimal("0.6"),
+        max_wall_seconds=300,
+        max_tool_calls=12,
+    )
+    rest = share(total, {"a": spent}, 1, part=1)
+    assert rest and rest.max_total_tokens == 80_000
+    exact = share(Budget(max_total_tokens=30_000), {}, 6)
+    assert exact and exact.max_total_tokens == 4_000
+
+
+@pytest.mark.parametrize(
+    "spent",
+    [
+        used(steps=19),
+        used(tokens=TokenUsage(input_tokens=196_000)),
+        used(tokens=TokenUsage(input_tokens=300_000)),  # more than there was
+        used(cost_usd=Decimal("0.999")),
+        used(wall_seconds=290),
+        used(tool_calls=50),
+    ],
+)
+def test_too_little_of_anything_is_not_shared(spent: BudgetUsage) -> None:
+    assert share(Budget(), {}, 1) is not None
+    assert share(Budget(), {"a": spent}, 1) is None
+
+
+def test_usage_adds_up_and_can_be_stored() -> None:
+    one = used(
+        steps=1,
+        tokens=TokenUsage(input_tokens=2, output_tokens=3),
+        cost_usd=Decimal("0.1"),
+        wall_seconds=4,
+        tool_calls=5,
+    )
+    assert total_usage({"a": one, "b": one}) == used(
+        steps=2,
+        tokens=TokenUsage(input_tokens=4, output_tokens=6),
+        cost_usd=Decimal("0.2"),
+        wall_seconds=8,
+        tool_calls=10,
+    )
+    serde = JsonPlusSerializer(allowed_msgpack_modules=_STORED)
+    for value in (one, Budget()):
+        restored = serde.loads_typed(serde.dumps_typed(value))
+        assert restored == value and type(restored) is type(value)
+
+
+class Args(ToolArgs):
+    q: str = ""
+
+
+async def _handler(args: Args, ctx: ToolContext) -> str:
+    return "done"
+
+
+def test_a_program_reaches_only_its_tool() -> None:
+    names = ("one", "two")
+    tools = ToolRegistry([Tool(name, "A tool.", Args, _handler) for name in names])
+    loop_for = program_profile(tools)
+
+    def reach(tool: str) -> list[str]:
+        given = RunInput.of([ProgramCall(tool=tool, arguments={}).message()])
+        return loop_for(given).registry.names
+
+    assert (reach("one"), reach("three")) == (["one"], [])
+
+
+def test_the_order_of_the_arguments_is_no_other_input() -> None:
+    one = ProgramCall(tool="t", arguments={"a": 1, "b": {"c": 2, "d": 3}})
+    other = ProgramCall(tool="t", arguments={"b": {"d": 3, "c": 2}, "a": 1})
+    assert run_input_hash("u", [one.message()]) == run_input_hash("u", [other.message()])
+
+
+async def test_no_stop_hook_talks_to_a_program() -> None:
+    hooks = Hooks()
+
+    async def more(stopping: Any) -> Continue:
+        return Continue("More.")
+
+    async def block(use: Any) -> Any:
+        raise ValueError(uuid4())
+
+    hooks.on_stop("more", more)
+    hooks.on_pre_tool_use("block", block)
+    given = RunInput.of([ProgramCall(tool="t", arguments={}).message()])
+    limited = program_profile(ToolRegistry(), hooks)(given).hooks
+    assert await limited.stop(None) is None  # type: ignore[arg-type]
+    assert await limited.pre_tool_use(None)  # type: ignore[arg-type]
+    assert await hooks.stop(None) == "More."  # type: ignore[arg-type]

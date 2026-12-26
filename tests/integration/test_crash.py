@@ -24,10 +24,13 @@ from polaris.core.budget import Budget
 from polaris.core.events import InvocationStatus, RunContinued, RunStatus, TextDelta, TextReset
 from polaris.core.journal import InvocationRecord, Journal, RunRecord
 from polaris.core.messages import Message, UserMessage
+from polaris.core.profiles import CHAT, PROGRAM
 from polaris.core.sessions import Sessions
 from polaris.db import create_engine
 from polaris.security.permissions import AskReason, Permission
 from polaris.security.rules import Rules
+from polaris.workflow.program import BUDGET as PROGRAM_BUDGET
+from polaris.workflow.program import ProgramCall
 from tests.integration import crash_child
 from tests.integration.crash_child import TURNS
 from tests.integration.traces import Trace
@@ -89,12 +92,16 @@ class Case:
             await Rules(journal._engine).set("send", Permission.ALLOW, user_id="u")
             sessions = Sessions(journal._engine, journal)
             session = await sessions.create(user_id="u")
+            program = [flag.removeprefix("program_") for flag in flags if "program_" in flag]
+            question = UserMessage(content="hi")
             await journal.create_run(
                 RUN_ID,
-                [UserMessage(content="hi")],
+                [ProgramCall(tool=program[0], arguments={}).message() if program else question],
                 user_id="u",
-                budget=Budget(),
+                budget=PROGRAM_BUDGET if program else Budget(),
                 session_id=session.id,
+                parent_ref="t:n:i" if program else None,
+                profile=PROGRAM if program else CHAT,
             )
 
         self._with_journal(create)
@@ -536,3 +543,39 @@ def test_a_stop_hook_insists_three_times_whatever_dies(new_case: Callable[..., C
             for when in ("before", "after")
         }
     )
+
+
+@pytest.mark.parametrize("tool", ["save", "send"])
+def test_a_program_run_survives_a_kill_at_every_commit(
+    new_case: Callable[..., Case], tool: str
+) -> None:
+    """Its call is made once. Whether one that must not be repeated took effect, the user says."""
+    whole = new_case(None, f"program_{tool}")
+    commits = whole.process()
+    expected = whole.stored()
+    assert commits is not None and expected.run.status is RunStatus.SUCCEEDED
+    assert [i.tool_name for i in expected.invocations] == [tool]
+    assert expected.run.usage.tokens.total == 0
+    unclear = []
+
+    def check(kill_at: int | str, when: str) -> None:
+        case = new_case(None, f"program_{tool}")
+        assert case.process(kill_at, when) is None
+        case.process()
+        after = case.stored()
+        if tool == "send":
+            assert len(case.lines("sent")) <= 1
+            assert case.lines("sent") or after.run.status is RunStatus.NEEDS_ATTENTION
+        else:
+            assert len(set(case.lines("save_calls"))) == 1  # always with the same key
+        if after.run.status is RunStatus.NEEDS_ATTENTION:
+            unclear.append((kill_at, when))
+        else:
+            assert after.result() == expected.result()
+        assert after.run.profile == PROGRAM
+        assert not case.lines("model_calls") and not after.history
+
+    checks: list[tuple[int | str, str]] = [(tool, "after")]
+    checks += [(number, when) for number in range(1, commits + 1) for when in ("before", "after")]
+    Pool().run({f"{when} {number}": partial(check, number, when) for number, when in checks})
+    assert bool(unclear) == (tool == "send")

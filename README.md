@@ -379,6 +379,19 @@ may be what caused the call. An approval counts for one call with exactly the ar
 Without an answer within `POLARIS_APPROVAL_HOURS` (24 by default) the call is denied and the
 run goes on.
 
+## Workflows
+
+`src/polaris/workflow` is the base for tasks with several stages. There is no workflow for users yet.
+LangGraph decides what comes next and stores the state in PostgreSQL. The work itself is done by
+runs, with the same permissions, budgets and recovery as a conversation:
+
+- `Runs.run(...)` has a model work on a subtask, with a profile that says which tools it has.
+- `Runs.call_tool(...)` calls one tool without a model, for example to store a result.
+
+A node names a run by its place in the workflow. If it runs again after a crash, it gets the same
+run, so results that are stored are not worked out again. If a run waits for an approval, so does
+the workflow.
+
 ## Long conversations
 
 A request to the model has at most `POLARIS_CONTEXT_TOKENS` tokens (64,000 by default, an

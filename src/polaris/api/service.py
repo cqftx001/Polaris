@@ -12,11 +12,13 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from polaris.api.errors import ApiError
-from polaris.api.sse import Broadcaster, StreamOptions
+from polaris.api.sse import StreamOptions
+from polaris.core.broadcast import Broadcaster
 from polaris.core.budget import Budget
 from polaris.core.events import InvocationStatus, RunStatus
 from polaris.core.journal import Journal
 from polaris.core.loop import AgentLoop
+from polaris.core.profiles import PROGRAM
 from polaris.core.sessions import SessionRecord, Sessions
 from polaris.core.worker import Worker
 from polaris.db import schema_problem
@@ -41,6 +43,7 @@ from polaris.tools.registry import Tool
 from polaris.tools.results import ToolResults, read_tool
 from polaris.tools.sandbox import Sandbox, sandbox_tool
 from polaris.tools.search import search_tool
+from polaris.workflow.program import program_profile
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +116,14 @@ class Service:
         loop = loop.with_tools(*tools, skills=skill_index(skills), hooks=hooks)
         self.registry = loop.registry
         self.sessions = Sessions(engine, self.journal)
-        self.worker = Worker(engine, loop, journal=self.journal, recall=recall)
+        programs = loop.registry.extended(mcp.program_tools if mcp else ())
+        self.worker = Worker(
+            engine,
+            loop,
+            journal=self.journal,
+            recall=recall,
+            profiles={PROGRAM: program_profile(programs, hooks)},
+        )
         self.stream_options = stream_options or StreamOptions()
         self._budget = budget or Budget()
         self._task: asyncio.Task[None] | None = None

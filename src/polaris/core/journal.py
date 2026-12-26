@@ -30,7 +30,9 @@ from sqlalchemy import (
     exists,
     func,
     insert,
+    literal,
     null,
+    or_,
     select,
     update,
 )
@@ -71,6 +73,7 @@ from polaris.core.messages import (
     ToolCall,
     ToolResult,
 )
+from polaris.core.profiles import CHAT
 from polaris.core.text import storable
 from polaris.db import (
     approvals,
@@ -89,7 +92,7 @@ from polaris.security import permissions
 from polaris.security.permissions import ApprovalStatus, AskReason, Permission
 from polaris.security.rules import rules_for
 from polaris.tools.executor import ToolErrorCode
-from polaris.tools.registry import SideEffect, ToolRegistry
+from polaris.tools.registry import SideEffect, Tool, ToolRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +152,7 @@ class RunRecord(DomainModel):
     session_id: UUID | None
     user_id: str
     parent_ref: str | None
+    profile: str
     input_hash: str
     status: RunStatus
     status_reason: str | None
@@ -277,6 +281,7 @@ class Journal:
         budget: Budget,
         session_id: UUID | None = None,
         parent_ref: str | None = None,
+        profile: str = CHAT,
         tainted: bool = False,
     ) -> tuple[RunRecord, bool]:
         """Create a QUEUED run, or return the existing one. The flag says which.
@@ -301,11 +306,14 @@ class Journal:
                 budget=budget,
                 session_id=session_id,
                 parent_ref=parent_ref,
+                profile=profile,
                 tainted=tainted,
             )
             record = await _load_run(conn, run_id)
             if record.input_hash != input_hash:
                 raise IdempotencyConflict(f"run {run_id} already exists with a different input")
+            if record.profile != profile:  # it may have other tools
+                raise IdempotencyConflict(f"run {run_id} already exists with a different profile")
             if tainted and not record.tainted:
                 await _update_run(conn, run_id, tainted=True)
                 record = await _load_run(conn, run_id)
@@ -592,6 +600,20 @@ class Journal:
                     await _update_usage(conn, run_id, waiting)
                     await _write_events(conn, run_id, [waiting, change])
                     return Started(Start.PAUSED)
+            # When the model asked for it there may have been no such tool, or a harmless one.
+            # If it writes now, it must not be repeated as if it did not. Never the other way.
+            await conn.execute(
+                update(tool_invocations)
+                .where(
+                    tool_invocations.c.id == invocation,
+                    tool_invocations.c.attempts == 0,
+                    or_(
+                        tool_invocations.c.side_effect.is_(None),
+                        literal(tool.side_effect is not SideEffect.NONE),
+                    ),
+                )
+                .values(_declared(tool))
+            )
             await _update_invocation(conn, run_id, running)
             await _update_usage(conn, run_id, running)
             await _write_events(conn, run_id, [running])
@@ -965,6 +987,7 @@ async def insert_run(
     budget: Budget,
     session_id: UUID | None = None,
     parent_ref: str | None = None,
+    profile: str,
     tainted: bool = False,
 ) -> bool:
     """Insert a QUEUED run with its first events. False if the id is already taken."""
@@ -975,6 +998,7 @@ async def insert_run(
             session_id=session_id,
             user_id=user_id,
             parent_ref=parent_ref,
+            profile=profile,
             input_hash=input_hash,
             input_json=stored_input,
             status=RunStatus.QUEUED,
@@ -1200,6 +1224,11 @@ async def _store_continuation(conn: AsyncConnection, run_id: UUID, payload: RunC
         raise JournalError(f"step {payload.step_no} is missing or was continued already")
 
 
+def _declared(tool: Tool[Any] | None) -> dict[str, Any]:
+    names = ("side_effect", "data_egress", "retry_safe")
+    return {name: getattr(tool, name, None) for name in names}
+
+
 async def _insert_invocation(
     conn: AsyncConnection,
     run_id: UUID,
@@ -1219,9 +1248,7 @@ async def _insert_invocation(
             step_no=payload.step_no,
             call_index=payload.call_index,
             tool_name=payload.tool_name,
-            side_effect=tool.side_effect if tool else None,
-            data_egress=tool.data_egress if tool else None,
-            retry_safe=tool.retry_safe if tool else None,
+            **_declared(tool),
             args_json=arguments,
             args_hash=content_hash(arguments),
             status=payload.status,
