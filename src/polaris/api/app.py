@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import timedelta
 
@@ -24,6 +24,7 @@ from polaris.api.sse import StreamOptions
 from polaris.core.loop import AgentLoop
 from polaris.core.worker import WorkerAlreadyRunning
 from polaris.db import create_engine
+from polaris.ext.skills import Skill
 from polaris.model.embedding import EmbeddingGateway
 from polaris.rag.parsing import MAX_FILE_BYTES
 
@@ -47,6 +48,7 @@ def create_app(
     stream_options: StreamOptions | None = None,
     approval_ttl: timedelta = timedelta(hours=24),
     embeddings: EmbeddingGateway | None = None,
+    skills: Sequence[Skill] = (),
     on_stop: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
     """``tokens`` maps each API token to its user id. Without ``embeddings`` the server takes no
@@ -65,6 +67,7 @@ def create_app(
                 stream_options=options,
                 approval_ttl=approval_ttl,
                 embeddings=embeddings,
+                skills=skills,
             )
             app.state.service = service
             try:

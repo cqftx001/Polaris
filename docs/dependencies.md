@@ -83,6 +83,7 @@ Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.
 | markdown-it-py | 4.4.0 | MIT | Markdown blocks with their line numbers |
 | jieba | 0.42.1 | MIT | Chinese words; last release 2020-01, pure Python |
 | python-multipart | 0.0.37 | Apache-2.0 | uploads (was already installed through `mcp`) |
+| pyyaml | 6.0.5 | MIT | front matter of skills, only `safe_load` (T2.4; was already installed) |
 | reportlab (tests only) | 5.2.0 | BSD | generated PDF files |
 
 - PyMuPDF was left out because of its AGPL licence.

@@ -29,7 +29,7 @@ from polaris.core.messages import (
     UserMessage,
 )
 from polaris.security.untrusted import untrusted
-from polaris.tools.registry import READ_TOOL
+from polaris.tools.registry import READ_TOOL, SKILL_TOOL
 
 # Nothing that varies, such as the date: every request begins with this.
 RULES = """\
@@ -217,8 +217,12 @@ def _is_answer(group: Sequence[Entry]) -> bool:
 def _placeholder(entry: Entry) -> Message:
     assert isinstance(entry.message, ToolMessage)
     size = len(entry.message.content)
+    again = f'call {READ_TOOL} with id "{entry.handle}"'
+    if entry.message.name == SKILL_TOOL:
+        # The other tool calls its text untrusted, which would taint the run for nothing.
+        again = f"call {SKILL_TOOL} with the same arguments"
     note = (
         f"[This result of {entry.message.name} ({size} characters) was removed to save space. "
-        f'To see it again, call {READ_TOOL} with id "{entry.handle}".]'
+        f"To see it again, {again}.]"
     )
     return entry.message.model_copy(update={"content": note})

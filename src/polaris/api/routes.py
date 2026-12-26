@@ -27,6 +27,8 @@ from polaris.api.schemas import (
     SearchView,
     SessionCreate,
     SessionList,
+    SkillList,
+    SkillView,
 )
 from polaris.api.service import Service
 from polaris.api.sse import EventStream, parse_event_id, run_events
@@ -200,6 +202,12 @@ async def set_rule(tool_name: ToolName, body: RuleSet, app: App, user: User) -> 
 @router.delete("/permissions/{tool_name}", status_code=204)
 async def remove_rule(tool_name: ToolName, app: App, user: User) -> None:
     await app.rules.remove(tool_name, user_id=user)
+
+
+@router.get("/skills")
+async def list_skills(app: App) -> SkillList:
+    """What the model can load. The skills are the same for every user."""
+    return SkillList(skills=[SkillView(name=s.name, description=s.description) for s in app.skills])
 
 
 @router.get(

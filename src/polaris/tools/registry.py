@@ -23,6 +23,7 @@ from polaris.core.messages import INVALID_TOOL_NAME, TOOL_NAME_PATTERN
 # Reads a result again that is not, or not wholly, in the context (T2.3). The notes that
 # take the place of the text only name this tool if it is registered.
 READ_TOOL = "read_tool_result"
+SKILL_TOOL = "load_skill"  # see ext.skills
 
 
 class SideEffect(StrEnum):

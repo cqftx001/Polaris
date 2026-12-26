@@ -68,6 +68,15 @@ class RuleList(DomainModel):
     rules: list[RuleView]
 
 
+class SkillView(DomainModel):
+    name: str
+    description: str
+
+
+class SkillList(DomainModel):
+    skills: list[SkillView]
+
+
 class RunView(DomainModel):
     id: UUID
     session_id: UUID | None

@@ -6,7 +6,7 @@ import asyncio
 import json
 import socket
 import time
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
@@ -20,6 +20,7 @@ from polaris.api.app import Server, create_app
 from polaris.api.service import Service
 from polaris.api.sse import StreamOptions
 from polaris.core.loop import AgentLoop
+from polaris.ext.skills import Skill
 from polaris.model.embedding import EmbeddingGateway
 from polaris.model.gateway import ModelGateway, RetryPolicy
 from polaris.model.mock import Delay, Fail, MockProvider, Text, ToolCall, Turn
@@ -48,6 +49,12 @@ SCRIPTS: dict[str, list[Turn]] = {
         [Text("Ok.")],
     ],
     "browse and mail": [[ToolCall("browse"), ToolCall("mail", {"to": "ann"})], [Text("Ok.")]],
+    "explain": [
+        [ToolCall("load_skill", {"name": "explain"})],
+        [ToolCall("load_skill", {"name": "explain", "file": "more/x.md"})],
+        [ToolCall("mail", {"to": "ann"})],
+        [Text("Ok.")],
+    ],
     "refused": [[Fail(ModelErrorKind.FATAL, "secret provider message")]],
     "flood": [[Text("x" * 30_000 * 200, chunk_size=30_000)]],
 }
@@ -105,6 +112,7 @@ def build_app(
     options: StreamOptions,
     approval_ttl: timedelta = timedelta(hours=1),
     embeddings: EmbeddingGateway | None = None,
+    skills: Sequence[Skill] = (),
 ) -> FastAPI:
     registry = ToolRegistry(
         [
@@ -131,6 +139,7 @@ def build_app(
         stream_options=options,
         approval_ttl=approval_ttl,
         embeddings=embeddings,
+        skills=skills,
         on_stop=provider.aclose,
     )
 
@@ -297,9 +306,12 @@ async def running_server(
     options: StreamOptions | None = None,
     approval_ttl: timedelta = timedelta(hours=1),
     embeddings: EmbeddingGateway | None = None,
+    skills: Sequence[Skill] = (),
 ) -> AsyncIterator[Running]:
     provider = ScriptedProvider()
-    app = build_app(database_url, provider, options or StreamOptions(), approval_ttl, embeddings)
+    app = build_app(
+        database_url, provider, options or StreamOptions(), approval_ttl, embeddings, skills
+    )
     port = free_port()
     server = Server(app, "127.0.0.1", port)
     task = asyncio.create_task(server.serve())

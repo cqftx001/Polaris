@@ -30,6 +30,7 @@ dependencies = [
     "markdown-it-py>=4.4,<5",
     "jieba>=0.42.1,<0.43",
     "python-multipart>=0.0.37,<0.1",
+    "pyyaml>=6.0.3,<7",
 ]
 
 [dependency-groups]
@@ -77,5 +78,5 @@ files = ["src", "tests"]
 mypy_path = "src"
 
 [[tool.mypy.overrides]]
-module = ["jieba", "pgvector.*", "pypdfium2.*", "reportlab.*"]
+module = ["jieba", "pgvector.*", "pypdfium2.*", "reportlab.*", "yaml"]
 ignore_missing_imports = true
