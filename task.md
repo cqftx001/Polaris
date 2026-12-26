@@ -23,11 +23,11 @@
 | T2.2 | Hybrid 检索 + RRF | ✅ | claude/project-thread-pnkg1o / #13 |
 | T2.3 | ContextBuilder + 压缩 + 任务账本 | ✅ | claude/project-thread-pnkg1o / #15 |
 | T2.4 | Skills | ✅ | claude/project-thread-pnkg1o / #16 |
-| T2.5 | MCP Host：按配置和工具清单加载多个 server | 👀 | claude/project-thread-pnkg1o |
+| T2.5 | MCP Host：按配置和工具清单加载多个 server | ✅ | claude/project-thread-pnkg1o / #17 |
 | T2.6 | Docker 沙箱 `run_python` | ⬜ | |
 | T2.7 | `save_note` + 带引用讲解 + E1 数据集 | ⬜ | |
 | T2.8 | Ollama provider | ⬜ | |
-| T2.9 | study MCP server（在 T2.5 之后做） | ⬜ | |
+| T2.9 | study MCP server（在 T2.5 之后做） | 👀 | claude/project-thread-pnkg1o |
 | T3.1 | 记忆表与 Repository | ⬜ | |
 | T3.2 | PreCompact 归档 + 每日汇总 | ⬜ | |
 | T3.3 | 事实提炼 | ⬜ | |
@@ -679,7 +679,7 @@
 - 英文答案的示例比要求的短；代码题模板有一句容易误解成"等用户确认再给代码"。
 - 真实启动入口没有测到技能加载；测试数量写错。
 
-## T2.5 MCP Host 👀
+## T2.5 MCP Host ✅
 
 **步骤**
 1. `ext/mcp_host/config.py`：读 `config/mcp_servers.toml` 和工具清单 `config/mcp_tools.lock`；`make mcp-lock` 生成清单。
@@ -715,3 +715,39 @@
 - SDK 不限制一行输出的长度，恶意 server 可以占用很多内存。server 以当前用户的身份运行，本来就只能接信得过的。
 - server 自己崩溃后，它留下的、不理会 stdin 关闭的后台进程不会被清理。
 - 用 kill -9 杀掉 Polaris 时来不及清理，正常的 server 会因为 stdin 关闭而自己退出。
+
+## T2.9 study MCP server 👀
+
+**步骤**
+1. `servers/study_mcp`：独立的 uv 项目，自己的依赖和锁文件，不 import `polaris`，反过来也一样（测试会检查）。
+2. `rules.py` 计分和复习间隔；`store.py` 表和幂等写入；`server.py` 四个工具；`titles.py` 标题归一化。
+3. `make study-setup`：建数据库账号和 `study` schema，再跑 Alembic 迁移。可以重复执行，compose、CI 和已有数据的库都用它。
+4. 接入底座只改了 `config/mcp_servers.toml` 和工具清单，没有改 `src/polaris`。
+5. Makefile、CI、README（包括在 Claude Code 里使用）。
+
+**设计决策**
+- 加锁顺序固定：先知识点（没有就建占位行），再插入事件，所以不会死锁。事件冲突时整个事务回滚，包括刚建的知识点。
+- 只有确定没写入时才返回 `applied: false`。提交时断线返回 `OUTCOME_UNKNOWN`，不带 `applied`；用同一个 `event_id` 再调用就能得到结果。
+- `record_attempt` 的输出按可信处理，所以它的结果和错误都不含标题。参数范围由 server 自己检查，因为 SDK 的报错会引用原值。
+- 数据库每次调用新开一个连接：调用很少，数据库重启后也不用修复连接。一个事务最多 4 秒（不含提交），一次调用最多两个事务，比底座的 10 秒短，所以通常能给出确定的失败。
+- 没有数据库也能启动和列出工具，调用时说明缺什么。
+- `make study-setup` 只给自己建的账号改密码；管理员或别的程序的账号一律拒绝，免得误填时把它的密码改掉。
+- `mastery_events` 和 `review_schedule` 有指向 `knowledge_items` 的外键（都在 study schema 内），`knowledge_items` 比计划多一列 `title_key` 用于按标题查找。
+
+**测试结果**：server 自己的 49 个测试和底座的 3 个集成测试，本机只跑了受影响的部分。包括真实进程在提交后、回答前退出，再次调用只计一次。21 个变异中 20 个被测试发现（其中 2 个是补强测试后才发现的），另一个（去掉总超时）结果不变，因为数据库自己的语句超时会兜底。
+
+**交叉校验**：Sonnet 5.6（high）没有发现 P0，有 1 条 P1 和 8 条 P2。代码问题都先用失败的测试复现再修复，修复后没有再复查。
+- P1：README 只让人填 `STUDY_DATABASE_URL`，旧的 `.env` 没有管理员地址，`make study-setup` 会失败，报错也不说原因。README 和报错都已改。
+- P2：查询断线会误报"可能已写入"；一次调用的总时间可能超过底座的 10 秒；设置命令会改别的程序的账号密码；`postgres://` 开头的地址迁移失败；同名知识点超过 10 个时悄悄截断；管理员权限和测试数量的说明不准确。都已修复。
+- "Claude Code 也能接入"当时没有实测，后来在云端补测了连接，见下面。
+
+**云端测试**：614 个单测、292 个集成测试和 server 的 49 个测试通过。
+- 并发：8 个客户端各带一个 server 进程，把 300 次答题重复提交到 1800 次，其中 74 次用 kill -9 杀掉 server。最后正好 300 条记录，按顺序重算的掌握度和连续次数与库里一致。
+- Claude Code 2.1.358 按 README 的配置能连上，并列出 4 个工具。云端没有登录 Claude，所以没有让它的模型真正调用过工具。
+
+**已知限制**
+- "1 天"是 24 小时：晚上复习的内容，第二天早上还没到期。
+- Polaris 的数据库账号在 compose 里是超级用户，它不读写 `study` 只是约定。
+- 别的 MCP 客户端不传 `run_id`，那里重复调用 `record_review` 会重复计分。
+- 在 Claude Code 里只验证了连接和工具列表，没有验证过模型调用。
+- 模型会不会在合适的时候调用这些工具，没有用真实模型验证过。

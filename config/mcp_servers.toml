@@ -22,3 +22,41 @@ data_egress = true       # an address can carry data out
 retry_safe = true
 untrusted_output = true
 timeout_s = 60           # its own limit is 30 seconds, for each read
+
+# Our own, in servers/study_mcp: what you have learned and when to review it. It needs its own
+# database account, see "The study server" in the README; without it, its tools say so.
+[servers.study]
+command = "uv"
+args = ["run", "--project", "servers/study_mcp", "--locked", "--no-dev", "study-mcp"]
+env = ["STUDY_DATABASE_URL", "STUDY_DEFAULT_USER"]
+default_permission = "allow"
+send_identity = true     # whose data it is, and which run, so that a repeated call counts once
+
+[servers.study.tools.record_attempt]
+side_effect = "local"
+data_egress = false
+retry_safe = true
+untrusted_output = false # only numbers and times, never a title
+audience = "program"     # the lecture workflow records quiz results
+timeout_s = 10
+
+[servers.study.tools.record_review]
+side_effect = "local"
+data_egress = false
+retry_safe = true
+untrusted_output = true  # a title can come from a lecture that somebody else wrote
+timeout_s = 10
+
+[servers.study.tools.list_due_reviews]
+side_effect = "none"
+data_egress = false
+retry_safe = true
+untrusted_output = true
+timeout_s = 10
+
+[servers.study.tools.get_mastery]
+side_effect = "none"
+data_egress = false
+retry_safe = true
+untrusted_output = true
+timeout_s = 10
