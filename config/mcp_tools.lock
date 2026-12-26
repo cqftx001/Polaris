@@ -47,7 +47,7 @@
     },
     "study": {
       "get_mastery": {
-        "description": "Look up how well the user knows one item (0 to 1), and when its next review is.\n\nName the item by its id or by its title. If several items have the title, all are listed.\n",
+        "description": "Look up how well the user knows one item (0 to 1), and when its next review is.\n\nName the item by its id or by its title. If several items have the title, up to\nten are listed, and more is true if there are others.\n",
         "input_schema": {
           "properties": {
             "knowledge_id": {

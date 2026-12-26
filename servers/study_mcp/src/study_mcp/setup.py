@@ -1,8 +1,8 @@
 """``study-mcp-setup``: the database account, its schema and the tables. Safe to repeat.
 
 - ``STUDY_DATABASE_URL``: the account that the server uses, with a password.
-- ``STUDY_ADMIN_DATABASE_URL``: an account that may create roles, on the same database. Without
-  it only the tables are brought up to date.
+- ``STUDY_ADMIN_DATABASE_URL``: an administrator (superuser) of the same database. Without it
+  only the tables are brought up to date.
 
 It works on any database, also on one that has been in use for long.
 """
@@ -46,12 +46,19 @@ def create_account(admin_url: str, url: str) -> None:
 
 def _create_role(conn: psycopg.Connection, role: str, password: str) -> None:
     found = conn.execute(
-        "SELECT rolsuper OR rolcreaterole OR rolname = current_user FROM pg_roles"
-        " WHERE rolname = %s",
+        """SELECT rolsuper OR rolcreaterole OR rolname = current_user,
+                  EXISTS (SELECT 1 FROM pg_namespace n
+                          WHERE nspname = 'study' AND nspowner = r.oid)
+           FROM pg_roles r WHERE rolname = %s""",
         (role,),
     ).fetchone()
+    # Only an account that this command made may get a new password. Somebody could have put the
+    # account of Polaris or of another program here, and that would lock it out.
+    if found and not found[1]:
+        raise SetupError(
+            f"the account {role} exists already and is not the study server's: choose another name"
+        )
     if found and found[0]:
-        # Somebody put the account of Polaris here. Changing it would lock Polaris out.
         raise SetupError(f"{role} is an administrator: the study server needs its own account")
     # Hashed here, so that the password itself is in no log of the database.
     hashed = conn.pgconn.encrypt_password(
@@ -91,12 +98,16 @@ def main() -> int:
     if not url:
         print("study-mcp-setup: STUDY_DATABASE_URL is not set, see .env.example", file=sys.stderr)
         return 1
+    admin_url = os.environ.get("STUDY_ADMIN_DATABASE_URL")
     try:
-        if admin_url := os.environ.get("STUDY_ADMIN_DATABASE_URL"):
+        if admin_url:
             create_account(admin_url, url)
         migrate(url)
     except SetupError as error:
         print(f"study-mcp-setup: {error}", file=sys.stderr)
+        if not admin_url:
+            hint = "The first time, STUDY_ADMIN_DATABASE_URL is needed too, see .env.example"
+            print(hint, file=sys.stderr)
         return 1
     print("The study database is ready.")
     return 0

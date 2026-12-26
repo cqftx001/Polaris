@@ -28,8 +28,10 @@ from study_mcp.titles import title_key
 STUDY_NS = UUID("5c2f6d0e-6a0b-4b53-9c55-0d6a3c1f7b21")
 MAX_CANDIDATES = 10
 
-_WORK_WITHIN_S = 6.0  # less than the client waits, so that it gets a definite answer
-_OPTIONS = "-c search_path=study -c statement_timeout=5000 -c timezone=UTC"
+# For one transaction, without its commit. No tool uses more than two, and the client waits 10
+# seconds, so it normally gets a definite answer.
+_WORK_WITHIN_S = 4.0
+_OPTIONS = "-c search_path=study -c statement_timeout=3500 -c timezone=UTC"
 _SETUP = "Run `make study-setup` in the Polaris repository."
 
 Connection = psycopg.AsyncConnection[DictRow]
@@ -69,8 +71,10 @@ def new_item(user_id: str, title: str) -> Item:
 
 
 def driver_url(url: str) -> str:
-    """Also accept the form that SQLAlchemy wants."""
-    return url.replace("postgresql+psycopg://", "postgresql://", 1)
+    """Also accept the other usual forms."""
+    scheme, rest = url.split("://", 1) if "://" in url else ("", url)
+    usual = scheme in {"postgres", "postgresql+psycopg"}
+    return f"postgresql://{rest}" if usual else url
 
 
 def _now() -> datetime:
@@ -83,8 +87,8 @@ class Store:
         self._clock = clock
 
     @asynccontextmanager
-    async def _transaction(self) -> AsyncGenerator[Connection]:
-        """Commits at the end. ``NotApplied`` for every failure before that."""
+    async def _transaction(self, *, write: bool = False) -> AsyncGenerator[Connection]:
+        """Commits at the end if it is to write. ``NotApplied`` for every failure before that."""
         if not self._url:
             raise NotApplied("NOT_CONFIGURED", f"STUDY_DATABASE_URL is not set. {_SETUP}")
         conn: Connection | None = None
@@ -92,7 +96,8 @@ class Store:
             async with asyncio.timeout(_WORK_WITHIN_S):  # not the commit: it must not be cut off
                 conn = await self._connect(self._url)
                 yield conn
-            await self._commit(conn)
+            if write:
+                await self._commit(conn)
         except TimeoutError:
             raise NotApplied("DATABASE_ERROR", "The database took too long.") from None
         except (psycopg.errors.UndefinedTable, psycopg.errors.InsufficientPrivilege):
@@ -123,7 +128,7 @@ class Store:
 
     async def record(self, user_id: str, item: Item, event: Event) -> dict[str, Any]:
         """Count the event, or return what it did when it was counted before."""
-        async with self._transaction() as conn:
+        async with self._transaction(write=True) as conn:
             return await self._record(conn, user_id, item, event)
 
     async def _record(
@@ -229,34 +234,38 @@ class Store:
 
     async def find(
         self, user_id: str, *, knowledge_id: UUID | None = None, title: str | None = None
-    ) -> list[Item]:
-        """By id, or else by title. Several items can have the same title."""
+    ) -> list[tuple[Item, dict[str, Any]]]:
+        """By id, or else by title, each with its mastery.
+
+        Several items can have the same title. One more than MAX_CANDIDATES: there are more.
+        """
+        now = self._clock()
+        query = """SELECT i.knowledge_id, i.title, i.source_ref,
+                          s.mastery, s.streak, s.next_review_at
+                   FROM knowledge_items i JOIN review_schedule s USING (user_id, knowledge_id)
+                   WHERE i.user_id = %s"""
         async with self._transaction() as conn:
-            query = "SELECT knowledge_id, title, source_ref FROM knowledge_items WHERE user_id = %s"
             if knowledge_id:
-                rows = await conn.execute(f"{query} AND knowledge_id = %s", (user_id, knowledge_id))
+                rows = await conn.execute(
+                    f"{query} AND i.knowledge_id = %s", (user_id, knowledge_id)
+                )
             else:
                 rows = await conn.execute(
-                    f"{query} AND title_key = %s ORDER BY created_at, knowledge_id LIMIT %s",
-                    (user_id, title_key(title or ""), MAX_CANDIDATES),
+                    f"{query} AND i.title_key = %s ORDER BY i.created_at, i.knowledge_id LIMIT %s",
+                    (user_id, title_key(title or ""), MAX_CANDIDATES + 1),
                 )
-            return [Item(**row) for row in await rows.fetchall()]
-
-    async def mastery(self, user_id: str, knowledge_id: UUID) -> dict[str, Any]:
-        async with self._transaction() as conn:
-            rows = await conn.execute(
-                """SELECT mastery, streak, next_review_at FROM review_schedule
-                   WHERE user_id = %s AND knowledge_id = %s""",
-                (user_id, knowledge_id),
-            )
-            row = await rows.fetchone()
-            assert row  # written together with the item
-            return {
-                "mastery": round(row["mastery"], 3),
-                "streak": row["streak"],
-                "next_review_at": row["next_review_at"].isoformat(timespec="seconds"),
-                "due": row["next_review_at"] <= self._clock(),
-            }
+            return [
+                (
+                    Item(row["knowledge_id"], row["title"], row["source_ref"]),
+                    {
+                        "mastery": round(row["mastery"], 3),
+                        "streak": row["streak"],
+                        "next_review_at": row["next_review_at"].isoformat(timespec="seconds"),
+                        "due": row["next_review_at"] <= now,
+                    },
+                )
+                for row in await rows.fetchall()
+            ]
 
     async def due(self, user_id: str, limit: int) -> dict[str, Any]:
         """The most overdue first."""

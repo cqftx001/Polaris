@@ -178,8 +178,14 @@ Before you add a server, keep in mind:
 something and when to review it. In a conversation you can say "I reviewed MVCC and it was fuzzy"
 or ask "what should I review today?". It is a project of its own and shares no code with Polaris.
 
-To set it up, fill in `STUDY_DATABASE_URL` in `.env` (see `.env.example`), for example
-`postgresql://study:<password>@localhost:5432/polaris`. Then:
+To set it up, add these to `.env` (see `.env.example`), both with the port of your PostgreSQL:
+
+```bash
+STUDY_DATABASE_URL='postgresql://study:<a new password>@localhost:5432/polaris'
+STUDY_ADMIN_DATABASE_URL='postgresql://polaris:polaris@localhost:5432/polaris'
+```
+
+Then:
 
 ```bash
 set -a; source .env; set +a
@@ -209,7 +215,7 @@ Other MCP clients can use it too. For Claude Code, put this into the `.mcp.json`
 }
 ```
 
-Such a client does not say whose data it is, so `STUDY_DEFAULT_USER` does. It does not say either
+Both variables must be set where you start Claude Code. Such a client does not say whose data it is, so `STUDY_DEFAULT_USER` does. It does not say either
 which calls belong together, so there each call of `record_review` counts.
 
 Its tests: `make study-check study-test`.

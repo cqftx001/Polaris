@@ -69,6 +69,33 @@ def test_an_administrator_is_never_changed(empty: Database) -> None:
         pass
 
 
+def test_the_account_of_another_program_is_never_changed(empty: Database) -> None:
+    with psycopg.connect(empty.admin_url, autocommit=True) as admin:
+        admin.execute(f"CREATE ROLE \"{empty.role}\" LOGIN PASSWORD 'PASSWORD-0'".encode())
+        with pytest.raises(SetupError, match="exists already"):
+            create_account(empty.admin_url, empty.url)
+        assert admin.execute("SELECT 1 FROM pg_namespace WHERE nspname = 'study'").fetchall() == []
+    with psycopg.connect(empty.url.replace("PASSWORD-1", "PASSWORD-0")):
+        pass
+
+
+def test_without_the_admin_url_the_message_names_it(
+    empty: Database, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("STUDY_ADMIN_DATABASE_URL", raising=False)
+    monkeypatch.setenv("STUDY_DATABASE_URL", empty.url)
+    assert setup.main() == 1
+    assert "STUDY_ADMIN_DATABASE_URL" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("scheme", ["postgres://", "postgresql+psycopg://"])
+async def test_every_usual_form_of_the_url_works(empty: Database, scheme: str) -> None:
+    url = empty.url.replace("postgresql://", scheme)
+    create_account(empty.admin_url, url)
+    migrate(url)
+    assert (await Store(url).due("u", 5))["items_in_total"] == 0
+
+
 def test_mistakes_have_a_clear_message(empty: Database) -> None:
     for url, reason in (
         ("postgresql://u@localhost/x", "password"),

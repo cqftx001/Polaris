@@ -17,6 +17,7 @@ from mcp import Client, ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult, TextContent
 
+from study_mcp import store
 from study_mcp.server import create_server
 from study_mcp.store import Store
 from tests.conftest import Database
@@ -168,6 +169,53 @@ async def test_a_title_can_mean_several_items(study: Study, rows: Rows) -> None:
     assert (done["knowledge_id"], done["mastery"]) == (chosen, 0.6)
 
 
+async def test_a_look_up_is_never_an_unknown_outcome(
+    study: Study, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def lost(self: Any) -> None:
+        raise psycopg.OperationalError("the connection is lost")
+
+    monkeypatch.setattr(psycopg.AsyncConnection, "commit", lost)
+    assert (await study.call("get_mastery", title="t"))["found"] is False
+    assert (await study.call("list_due_reviews"))["reviews"] == []
+
+
+async def test_a_slow_database_still_gets_an_answer_in_time(
+    study: Study, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The client gives up after 10 seconds, and would not know whether it was recorded."""
+    connects = 0
+    connect = psycopg.AsyncConnection.connect
+
+    async def counted(*args: Any, **options: Any) -> Any:
+        nonlocal connects
+        connects += 1
+        return await connect(*args, **options)
+
+    for _ in range(12):
+        await study.attempt()
+    monkeypatch.setattr(psycopg.AsyncConnection, "connect", counted)
+    for tool, arguments in (
+        ("get_mastery", {"title": "B+ 树"}),
+        ("record_review", {"title": "new", "rating": "fuzzy"}),
+        ("list_due_reviews", {}),
+    ):
+        connects = 0
+        await study.call(tool, **arguments)
+        assert connects * store._WORK_WITHIN_S < 9, tool
+
+
+async def test_a_cut_list_says_so(study: Study) -> None:
+    for number in range(11):
+        found = await study.call("get_mastery", title="B+ 树")
+        assert (len(found["items"]), found["more"]) == (number, False)
+        await study.attempt()
+    found = await study.call("get_mastery", title="B+ 树")
+    assert (len(found["items"]), found["more"]) == (10, True)
+    asked = await study.call("record_review", title="B+ 树", rating="fuzzy")
+    assert (len(asked["candidates"]), asked["more"]) == (10, True)
+
+
 async def test_the_due_list_follows_the_clock(study: Study) -> None:
     nothing = {"reviews": [], "due_in_total": 0, "items_in_total": 0, "next_review_at": None}
     assert await study.call("list_due_reviews") == nothing
@@ -203,7 +251,7 @@ async def test_users_do_not_see_each_other(study: Study) -> None:
     his = await study.attempt(0, user=study.ben, event_id=event, knowledge_id=item)
     assert his["mastery"] == 0
     hers = await study.call("get_mastery", knowledge_id=item)
-    assert hers["items"][0]["mastery"] == 1
+    assert [found["mastery"] for found in hers["items"]] == [1]
 
 
 @pytest.mark.parametrize(

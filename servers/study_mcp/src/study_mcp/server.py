@@ -17,7 +17,7 @@ from pydantic import Field
 
 from study_mcp import rules
 from study_mcp.errors import MaybeApplied, NotApplied
-from study_mcp.store import STUDY_NS, Event, Item, Store, new_item
+from study_mcp.store import MAX_CANDIDATES, STUDY_NS, Event, Item, Store, new_item
 from study_mcp.titles import MAX_SOURCE_CHARS, MAX_TITLE_CHARS, clean, clean_title
 
 logger = logging.getLogger(__name__)
@@ -95,11 +95,12 @@ def create_server(store: Store, default_user: str | None = None) -> MCPServer:
                 raise NotApplied(
                     "SEVERAL_ITEMS",
                     "Several items have this title. Ask the user which one, then use its id.",
-                    candidates=[item.view() for item in found],
+                    candidates=[item.view() for item, _ in found[:MAX_CANDIDATES]],
+                    more=len(found) > MAX_CANDIDATES,
                 )
             if not found and knowledge_id:
                 raise NotApplied("NOT_FOUND", "There is no item with this id.")
-            item = found[0] if found else new_item(user_id, clean_title(title or ""))
+            item = found[0][0] if found else new_item(user_id, clean_title(title or ""))
             run_id = _from_client(ctx, "run_id")
             event_id = uuid5(STUDY_NS, f"{run_id}:{item.knowledge_id}") if run_id else uuid4()
             content = {"knowledge_id": str(item.knowledge_id), "rating": rating}
@@ -140,16 +141,15 @@ def create_server(store: Store, default_user: str | None = None) -> MCPServer:
     ) -> CallToolResult:
         """Look up how well the user knows one item (0 to 1), and when its next review is.
 
-        Name the item by its id or by its title. If several items have the title, all are listed.
+        Name the item by its id or by its title. If several items have the title, up to
+        ten are listed, and more is true if there are others.
         """
 
         async def look_up() -> dict[str, Any]:
             user_id = user(ctx)
             found = await _find(store, user_id, knowledge_id, title)
-            items = [
-                {**item.view(), **await store.mastery(user_id, item.knowledge_id)} for item in found
-            ]
-            return {"found": bool(items), "items": items}
+            items = [{**item.view(), **mastery} for item, mastery in found[:MAX_CANDIDATES]]
+            return {"found": bool(items), "items": items, "more": len(found) > MAX_CANDIDATES}
 
         return await _answer(look_up())
 
@@ -158,7 +158,7 @@ def create_server(store: Store, default_user: str | None = None) -> MCPServer:
 
 async def _find(
     store: Store, user_id: str, knowledge_id: str | None, title: str | None
-) -> list[Item]:
+) -> list[tuple[Item, dict[str, Any]]]:
     if knowledge_id:
         return await store.find(user_id, knowledge_id=_uuid(knowledge_id))
     if title is None:
