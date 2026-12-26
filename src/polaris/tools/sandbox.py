@@ -65,9 +65,11 @@ read begin rest < /proc/uptime
 timeout -s KILL "$1" sh -c 'exec python -I -u -X utf8 - 2>&3 3>&-'
 code=$?
 read end rest < /proc/uptime
+events=/sys/fs/cgroup/memory.events
+[ -e $events ] || events=/sys/fs/cgroup/memory/memory.oom_control  # cgroup v1
 while read key value; do
     if [ "$key" = oom_kill ] && [ "$value" != 0 ]; then exit {_OUT_OF_MEMORY}; fi
-done < /sys/fs/cgroup/memory.events
+done < $events
 if [ $code = 137 ] && [ $((${{end%.*}} - ${{begin%.*}})) -ge "$1" ]; then exit {_TIMED_OUT}; fi
 case $code in 124|125|126|127|{_TIMED_OUT}|{_OUT_OF_MEMORY}) exit 1;; esac
 exit $code
@@ -152,8 +154,9 @@ class Sandbox:
             *("docker", "run", "--rm", "--interactive", "--pull", "never"),
             *("--name", name, "--label", LABEL),
             *("--network", "none", "--log-driver", "none"),
-            # Otherwise the addresses of our name servers are in /etc/resolv.conf.
-            *("--dns", "127.0.0.1", "--dns-search", ".", "--hostname", "localhost"),
+            # Otherwise /etc/resolv.conf has our name servers, domains and options.
+            *("--dns", "127.0.0.1", "--dns-search", ".", "--dns-option", "ndots:1"),
+            *("--hostname", "localhost"),
             *("--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m"),
             *("--shm-size", "16m", "--workdir", "/tmp"),
             *("--user", "65534:65534", "--cap-drop", "ALL"),

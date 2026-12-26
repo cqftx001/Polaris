@@ -79,7 +79,7 @@ async def test_it_does_not_learn_about_our_network() -> None:
 print([line for line in open("/etc/resolv.conf") if line.strip() and line[0] not in "#;"])
 print([line for line in open("/etc/hosts") if "localhost" not in line and "ip6" not in line])
 """
-    assert (await run(code)).stdout == "['nameserver 127.0.0.1\\n']\n[]\n"
+    assert (await run(code)).stdout == "['nameserver 127.0.0.1\\n', 'options ndots:1\\n']\n[]\n"
 
 
 async def test_it_can_change_nothing_and_has_no_rights() -> None:

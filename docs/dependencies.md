@@ -109,7 +109,7 @@ Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.
 - `python:3.12-slim` (3.12.16), pinned by the digest of its multi-platform index in `tools/sandbox.py`. To update it, take the digest from `docker buildx imagetools inspect python:3.12-slim` and run the integration tests.
 - The `docker` command is used directly, not the Docker SDK for Python: no new dependency, and it finds Docker the same way as your shell does.
 - The CLI copies `proxies` from `~/.docker/config.json` into every container as variables.
-- GNU `timeout -s KILL` ends with 137, the same as the kernel's out-of-memory kill, so the sandbox also reads `memory.events` (cgroup v2) and the clock.
+- GNU `timeout -s KILL` ends with 137, the same as the kernel's out-of-memory kill, so the sandbox also reads how often the kernel did that (`memory.events`, or `memory.oom_control` with cgroup v1) and the clock.
 
 ## Decisions made in T0.1
 
