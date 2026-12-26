@@ -361,7 +361,8 @@ Verified dependency versions and APIs are recorded in [docs/dependencies.md](doc
 E1 measures how well questions about real notes are answered, with keyword search, vector search and
 both together. The 66 questions are in `eval/datasets/e1-v1`, and the notes are
 [a public repository](https://github.com/cqftx001/interview.md) at the commit that `dataset.json`
-names. Only their checksums are kept here.
+names. Only their checksums are kept here, and the passages that the answers of a run cite.
+The results are in [eval/reports](eval/reports).
 
 ```bash
 git clone https://github.com/cqftx001/interview.md ../interview.md
