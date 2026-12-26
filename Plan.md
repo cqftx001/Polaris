@@ -316,6 +316,8 @@ eval_runs(...)  eval_results(...)
 > 修订（T2.2，2026-12-25）：§5.3 的关键词排序用 `ts_rank`，不用 `ts_rank_cd`。查询词用 OR 连接时，`ts_rank_cd` 只看命中的总次数，一个词出现 5 次会排在所有词各出现一次的片段前面。
 >
 > 修订（T2.3，2026-12-25）：`runs` 增加 `input_msg_id`，会话里的 run 只引用自己的提问，输入从 `messages` 读取；`input_json` 改为可空，只给没有会话的 run 和子任务用。`messages` 增加 `step_no`。新表 `compactions(id, run_id, step_no, state_json, created_at)` 存摘要、账本和覆盖位置；新表 `tool_outputs(invocation_id, content)` 存过长结果的全文，不用文件句柄，句柄就是 invocation id。§6.4 的顺序改为：system 规则 → 技能索引 → 记忆 → 账本和摘要 → 近期消息；账本只覆盖被压缩的部分，这样两次压缩之间请求只在末尾增长，前缀不变。账本和摘要可能带有不可信文字，所以放在 user 消息里，不放 system。
+>
+> 修订（T3.1，2026-12-26）：`episodes`、`memory_facts`、`memory_tombstones` 增加 `embedding_model`，和 `embedding` 一起可空：向量服务不可用时照样能存，向量以后再补。不建 HNSW 索引，单个用户的记忆不多，逐条比较即可。`episodes` 的 `msg_range` 拆成 `first_msg_id`、`last_msg_id`；`(session_id, user_id)` 是复合外键，情景不可能属于别的用户，`superseded_by` 和 `memory_tombstones.fact_id` 同理。`memory_facts` 每个版本一行，增加 `content_hash` 和部分唯一索引，同一用户的同一内容最多一条当前事实。§14.3 的版本检查不再单独比较 `version`：每个版本有自己的 id，更新时只要求这个 id 仍是当前版本。`forget` 删除全部版本并各写一条删除标记；同一用户的新增、更新、确认、遗忘用事务级 advisory lock 排队，否则在遗忘之前读过数据的提炼任务可能把事实写回来。
 
 ## 8. 评测（4 类）
 
