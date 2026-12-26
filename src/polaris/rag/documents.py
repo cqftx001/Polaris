@@ -54,6 +54,7 @@ class DocumentRecord(DomainModel):
     error: DocumentError | None
     pages: int | None
     chunks: int
+    embedding_model: str | None
     created_at: AwareDatetime
 
 

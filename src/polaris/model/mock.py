@@ -129,6 +129,9 @@ class MockEmbedder:
 
     name = "mock"
     model = "mock-embedding"
+    query_prefix = ""
+    max_texts = 10
+    query_timeout_s = 5.0
 
     def __init__(self, *errors: ModelProviderError | None) -> None:
         """``errors``: what the first requests raise; None for one that works."""

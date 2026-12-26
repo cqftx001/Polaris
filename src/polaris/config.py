@@ -78,7 +78,9 @@ def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
     source = os.environ if env is None else env
     provider = source.get("POLARIS_PROVIDER", "")
     if not provider:
-        raise ValueError("POLARIS_PROVIDER is required: qwen or deepseek")
+        raise ValueError("POLARIS_PROVIDER is required: qwen, deepseek or ollama")
+    # Ollama loads models with up to 32k, and drops the beginning of what is longer.
+    default_context = "32000" if provider == "ollama" else "64000"
     port = source.get("POLARIS_PORT", "8000")
     if not port.isascii() or not port.isdigit() or not 0 < int(port) < 65536:
         raise ValueError("POLARIS_PORT must be a port number")
@@ -95,7 +97,7 @@ def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
         provider=provider,
         tokens=parse_tokens(source.get("POLARIS_API_TOKENS", "")),
         approval_ttl=approval_ttl,
-        context_tokens=_context_tokens(source.get("POLARIS_CONTEXT_TOKENS") or "64000"),
+        context_tokens=_context_tokens(source.get("POLARIS_CONTEXT_TOKENS") or default_context),
         skills_dir=_skills_dir(source.get("POLARIS_SKILLS_DIR")),
         mcp_config=mcp_config_path(source),
     )

@@ -85,17 +85,48 @@ The same file is stored once per user, whatever its name: uploading it again giv
 existing document. If it `failed`, `problem` says why, and uploading it again starts over.
 Scanned PDFs without text do not work.
 
-This needs a DashScope key (`DASHSCOPE_API_KEY`, `DASHSCOPE_BASE_URL`), whichever provider
-answers your questions: the text of the documents and every search query, also those that the model
-writes, are sent there to be embedded. Vectors are kept
+This needs embeddings, whichever provider answers your questions. By default they come from
+DashScope (`DASHSCOPE_API_KEY`, `DASHSCOPE_BASE_URL`): the text of the documents and every search
+query, also those that the model writes, are sent there. They can also be made
+[on this computer](#models-on-this-computer). Vectors are kept
 in Redis for 30 days, so a repeated attempt does not cost again. Without Redis it only costs more.
 
 The search combines the exact words with the meaning; `"mode": "keyword"` or `"vector"` uses only
 one. If the embedding service does not answer, only the words are searched and `complete` is
-`false`. So it is after a change of the embedding model, until you have deleted the older documents
-and uploaded them again. Deleting a document does not remove passages that a conversation has
+`false`. So it is after a change of the embedding model: older documents are then `outdated` in the
+list, and only found by their words until you delete them and upload them again. Deleting a document does not remove passages that a conversation has
 already quoted. A run that has read passages from documents counts as having seen untrusted content: tools
 that change something outside or send data out then ask first, even if a rule allows them.
+
+### Models on this computer
+
+With [Ollama](https://ollama.com), embeddings are free and the documents are not sent anywhere to
+be embedded. The passages that a question finds still go to the provider that answers.
+
+```bash
+ollama pull qwen3-embedding:8b   # 4.7 GB, takes about 6 GB of memory while it is in use
+```
+
+In `.env`, answers from DashScope and embeddings from Ollama:
+
+```bash
+POLARIS_PROVIDER=qwen
+POLARIS_QWEN_MODEL=kimi-k3.1-pro
+DASHSCOPE_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+POLARIS_EMBEDDING_PROVIDER=ollama
+POLARIS_EMBEDDING_MODEL=
+```
+
+An M3 Max needs about a second for a passage of 800 Chinese characters, so a long book takes many
+minutes. Ollama unloads the model after five minutes, and the next search waits some seconds for it.
+
+Answers can come from Ollama too: `POLARIS_PROVIDER=ollama` and `POLARIS_OLLAMA_MODEL=qwen3:8b`. This is
+meant for development: small models use tools less reliably. Ollama decides how much context a
+model gets, by the memory of the computer, and Polaris cannot see it. Polaris plans with 32,000
+tokens then, unless `POLARIS_CONTEXT_TOKENS` says otherwise; `ollama ps` shows what the model has. If that is less, start
+Ollama with a larger `OLLAMA_CONTEXT_LENGTH`.
+
+If Ollama is not running or a model is missing, the server starts all the same and logs what to do.
 
 ### Citations
 

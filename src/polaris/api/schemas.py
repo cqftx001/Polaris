@@ -147,14 +147,20 @@ class DocumentView(DomainModel):
     problem: DocumentProblem | None  # why it failed
     pages: int | None  # or slides
     chunks: int
+    # Only found by its words, because its vectors are from an embedding model that this server
+    # no longer uses. Delete it and upload it again.
+    outdated: bool
     created_at: AwareDatetime
 
     @classmethod
-    def of(cls, record: DocumentRecord) -> DocumentView:
+    def of(cls, record: DocumentRecord, embedding_model: str | None) -> DocumentView:
         problem = None
         if record.error:
             problem = DocumentProblem(code=record.error, message=MESSAGES[record.error])
-        return cls(**record.model_dump(exclude={"error"}), problem=problem)
+        used = record.embedding_model
+        outdated = bool(used and embedding_model and used != embedding_model)
+        fields = record.model_dump(exclude={"error", "embedding_model"})
+        return cls(**fields, problem=problem, outdated=outdated)
 
 
 class DocumentList(DomainModel):

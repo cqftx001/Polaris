@@ -348,7 +348,7 @@ async def upload_document(
     record, working = await app.add_document(data, name, user_id=user)
     if not working:
         response.status_code = 200
-    return DocumentView.of(record)
+    return DocumentView.of(record, app.embedding_model)
 
 
 @router.get("/documents")
@@ -357,12 +357,15 @@ async def list_documents(
 ) -> DocumentList:
     """Newest first."""
     found = await app.documents.list_recent(user_id=user, limit=limit, offset=offset)
-    return DocumentList(documents=[DocumentView.of(record) for record in found])
+    return DocumentList(
+        documents=[DocumentView.of(record, app.embedding_model) for record in found]
+    )
 
 
 @router.get("/documents/{document_id}")
 async def get_document(document_id: UUID, app: App, user: User) -> DocumentView:
-    return DocumentView.of(await app.documents.get(document_id, user_id=user))
+    record = await app.documents.get(document_id, user_id=user)
+    return DocumentView.of(record, app.embedding_model)
 
 
 @router.delete("/documents/{document_id}", status_code=204)

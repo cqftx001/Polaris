@@ -67,6 +67,7 @@ class Service:
         self.journal = Journal(engine, self.broadcaster.notify, approval_ttl=approval_ttl)
         self.rules = Rules(engine)
         self.retriever = Retriever(engine, embeddings)
+        self.embedding_model = embeddings.model if embeddings else None
         self.skills = tuple(skills)
         self.citations = Citations(engine)
         self.notes = Notes(engine)

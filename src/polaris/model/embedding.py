@@ -27,8 +27,9 @@ from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 from redis.exceptions import RedisError
 
+from polaris.context.tokens import estimate_tokens
 from polaris.model.gateway import RetryPolicy
-from polaris.model.openai_compat import ProviderConfig, classify
+from polaris.model.openai_compat import ProviderConfig, classify, ollama_url
 from polaris.model.types import ModelErrorKind, ModelProviderError
 from polaris.observability import tracing
 
@@ -36,10 +37,10 @@ logger = logging.getLogger(__name__)
 
 DIMENSIONS = 1024  # as in the database
 DEFAULT_MODEL = "text-embedding-v4"
+DEFAULT_OLLAMA_MODEL = "qwen3-embedding:8b"
 
 # Limits of text-embedding-v4. Alibaba's pages do not agree on whether the 8,192 tokens are
 # for one text or for the whole request, so the request stays below it.
-_MAX_TEXTS = 10
 _MAX_REQUEST_TOKENS = 7000  # by an estimate, see rag.chunking
 
 _CACHE_TTL_S = 30 * 24 * 3600
@@ -48,7 +49,10 @@ _CACHE_PAUSE_S = 30.0
 
 class Embedder(Protocol):
     name: str
-    model: str
+    model: str  # different for anything that changes the vectors of documents
+    query_prefix: str  # what the model wants in front of a query, but not of a document
+    max_texts: int  # in one request
+    query_timeout_s: float  # with retries. Someone is waiting for the answer.
 
     async def embed(self, texts: Sequence[str]) -> Embedded:
         """One request. Raises ModelProviderError."""
@@ -62,8 +66,16 @@ class Embedded:
 
 
 def load_embedding_config(env: Mapping[str, str] | None = None) -> ProviderConfig | None:
-    """None if there is no DashScope key. Everything but documents works without."""
+    """None if there is no DashScope key. Everything but documents works without.
+
+    Raises ValueError if the provider is unknown."""
     source = os.environ if env is None else env
+    provider = source.get("POLARIS_EMBEDDING_PROVIDER") or "dashscope"
+    if provider == "ollama":
+        model = source.get("POLARIS_EMBEDDING_MODEL") or DEFAULT_OLLAMA_MODEL
+        return ProviderConfig("ollama", ollama_url(source), "", model, timeout_s=120.0)
+    if provider != "dashscope":
+        raise ValueError("POLARIS_EMBEDDING_PROVIDER must be dashscope or ollama")
     api_key, base_url = source.get("DASHSCOPE_API_KEY"), source.get("DASHSCOPE_BASE_URL")
     if not api_key or not base_url:
         return None
@@ -91,6 +103,10 @@ class _Answer(BaseModel):
 
 
 class OpenAICompatEmbedder:
+    query_prefix = ""
+    max_texts = 10  # the limit of text-embedding-v4
+    query_timeout_s = 5.0
+
     def __init__(self, config: ProviderConfig, *, http_client: httpx2.AsyncClient | None = None):
         self.name = config.name
         self.model = config.model
@@ -118,18 +134,18 @@ class OpenAICompatEmbedder:
             raise classify(error, started=False) from error
         found = sorted(answer.data, key=lambda item: item.index)
         if [item.index for item in found] != list(range(len(texts))):
-            raise _unusable("not one vector per text")
+            raise unusable("not one vector per text")
         vectors = [array("f", item.embedding) for item in found]
-        if not all(map(_usable, vectors)):
-            raise _unusable("a bad vector")
+        if not all(map(usable, vectors)):
+            raise unusable("a bad vector")
         return Embedded(vectors, answer.usage.total_tokens if answer.usage else 0)
 
 
-def _unusable(what: str) -> ModelProviderError:
+def unusable(what: str) -> ModelProviderError:
     return ModelProviderError(ModelErrorKind.RETRYABLE, f"malformed response data ({what})")
 
 
-def _usable(vector: array[float]) -> bool:
+def usable(vector: array[float]) -> bool:
     """Has a direction. The index leaves out zero vectors, and NaN is an error."""
     return len(vector) == DIMENSIONS and all(map(math.isfinite, vector)) and any(vector)
 
@@ -151,9 +167,12 @@ class EmbeddingGateway:
         self._rng = rng
         self._no_cache_until = 0.0
         self.model = f"{embedder.model}@{DIMENSIONS}"
+        self.query_timeout_s = embedder.query_timeout_s
 
     async def embed(self, texts: Sequence[str], tokens: Sequence[int]) -> list[array[float]]:
-        """One vector per text. ``tokens`` are estimates. Raises ModelProviderError."""
+        """One vector per text of a document. ``tokens`` are estimates.
+
+        Raises ModelProviderError."""
         keys = [self._key(text) for text in texts]
         known: dict[str, array[float]] = {}
         for start in range(0, len(keys), 100):
@@ -164,12 +183,18 @@ class EmbeddingGateway:
             if key not in known
         }
         tracing.embedding_cache(hits=len(set(keys)) - len(missing), misses=len(missing))
-        for batch in _batches(missing):
+        for batch in _batches(missing, self._embedder.max_texts):
             vectors = await self._request([missing[key][0] for key in batch])
             new = dict(zip(batch, vectors, strict=True))
             await self._write(new)  # each time, so that a crash loses little
             known |= new
         return [known[key] for key in keys]
+
+    async def embed_query(self, query: str) -> array[float]:
+        """Some models want to be told that a text is a query."""
+        text = self._embedder.query_prefix + query
+        [vector] = await self.embed([text], [estimate_tokens(text)])
+        return vector
 
     async def _request(self, texts: list[str]) -> list[array[float]]:
         with tracing.embedding_call(self._embedder.name, self._embedder.model, len(texts)):
@@ -203,7 +228,7 @@ class EmbeddingGateway:
         for key, value in zip(keys, values or [], strict=False):
             if value is not None and len(value) == 4 * DIMENSIONS:
                 vector = array("f", value)
-                if _usable(vector):
+                if usable(vector):
                     found[key] = vector
         return found
 
@@ -239,11 +264,11 @@ def connect_cache(redis_url: str) -> Redis:
     return client
 
 
-def _batches(texts: Mapping[str, tuple[str, int]]) -> list[list[str]]:
+def _batches(texts: Mapping[str, tuple[str, int]], max_texts: int) -> list[list[str]]:
     batches: list[list[str]] = []
     size = 0
     for key, (_, tokens) in texts.items():
-        if not batches or len(batches[-1]) == _MAX_TEXTS or size + tokens > _MAX_REQUEST_TOKENS:
+        if not batches or len(batches[-1]) == max_texts or size + tokens > _MAX_REQUEST_TOKENS:
             batches.append([])
             size = 0
         batches[-1].append(key)

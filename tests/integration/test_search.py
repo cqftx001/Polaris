@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import time
 from array import array
 from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
@@ -376,6 +377,46 @@ async def test_vectors_of_another_model_are_not_compared(engine: AsyncEngine) ->
     assert (await retriever.search("事务", user_id=BOB)).complete
     [hit] = result.hits
     assert (hit.keyword_rank, hit.vector_rank) == (1, None)
+
+
+async def test_documents_of_another_model_are_marked(new_database: Callable[..., str]) -> None:
+    class Newer(MockEmbedder):
+        model = "newer"
+
+    url = new_database()
+    seen: list[tuple[str, bool]] = []
+    for embeddings in (gateway(), gateway(Newer()), None):
+        async with running_server(url, embeddings=embeddings) as server:
+            if not seen:
+                await upload(server, server.api, "# 事务")
+            [listed] = (await server.api.call("GET", "/v1/documents"))["documents"]
+            assert await server.api.call("GET", f"/v1/documents/{listed['id']}") == listed
+            seen.append((listed["status"], listed["outdated"]))
+            hits = (await server.api.call("POST", "/v1/search", json={"query": "事务"}))["hits"]
+            assert len(hits) == 1
+    assert seen == [("ready", False), ("ready", True), ("ready", False)]
+
+
+async def test_a_search_embeds_a_query_and_no_document(engine: AsyncEngine) -> None:
+    class Instructed(MockEmbedder):
+        query_prefix = "Query:"
+
+    mock = Instructed()
+    await Retriever(engine, gateway(mock)).search("事务", user_id=ALICE)
+    assert mock.requests == [["Query:事务"]]
+
+
+async def test_the_embedder_decides_how_long_a_search_waits(engine: AsyncEngine) -> None:
+    class Slow(MockEmbedder):
+        query_timeout_s = 0.05
+
+        async def embed(self, texts: Sequence[str]) -> Embedded:
+            await asyncio.sleep(1)
+            return await super().embed(texts)
+
+    began = time.monotonic()
+    assert not (await Retriever(engine, gateway(Slow())).search("事务", user_id=ALICE)).complete
+    assert time.monotonic() - began < 0.8
 
 
 # --- the tool ---
