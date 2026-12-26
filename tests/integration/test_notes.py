@@ -63,6 +63,15 @@ async def test_in_a_conversation(server: Running, monkeypatch: pytest.MonkeyPatc
         assert error["error"]["message"] == "There is no such note."
 
 
+async def test_saving_does_not_taint_the_run(
+    server: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = [[mock.ToolCall("save_note", {"title": "t", "body": "b"})], [Text("Saved.")]]
+    monkeypatch.setitem(SCRIPTS, "keep", script)
+    run = await server.api.wait(await server.api.ask("keep"), "succeeded", "failed", "paused")
+    assert (run["status"], run["tainted"]) == ("succeeded", False)
+
+
 async def test_the_same_call_again_makes_no_second_note(server: Running) -> None:
     key = uuid4()
     arguments = {"title": "T", "body": "B"}

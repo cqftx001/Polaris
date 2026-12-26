@@ -31,7 +31,6 @@ from polaris.tools.registry import SEARCH_TOOL
 
 MAX_CITED = 200  # different passages in one text; what comes after them is not checked
 EXCERPT_CHARS = 200
-_MAX_ID = 2**63 - 1
 
 # Also several in one bracket, and the brackets that Chinese texts use. 30 digits are more
 # than any id has; a longer number is no mark.
@@ -218,7 +217,7 @@ class Citations:
         self, ids: Iterable[int], where: ColumnElement[bool], user_id: str
     ) -> dict[int, tuple[int, Passage | None]]:
         """By chunk id: the question of the run that was the first to see it, and the passage."""
-        wanted = {id_ for id_ in ids if id_ <= _MAX_ID}
+        wanted = set(ids)
         call = tool_invocations.c
         query = (
             select(runs.c.input_msg_id, call.result_json)
