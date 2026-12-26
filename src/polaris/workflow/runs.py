@@ -22,6 +22,7 @@ from polaris.core.broadcast import Broadcaster
 from polaris.core.budget import Budget, BudgetUsage
 from polaris.core.events import InvocationStatus, RunStatus
 from polaris.core.journal import InvocationRecord, Journal, RunRecord
+from polaris.core.loop import StopReason
 from polaris.core.messages import Message, ToolResult
 from polaris.core.profiles import PROGRAM
 from polaris.tools.executor import ToolErrorCode
@@ -191,10 +192,14 @@ class Runs:
     ) -> RunResult:
         """Have a model work on it. If the run needs the user, the workflow waits as well."""
         run = await self._finished(task, None, messages, profile=profile, budget=budget)
+        used = {str(run.id): run.usage}
+        if run.cancel_requested:
+            # Also if it had its last answer at that moment. The user was told that it ends.
+            reason = StopReason.CANCELLED
+            return RunResult(run.id, RunStatus.CANCELLED, reason, "", run.tainted, used)
         text = ""
         if run.status is RunStatus.SUCCEEDED:
             text = (await self._journal.responses(run.id, user_id=None))[-1].content
-        used = {str(run.id): run.usage}
         return RunResult(run.id, run.status, run.status_reason, text, run.tainted, used)
 
     async def call_tool(

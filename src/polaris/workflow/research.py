@@ -20,13 +20,13 @@ import re
 from collections.abc import Callable, Sequence
 from operator import or_
 from typing import Annotated, Any, Literal, TypedDict
-from unicodedata import east_asian_width
+from unicodedata import east_asian_width, normalize
 from uuid import UUID
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
-from pydantic import BaseModel, Field, StringConstraints, TypeAdapter
+from pydantic import BaseModel, Field, StringConstraints, TypeAdapter, ValidationError
 
 from polaris.core.budget import Budget, BudgetUsage
 from polaris.core.events import RunStatus
@@ -34,7 +34,7 @@ from polaris.core.loop import AgentLoop
 from polaris.core.messages import UserMessage
 from polaris.core.profiles import Profile
 from polaris.core.text import unfenced
-from polaris.rag.citations import Citations, Passage, cited, has_quote
+from polaris.rag.citations import Citations, cited, find_quote, unmarked
 from polaris.security.untrusted import untrusted
 from polaris.tools.registry import READ_TOOL, SEARCH_TOOL
 from polaris.workflow.runs import RunResult, Runs, Subtask
@@ -101,14 +101,20 @@ each part. Markdown, in the language of the question.
 - Use only the findings. Right after each statement, cite the chunk it comes from as [c123]. \
 Cite no other numbers.
 - If findings contradict each other, say so.
-- If topics are listed as missing, say in one sentence that the documents do not cover them. If \
-topics are listed as unfinished, say that the search for them did not finish, so nobody knows if \
-the documents cover them. Do not fill them in yourself.
-- No list of sources, a program adds it.
+- Do not fill in what is listed as missing (the documents have nothing about it) or unfinished \
+(the search did not finish, so nobody knows). A program lists both under your report.
+- No list of sources and no lines that begin with ">": a program adds the sources and quotes.
 
 {_UNTRUSTED}"""
 
 _HAN = re.compile(r"[\u4e00-\u9fff]")
+# What only the program may write: a block of quotes, or a part with sources.
+_SOURCES = re.compile(
+    r"^[ \t]*(?:[-+*][ \t]+|[0-9]+[.)][ \t]+)*"
+    r"(?:>|[#*_ \t]*(?:sources?|references?|bibliography|citations?|"
+    r"(?:参考)?来源|参考(?:资料|文献)|出处)[ \t*_#]*(?:[:\uff1a]|$))",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 _STRIPPED = StringConstraints(strip_whitespace=True, min_length=1)
@@ -133,10 +139,24 @@ class _Finding(BaseModel):
 
 
 class _Findings(BaseModel):
-    findings: list[_Finding]
+    findings: list[Any]  # each is read on its own, so that a bad one does not spoil the others
 
 
-_TOPICS, _FINDINGS = TypeAdapter(_Topics), TypeAdapter(_Findings)
+_TOPICS = TypeAdapter(_Topics)
+
+
+def _read_findings(text: str) -> list[Finding]:
+    listed = _Findings.model_validate_json(unfenced(text)).findings
+    found = []
+    for one in listed:
+        try:
+            finding = _Finding.model_validate(one)
+        except ValidationError:
+            continue
+        found.append(Finding(claim=finding.claim, chunk=finding.chunk, quote=finding.quote))
+    if listed and not found:
+        raise ValueError("no finding can be read")
+    return found[:MAX_FINDINGS]
 
 
 # The state holds plain data only, as LangGraph stores it.
@@ -300,12 +320,12 @@ class Research:
         looked = Looked(run_id=str(done.run_id), findings=[], problem="", finished=False)
         if done.status is RunStatus.SUCCEEDED:
             try:
-                found = _FINDINGS.validate_json(unfenced(done.text)).findings[:MAX_FINDINGS]
-                looked["findings"] = [
-                    Finding(claim=f.claim, chunk=f.chunk, quote=f.quote) for f in found
-                ]
-                looked["problem"] = "" if found else "nothing found"
-                looked["finished"] = True
+                looked["findings"] = _read_findings(done.text)
+                looked["finished"] = await self._citations.has_searched(done.run_id)
+                if not looked["finished"]:
+                    looked["problem"] = "no search was complete"
+                elif not looked["findings"]:
+                    looked["problem"] = "nothing found"
             except ValueError:
                 looked["problem"] = "the answer could not be read"
         else:
@@ -313,7 +333,8 @@ class Research:
         return {**_state(done), "looked": {topic["item"]: looked}}
 
     async def _cite_check(self, state: ResearchState) -> dict[str, Any]:
-        """No model. Compares every quote with what the run of the finding was shown."""
+        """No model. Compares every quote with what the run of the finding was shown. From here
+        on, a quote is the words of the passage."""
         checked: dict[str, Checked] = {}
         sources: dict[str, Source] = {}
         for item, looked in sorted(state["looked"].items()):
@@ -325,8 +346,9 @@ class Research:
             accepted, rejected = [], []
             for finding in looked["findings"]:
                 passage = shown.get(finding["chunk"])
-                if passage and is_evidence(passage, finding["quote"]):
-                    accepted.append(finding)
+                quote = evidence(passage.text, finding["quote"]) if passage else None
+                if passage and quote:
+                    accepted.append(Finding(**{**finding, "quote": quote}))
                     sources[str(finding["chunk"])] = Source(
                         title=passage.title, headings=list(passage.headings), page=passage.page
                     )
@@ -347,7 +369,10 @@ class Research:
             if looked["finished"]
         }
         missing = [topic["title"] for topic in gaps]
+        # By item and not by title: two topics may have the same.
+        nothing_about = [topic["title"] for topic in gaps if topic["item"] in finished]
         unfinished = [topic["title"] for topic in gaps if topic["item"] not in finished]
+        left_out = _left_out(nothing_about, unfinished, chinese=chinese)
         status: Status = "COMPLETED_WITH_GAPS" if missing else "COMPLETED"
         findings = _accepted(state)
         if not findings and unfinished:
@@ -372,38 +397,44 @@ class Research:
                 if chinese
                 else "I found no answer in your documents that a passage supports."
             )
-            return {**ended, "report": nothing}
+            return {**ended, "report": f"{nothing}\n\n{left_out}"}
 
         allowed = {finding["chunk"] for _, finding in findings}
         listed = {
             "findings": [
                 {"topic": state["topics"][item]["title"], **finding} for item, finding in findings
             ],
-            "missing": [title for title in missing if title not in unfinished],
+            "missing": nothing_about,
             "unfinished": unfinished,
         }
 
         def read(text: str) -> str:
+            text = text.strip()
             marks = set(cited(text))
             if not marks or marks - allowed:
                 raise ValueError("cites nothing, or what no finding has")
-            return text.strip()
+            if _SOURCES.search(text):
+                raise ValueError("has sources or quotes that nobody has checked")
+            return text
 
         ask = f"{state['question']}\n\n{self._quoted(config, 'findings', listed)}"
         given, text = await self._ask(state, config, "write", "report", WRITER, ask, read)
         if given.get("status"):
             return given
-        report = text or _plain(state, findings, missing, chinese=chinese)
-        sources = _sources(state, findings, set(cited(report)), chinese=chinese)
-        return {**given, **ended, "report": f"{report}\n\n{sources}"}
+        sources = _sources(state, findings, set(cited(text)) if text else allowed, chinese=chinese)
+        parts = [text or _plain(state, findings), left_out, sources]
+        return {**given, **ended, "report": "\n\n".join(part for part in parts if part)}
 
     # --- edges ---
 
     def _fan_out(self, state: ResearchState) -> list[Send] | str:
         if state["status"]:
             return END
+        # Only those of this round. An older one that the budget did not do for is a gap by now.
         topics = [
-            topic for item, topic in sorted(state["topics"].items()) if item not in state["looked"]
+            topic
+            for item, topic in sorted(state["topics"].items())
+            if item.startswith(f"{state['round']}-")
         ]
         # The budget may do for fewer topics. The others are listed as missing.
         while topics:
@@ -419,7 +450,8 @@ class Research:
     def _again(self, state: ResearchState) -> str:
         if state["status"]:
             return END
-        enough = share(self._budget, state["used"], 1) is not None
+        used = {**state["used"], "the next plan": BudgetUsage(steps=1)}
+        enough = share(self._budget, used, 1) is not None
         if state["round"] < MAX_ROUNDS and enough and _gaps(state):
             return "plan"
         return "write"
@@ -478,9 +510,11 @@ class Research:
         return untrusted(json.dumps(data, ensure_ascii=False, indent=1), "research", id_=id_)
 
 
-def is_evidence(passage: Passage, quote: str) -> bool:
-    size = sum(2 if east_asian_width(c) in "WF" else 1 for c in "".join(quote.split()))
-    return size >= MIN_QUOTE and has_quote(passage.text, quote)
+def evidence(passage: str, quote: str) -> str | None:
+    """The words of the passage that the quote stands for, if they are enough to show something."""
+    letters = "".join(normalize("NFKC", quote).split())  # a full-width letter is one letter
+    size = sum(2 if east_asian_width(c) in "WF" else 1 for c in letters)
+    return find_quote(passage, quote) if size >= MIN_QUOTE else None
 
 
 def _state(done: RunResult) -> dict[str, Any]:
@@ -515,22 +549,28 @@ def _accepted(state: ResearchState) -> list[tuple[str, Finding]]:
     ]
 
 
-def _plain(
-    state: ResearchState,
-    findings: Sequence[tuple[str, Finding]],
-    missing: Sequence[str],
-    *,
-    chinese: bool,
-) -> str:
+def _left_out(missing: Sequence[str], unfinished: Sequence[str], *, chinese: bool) -> str:
+    """What the report does not cover. By the program: a model may forget to say it."""
+    parts = []
+    if missing:
+        heading = "文档里没有找到依据" if chinese else "Nothing found in the documents"
+        parts.append((heading, missing))
+    if unfinished:
+        heading = "没有查完的部分" if chinese else "Not searched to the end"
+        parts.append((heading, unfinished))
+    return "\n\n".join(
+        f"## {heading}\n\n" + "\n".join(f"- {unmarked(title)}" for title in titles)
+        for heading, titles in parts
+    )
+
+
+def _plain(state: ResearchState, findings: Sequence[tuple[str, Finding]]) -> str:
     """The report if no model has written one that can be used: the findings as they are."""
     parts: dict[str, list[str]] = {}
     for item, finding in findings:
         root = state["topics"][state["topics"][item]["root"]]
-        claim = " ".join(finding["claim"].split())
-        parts.setdefault(root["title"], []).append(f"- {claim} [c{finding['chunk']}]")
-    if missing:
-        heading = "没有找到依据的部分" if chinese else "Nothing found for"
-        parts.setdefault(heading, []).extend(f"- {' '.join(title.split())}" for title in missing)
+        claim = unmarked(finding["claim"])
+        parts.setdefault(unmarked(root["title"]), []).append(f"- {claim} [c{finding['chunk']}]")
     return "\n\n".join(f"## {title}\n\n" + "\n".join(lines) for title, lines in parts.items())
 
 
@@ -544,13 +584,13 @@ def _sources(
     """The cited passages with the quotes that were found in them."""
     quotes: dict[int, list[str]] = {}
     for _, finding in findings:
-        quote = " ".join(finding["quote"].split())
+        quote = unmarked(finding["quote"])
         if finding["chunk"] in marks and quote not in quotes.setdefault(finding["chunk"], []):
             quotes[finding["chunk"]].append(quote)
     lines = ["## 来源" if chinese else "## Sources", ""]
     for chunk, words in quotes.items():
         source = state["sources"][str(chunk)]
-        place = " > ".join([source["title"], *source["headings"]])
+        place = " > ".join(unmarked(part) for part in [source["title"], *source["headings"]])
         if source["page"]:
             place += f" (第 {source['page']} 页)" if chinese else f", page {source['page']}"
         lines.append(f"- [c{chunk}] {place}")
