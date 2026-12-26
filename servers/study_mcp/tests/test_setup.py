@@ -54,11 +54,18 @@ def test_setting_up_again_keeps_the_data_and_takes_a_new_password(
 
 
 def test_an_administrator_is_never_changed(empty: Database) -> None:
-    """If the account of Polaris is given by mistake, it must keep its password."""
-    wrong = empty.admin_url.replace("@", "-other@")
-    with pytest.raises(SetupError, match="administrator"):
-        create_account(empty.admin_url, wrong)
-    with psycopg.connect(empty.admin_url):
+    """If the account of Polaris is given by mistake, it must keep its password.
+
+    Not tried with the real one: if this ever fails, that account would be locked out.
+    """
+    create_account(empty.admin_url, empty.url)
+    changed = empty.url.replace("PASSWORD-1", "PASSWORD-2")
+    with psycopg.connect(empty.admin_url, autocommit=True) as admin:
+        for power in ("SUPERUSER", "NOSUPERUSER CREATEROLE"):
+            admin.execute(f'ALTER ROLE "{empty.role}" {power}'.encode())
+            with pytest.raises(SetupError, match="administrator"):
+                create_account(empty.admin_url, changed)
+    with psycopg.connect(empty.url):
         pass
 
 

@@ -100,6 +100,11 @@ Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.
 - `POST {base}/embeddings` with `dimensions: 1024` and `encoding_format: "float"`. At most 10 texts per request.
 - 8,192 tokens at most. Alibaba's pages differ on whether that is per text or per request, so a request stays below 7,000 by an estimate that is rather too high.
 
+**servers/study_mcp (T2.9)**
+- A project with its own `pyproject.toml` and `uv.lock`. It has the same ranges as Polaris for the packages that both use (mcp, psycopg, alembic, pydantic, pytest, ruff, mypy); update both together.
+- SQLAlchemy is only there because Alembic needs it for the migrations. The queries use psycopg directly.
+- MCP SDK 2.4.1: when an argument does not fit a tool's Pydantic field, the SDK's error quotes the value. The study server therefore checks its limits itself.
+
 ## Decisions made in T0.1
 
 1. **psycopg 3 instead of asyncpg.** The LangGraph checkpointer requires psycopg 3. Using it for SQLAlchemy too (`postgresql+psycopg://`) means one PostgreSQL driver instead of two. Plan.md §3 listed asyncpg; this replaces it and adds no component.

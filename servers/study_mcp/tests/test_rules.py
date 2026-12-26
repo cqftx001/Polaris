@@ -44,6 +44,7 @@ def test_titles_that_look_the_same_are_the_same() -> None:
         for t in ("B+ Tree", "b+  tree", "Ｂ＋ ＴＲＥＥ", "B+\ttree\u200b")
     }
     assert len(keys) == 1
+    assert title_key("100㎒") == title_key("100 mhz".replace(" ", ""))
     assert title_key("B 树") != title_key("B+ 树")
 
 

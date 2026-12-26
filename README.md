@@ -172,6 +172,48 @@ Before you add a server, keep in mind:
   `env = ["HTTPS_PROXY"]`: a server does not see that variable otherwise.
 - What a server prints to stderr is only shown by `make mcp-lock`.
 
+## The study server
+
+`servers/study_mcp` is Polaris's first own plugin: an MCP server that remembers how well you know
+something and when to review it. In a conversation you can say "I reviewed MVCC and it was fuzzy"
+or ask "what should I review today?". It is a project of its own and shares no code with Polaris.
+
+To set it up, fill in `STUDY_DATABASE_URL` in `.env` (see `.env.example`), for example
+`postgresql://study:<password>@localhost:5432/polaris`. Then:
+
+```bash
+set -a; source .env; set +a
+make up study-setup   # creates the account and its tables; run it again after an update
+```
+
+- The account can only use the schema `study`, not the tables of Polaris. The other way round it is
+  only a convention: Polaris's account in `docker-compose.yml` is an administrator.
+- After a pass (0.6 or more) the next review is in 1, 3, 7, 15, 30 and then always 60 days;
+  otherwise it is in one day. A day is 24 hours.
+- Without the setup everything else works, and these tools say what is missing.
+
+Other MCP clients can use it too. For Claude Code, put this into the `.mcp.json` of a project:
+
+```json
+{
+  "mcpServers": {
+    "study": {
+      "command": "uv",
+      "args": ["run", "--project", "/path/to/Polaris/servers/study_mcp", "--locked", "--no-dev", "study-mcp"],
+      "env": {
+        "STUDY_DATABASE_URL": "${STUDY_DATABASE_URL}",
+        "STUDY_DEFAULT_USER": "${STUDY_DEFAULT_USER}"
+      }
+    }
+  }
+}
+```
+
+Such a client does not say whose data it is, so `STUDY_DEFAULT_USER` does. It does not say either
+which calls belong together, so there each call of `record_review` counts.
+
+Its tests: `make study-check study-test`.
+
 ## Permissions
 
 Tools that only read, or write locally, run without asking. Tools that change something
