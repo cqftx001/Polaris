@@ -6,6 +6,7 @@ from polaris.api.app import Server, create_app
 from polaris.config import load_api_settings, load_log_settings, load_settings
 from polaris.context.compaction import ContextLimits
 from polaris.core.loop import AgentLoop
+from polaris.ext.mcp_host.host import load_host
 from polaris.ext.skills import load_skills
 from polaris.model.embedding import (
     EmbeddingGateway,
@@ -31,6 +32,11 @@ def main() -> int:
         print(f"polaris: {error}", file=sys.stderr)
         return 2
     logs.configure(log_settings.format, log_settings.level)
+    try:
+        mcp = load_host(settings.mcp_config) if settings.mcp_config.exists() else None
+    except ValueError as error:
+        print(f"polaris: {error}", file=sys.stderr)
+        return 2
     stop_export = export.start() if export_traces else None
 
     embedder = cache = embeddings = None
@@ -62,6 +68,7 @@ def main() -> int:
         approval_ttl=settings.approval_ttl,
         embeddings=embeddings,
         skills=load_skills(settings.skills_dir),
+        mcp=mcp,
         on_stop=stop,
     )
     Server(app, settings.host, settings.port).run()  # exits with 3 if the app cannot start

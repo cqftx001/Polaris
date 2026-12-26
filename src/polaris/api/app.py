@@ -24,6 +24,7 @@ from polaris.api.sse import StreamOptions
 from polaris.core.loop import AgentLoop
 from polaris.core.worker import WorkerAlreadyRunning
 from polaris.db import create_engine
+from polaris.ext.mcp_host.host import McpHost
 from polaris.ext.skills import Skill
 from polaris.model.embedding import EmbeddingGateway
 from polaris.rag.parsing import MAX_FILE_BYTES
@@ -49,6 +50,7 @@ def create_app(
     approval_ttl: timedelta = timedelta(hours=24),
     embeddings: EmbeddingGateway | None = None,
     skills: Sequence[Skill] = (),
+    mcp: McpHost | None = None,
     on_stop: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
     """``tokens`` maps each API token to its user id. Without ``embeddings`` the server takes no
@@ -68,6 +70,7 @@ def create_app(
                 approval_ttl=approval_ttl,
                 embeddings=embeddings,
                 skills=skills,
+                mcp=mcp,
             )
             app.state.service = service
             try:

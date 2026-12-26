@@ -13,7 +13,7 @@ import re
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, JsonValue
@@ -30,6 +30,38 @@ class SideEffect(StrEnum):
     NONE = "none"
     LOCAL = "local"  # writes to Polaris's own database
     EXTERNAL = "external"  # changes state in another system
+
+
+class Permission(StrEnum):
+    ALLOW = "allow"
+    ASK = "ask"
+    DENY = "deny"
+
+
+class InvalidArguments(ValueError):
+    """The message tells the model what is wrong."""
+
+
+class ArgsModel[A](Protocol):
+    """What checks the arguments: a ``ToolArgs`` class, or the JSON Schema of an MCP server."""
+
+    def model_json_schema(self) -> dict[str, Any]: ...
+
+    def model_validate(self, arguments: Any, /) -> A: ...
+
+
+@dataclass(frozen=True)
+class ServerPolicy:
+    """What the configuration says about the MCP server of a tool (§6.3)."""
+
+    name: str
+    default_permission: Permission | None
+    declared: bool  # the side effect of this very tool is in the configuration
+
+    @property
+    def prefix(self) -> str:
+        """The name of a user's rule for all tools of the server."""
+        return f"mcp__{self.name}__*"
 
 
 class ToolArgs(BaseModel):
@@ -57,10 +89,10 @@ class ToolOutput:
 
 
 @dataclass(frozen=True)
-class Tool[A: ToolArgs]:
+class Tool[A]:
     name: str
     description: str
-    args_model: type[A]
+    args_model: ArgsModel[A]
     handler: Callable[[A, ToolContext], Awaitable[str | ToolOutput]]
     side_effect: SideEffect = SideEffect.EXTERNAL
     data_egress: bool = True
@@ -71,6 +103,7 @@ class Tool[A: ToolArgs]:
     max_reruns: int = 2  # how often recovery may run an interrupted call again (§6.2)
     timeout_s: float = 30.0
     max_output_chars: int = 20_000
+    server: ServerPolicy | None = None  # for the tools of MCP servers
 
     def __post_init__(self) -> None:
         if not re.fullmatch(TOOL_NAME_PATTERN, self.name) or self.name == INVALID_TOOL_NAME:
@@ -83,6 +116,8 @@ class Tool[A: ToolArgs]:
             raise ValueError("max_reruns must be >= 0")
         if self.max_output_chars < 400:  # room for the note about the rest
             raise ValueError("max_output_chars must be >= 400")
+        if not isinstance(self.args_model, type):
+            return  # the schema of a server, which decides itself about unknown fields
         schema = self.args_model.model_json_schema()
         for name, part in {"arguments": schema, **schema.get("$defs", {})}.items():
             if "properties" in part and part.get("additionalProperties") is not False:

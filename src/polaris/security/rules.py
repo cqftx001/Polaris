@@ -1,6 +1,8 @@
-"""The users' own rules: one per user and tool (Plan.md §6.3, T1.8)."""
+"""The users' own rules: one per user and tool, or per user and MCP server (Plan.md §6.3, T1.8)."""
 
 from __future__ import annotations
+
+from typing import Any
 
 from pydantic import AwareDatetime
 from sqlalchemy import delete, func, select
@@ -10,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from polaris.core._base import DomainModel
 from polaris.db import permission_rules
 from polaris.security.permissions import Permission
+from polaris.tools.registry import Tool
 
 
 class Rule(DomainModel):
@@ -49,8 +52,13 @@ class Rules:
             await conn.execute(query)
 
 
-async def rule_for(conn: AsyncConnection, user_id: str, tool_name: str) -> Permission | None:
+async def rules_for(
+    conn: AsyncConnection, user_id: str, tool: Tool[Any]
+) -> tuple[Permission | None, Permission | None]:
+    """The rule for the tool, and the one for all tools of its MCP server."""
+    prefix = tool.server.prefix if tool.server else tool.name
     rule = permission_rules.c
-    query = select(rule.permission).where(rule.user_id == user_id, rule.tool_name == tool_name)
-    found = (await conn.execute(query)).scalar_one_or_none()
-    return Permission(found) if found else None
+    query = select(rule.tool_name, rule.permission)
+    query = query.where(rule.user_id == user_id, rule.tool_name.in_({tool.name, prefix}))
+    found = {name: Permission(value) for name, value in await conn.execute(query)}
+    return found.get(tool.name), found.get(prefix) if tool.server else None

@@ -812,7 +812,8 @@ class AgentLoop:
                 why = f" {admitted.content}"
             else:
                 result = await self._execute(run, step_no, index, call)
-                if result.error_code == ToolErrorCode.TOOL_FAILED and not harmless:
+                certain = {ToolErrorCode.TOOL_FAILED, ToolErrorCode.UNAVAILABLE}
+                if result.error_code in certain and not harmless:
                     # It vouches for this attempt only.
                     note = " An earlier attempt may already have taken effect."
                     result = result.model_copy(update={"content": result.content + note})

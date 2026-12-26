@@ -10,19 +10,16 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from polaris.tools.registry import SideEffect, Tool
+from polaris.tools.registry import Permission, SideEffect, Tool
 
-
-class Permission(StrEnum):
-    ALLOW = "allow"
-    ASK = "ask"
-    DENY = "deny"
+__all__ = ["ApprovalStatus", "AskReason", "Permission", "Verdict", "decide"]
 
 
 class AskReason(StrEnum):
     """Why the user has to approve a call."""
 
-    DEFAULT = "default"  # the tool changes something outside and has no rule
+    # The tool changes something outside and has no rule, or its server is set to ask.
+    DEFAULT = "default"
     USER_RULE = "user_rule"
     TAINT = "taint"  # it would be allowed, had the run not read untrusted content
     RETRY = "retry"  # the user chose to run a call with an unknown outcome again
@@ -42,16 +39,27 @@ class Verdict:
     reason: AskReason | None = None  # only for ASK
 
 
-def decide(tool: Tool[Any], rule: Permission | None, *, tainted: bool) -> Verdict:
-    """``rule`` is the user's own rule for this tool, if there is one.
+def decide(
+    tool: Tool[Any], rule: Permission | None, *, prefix: Permission | None = None, tainted: bool
+) -> Verdict:
+    """``rule`` is the user's own rule for this tool, ``prefix`` the one for all tools of its
+    MCP server. The configuration of the server has a default too. A denial holds wherever it
+    comes from. Otherwise the most specific one counts.
 
     A tool that declares nothing counts as external and as sending data out, because
     those are the defaults of ``Tool``.
     """
-    if rule is Permission.DENY:
+    default = tool.server.default_permission if tool.server else None
+    if Permission.DENY in (rule, prefix, default):
         return Verdict(Permission.DENY)
+    rule = rule or prefix
     if rule is Permission.ASK:
         return Verdict(Permission.ASK, AskReason.USER_RULE)
+    if rule is None and default is Permission.ASK:
+        return Verdict(Permission.ASK, AskReason.DEFAULT)
+    # Whoever configured the server cannot have meant a tool that they did not declare.
+    if rule is None and tool.server and tool.server.declared:
+        rule = default
     external = tool.side_effect is SideEffect.EXTERNAL
     if rule is None and external:
         return Verdict(Permission.ASK, AskReason.DEFAULT)

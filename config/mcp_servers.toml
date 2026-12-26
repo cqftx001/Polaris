@@ -1,0 +1,16 @@
+# The MCP servers that Polaris starts, see "MCP servers" in the README. After a change here run
+# `make mcp-lock`, read the diff of mcp_tools.lock and commit both files.
+
+# Third party (github.com/modelcontextprotocol/servers): reads a web page as text.
+# It can also reach addresses inside your own network, so you are asked before each call.
+[servers.fetch]
+command = "uvx"
+# Both the server and what it depends on stay as they were on this day.
+args = ["--exclude-newer", "2026-12-26T00:00:00Z", "mcp-server-fetch==2026.12.25"]
+default_permission = "ask"
+
+[servers.fetch.tools.fetch]
+side_effect = "none"
+data_egress = true       # an address can carry data out
+retry_safe = true
+untrusted_output = true

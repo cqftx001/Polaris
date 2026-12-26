@@ -21,6 +21,7 @@ from polaris.core.messages import ToolCall, ToolResult
 from polaris.core.text import storable
 from polaris.tools.registry import (
     READ_TOOL,
+    InvalidArguments,
     SideEffect,
     Tool,
     ToolContext,
@@ -42,6 +43,7 @@ class ToolErrorCode(StrEnum):
     TOOL_FAILED = "tool_failed"  # the handler reported a failure with ToolError
     INTERNAL_ERROR = "internal_error"  # the handler raised something unexpected
     INVALID_OUTPUT = "invalid_output"  # the handler finished, its output was unusable
+    UNAVAILABLE = "unavailable"  # the server of the tool is down: nothing was done
     # The call may have taken effect. The loop maps this to InvocationStatus.UNKNOWN (T1.4).
     OUTCOME_UNKNOWN = "outcome_unknown"
     # Set by the agent loop for calls it did not pass to the executor (T1.4).
@@ -56,6 +58,14 @@ class ToolError(Exception):
 
     A handler with side effects may raise this only if the effect did not happen.
     """
+
+
+class ToolUnavailable(ToolError):
+    """What the handler needs is not there at the moment, and it did nothing."""
+
+
+class OutcomeUnknown(Exception):
+    """The handler cannot tell if the call took effect. The message is shown to the model."""
 
 
 class ToolExecutor:
@@ -96,6 +106,8 @@ class ToolExecutor:
             )
         try:
             return tool, tool.args_model.model_validate(call.arguments)
+        except InvalidArguments as exc:
+            return _error(call, ToolErrorCode.INVALID_ARGUMENTS, f"Invalid arguments:\n{exc}")
         except ValidationError as exc:
             return _error(call, ToolErrorCode.INVALID_ARGUMENTS, _describe(exc))
         except Exception:  # a custom validator raised something pydantic does not wrap
@@ -164,10 +176,15 @@ def _failed(
     # Once the deadline has passed, a ToolError may only be the handler's reaction to
     # being cancelled, so it no longer proves that nothing happened.
     if isinstance(exc, ToolError) and not timed_out:
-        return _error(call, ToolErrorCode.TOOL_FAILED, str(exc) or "The tool failed.")
+        unavailable = isinstance(exc, ToolUnavailable)
+        code = ToolErrorCode.UNAVAILABLE if unavailable else ToolErrorCode.TOOL_FAILED
+        return _error(call, code, str(exc) or "The tool failed.")
     if timed_out:
         code = ToolErrorCode.TIMEOUT
         message = f"The tool timed out after {tool.timeout_s:g} seconds."
+    elif isinstance(exc, OutcomeUnknown):
+        code = ToolErrorCode.INTERNAL_ERROR
+        message = str(exc)
     else:
         # Exception text can hold secrets (URLs, credentials), so the model gets only
         # the type. What the log may show of it is up to the log format (T1.9).
