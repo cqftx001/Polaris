@@ -33,7 +33,7 @@
 | T3.3 | 事实提炼 | ✅ | claude/project-thread-pnkg1o / #26 |
 | T3.4 | 记忆召回 | ✅ | claude/project-thread-pnkg1o / #28 |
 | T3.5 | `remember` / `forget` | ✅ | claude/project-thread-pnkg1o / #28 |
-| T3.6 | E2 记忆评测 | 👀 | claude/project-thread-pnkg1o |
+| T3.6 | E2 记忆评测 | ✅ | claude/project-thread-pnkg1o / #29 |
 | T4.1 | `get_or_start_run` + 确定性 run_id + checkpointer + run profile | 👀 | claude/project-thread-pnkg1o |
 | T4.2 | 讲义学习图 | ⬜ | |
 | T4.3 | 课题研究图 | ⬜ | |
@@ -1099,7 +1099,7 @@
 - 一条带污点的偏好会让之后每个 run 都带污点，白名单因此失效，直到用户确认或忘掉它。
 - 第一次升级后，以前忘掉过的事实，其来源情景会各重写一次。
 
-## T3.6 E2 记忆评测 👀
+## T3.6 E2 记忆评测 ✅
 
 **步骤**
 1. `eval/datasets/e2-v1`：10 个编造的用户，36 个会话，48 道题（测试集 40 道，开发集 8 道）。每题写明答案在哪几个会话、要点，以及说法变过时的旧说法。
