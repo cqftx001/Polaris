@@ -367,7 +367,7 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
                 url = re.sub(r"\{(\w+)\}", lambda match: str(ids[match[1]]), path)
                 body = bodies[path] if method in {"post", "put"} and path in bodies else None
                 found.append((method.upper(), url, body))
-    assert len(found) == 18
+    assert len(found) == 19
     return found
 
 
@@ -403,6 +403,8 @@ async def test_other_users_see_and_change_nothing(server: Running, api: Api) -> 
         elif url == "/v1/documents":  # this server takes none
             assert (method, answer.status_code) in {("GET", 200), ("POST", 503)}
             assert method == "POST" or answer.json() == {"documents": []}
+        elif url == "/v1/skills":  # the same for everyone, and nobody's data
+            assert (answer.status_code, answer.json()) == (200, {"skills": []})
         elif url.startswith("/v1/permissions"):  # Bob's own rules
             assert answer.is_success
         else:
