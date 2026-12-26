@@ -47,6 +47,7 @@ from polaris.tools.registry import (
     ToolRegistry,
 )
 from polaris.workflow import graph as graphs
+from polaris.workflow.definition import WorkflowEnded
 from polaris.workflow.research import (
     BUDGET,
     MAX_FINDINGS,
@@ -181,7 +182,7 @@ class Setup:
                     end=start + len(escaped(text)),
                 ).model_dump(mode="json")
             )
-        return ToolOutput(content, {"complete": self.complete, "chunks": chunks})
+        return ToolOutput(content, {"thorough": self.complete, "chunks": chunks})
 
     @asynccontextmanager
     async def working(self, budget: Budget = BUDGET, kind: type[Research] = Research) -> Any:
@@ -392,8 +393,8 @@ async def test_the_user_cancels_two_runs_at_once(setup: Setup) -> None:
         assert len(ids) == 2
         for id_ in ids:
             await setup.worker.cancel(id_, user_id=USER)
-        done = await going
-    assert (done["status"], done["report"]) == ("ABORTED", "")
+        with pytest.raises(WorkflowEnded, match="cancelled"):
+            await going
     assert model.asked["write"] == []
 
 
@@ -415,9 +416,8 @@ async def test_a_cancelled_run_counts_as_cancelled_even_with_an_answer(
         await append(run_id, events, *rest)
 
     monkeypatch.setattr(setup.journal, "_append", late)
-    done = await setup.research()
-    assert (done["status"], done["report"]) == ("ABORTED", "")
-    assert done["looked"]["1-1"]["findings"] == [] and done["looked"]["1-2"]["findings"]
+    with pytest.raises(WorkflowEnded, match="cancelled"):
+        await setup.research()
     assert model.asked["write"] == []
 
 
@@ -437,8 +437,8 @@ async def test_the_user_cancels_a_run_without_tools(setup: Setup, kind: str) -> 
             rows = await conn.exec_driver_sql("SELECT id FROM runs WHERE status = 'running'")
             [id_] = [id_ for (id_,) in rows]
         await setup.worker.cancel(id_, user_id=USER)
-        done = await going
-    assert (done["status"], done["report"]) == ("ABORTED", "")
+        with pytest.raises(WorkflowEnded, match="cancelled"):
+            await going
     assert len(model.asked[kind]) == 1
 
 

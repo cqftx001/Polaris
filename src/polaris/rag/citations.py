@@ -242,14 +242,14 @@ class Citations:
         return {id_: passage for id_, (_, passage) in found.items()}
 
     async def has_searched(self, run_id: UUID) -> bool:
-        """Has this run searched at least once with everything that a search uses? Otherwise it
-        says nothing about the documents that it has found nothing."""
+        """Has this run searched at least once in every way that the server had then? Otherwise
+        it says nothing about the documents that it has found nothing."""
         call = tool_invocations.c
         query = select(call.id).where(
             call.run_id == run_id,
             call.tool_name == SEARCH_TOOL,
             call.status == InvocationStatus.SUCCEEDED,
-            call.result_json["data"]["complete"].as_boolean(),
+            call.result_json["data"]["thorough"].as_boolean(),
         )
         async with self._engine.connect() as conn:
             return (await conn.execute(query.limit(1))).first() is not None

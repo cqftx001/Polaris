@@ -99,6 +99,8 @@ class Workflows:
     ):
         self._engine = engine
         self._definitions = {definition.name: definition for definition in definitions}
+        if len(self._definitions) < len(definitions):
+            raise ValueError("two workflows have the same name")
         self._kit = kit
         self._worker = worker
         self._broadcaster = broadcaster
@@ -348,7 +350,7 @@ class Workflows:
                     before = stopped
                     stopped = await self._go_on(record, stopped, wake)
                     if "__interrupt__" not in stopped:
-                        ending = WorkflowStatus(stopped["outcome"]), None
+                        ending = WorkflowStatus(stopped["outcome"]), stopped.get("reason")
                     if before is not None:  # otherwise it is only back where it was
                         failures, pause = 0, self._pause_s
                     continue
@@ -416,7 +418,11 @@ class Workflows:
         """With all questions. What the graph returns has only those of its last step."""
         snapshot = await graph.aget_state(graphs.config_for(thread))
         values = dict(snapshot.values)
-        return {**values, "__interrupt__": snapshot.interrupts} if snapshot.next else values
+        if not snapshot.tasks:  # and not "next", see above
+            return values
+        if not snapshot.interrupts:
+            raise RuntimeError("the graph stopped without a question")
+        return {**values, "__interrupt__": snapshot.interrupts}
 
     async def _wait(self, questions: Sequence[Mapping[str, Any]], wake: asyncio.Event) -> None:
         """For an answer, or a change of a run that is asked about."""

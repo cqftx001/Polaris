@@ -1,8 +1,11 @@
-"""What the tests of the lecture workflow work with, and a process that kills itself in it.
+"""What the tests of the workflows work with, and a process that kills itself in one.
 
-The process does everything: it starts the workflow, answers its questions like a user, and
-works on its runs. With ``kill_at`` = a number it dies before or after that write: a commit of
-Polaris or a checkpoint of LangGraph. With "record" it dies in the tool, after its effect.
+The process does everything: it starts the workflow if there is none, answers its questions like
+a user, and works on its runs. With ``kill_at`` = a number it dies before or after that write: a
+commit of Polaris or a checkpoint of LangGraph. With "record" it dies in the tool, after its
+effect, and with "model:2" when the model has given some of its second answer. With "alone:2" it
+dies when the results of a step are stored, but not the second checkpoint, which comes at the same
+time. With "branch" (research) the result of one of two topics is stored and the other one is not.
 """
 
 from __future__ import annotations
@@ -10,14 +13,17 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import signal
 import traceback
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar, LiteralString
 from uuid import UUID
 
+import psycopg
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from pydantic import JsonValue
 from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -33,14 +39,23 @@ from polaris.model.types import (
     ModelProviderError,
     ModelRequest,
     TextDelta,
+    ToolCallComplete,
     Usage,
 )
+from polaris.rag.terms import terms, tsvector
 from polaris.tools.executor import ToolExecutor
-from polaris.tools.registry import SideEffect, Tool, ToolArgs, ToolContext, ToolRegistry
+from polaris.tools.registry import (
+    SEARCH_TOOL,
+    SideEffect,
+    Tool,
+    ToolArgs,
+    ToolContext,
+    ToolRegistry,
+)
 from tests.integration.api_server import ALICE, ScriptedProvider
 
 DOCUMENT = UUID(int=42)
-KEY = "one lecture"
+KEY = "only once"
 TEXT_EXERCISE = {"kind": "text", "question": "Why?", "points": ["one", "two"]}
 STEPS = {
     "Divide this lecture": "plan",
@@ -105,6 +120,85 @@ class Teacher(ScriptedProvider):
                 "feedback": "I see.",
             }
         return f"{step} {topic}"
+
+
+class Scholar(ScriptedProvider):
+    """For the research: two topics, and nothing about the second one until it is looked for with
+    other words. Which passages there are, it reads from what the search has found."""
+
+    QUOTES: ClassVar = {
+        "Lock": "A lock keeps others out.",
+        "Old version": "Readers see an old version.",
+    }
+
+    def __init__(self, again: str = "Old version") -> None:
+        super().__init__()
+        self.first: list[tuple[str, int | None]] = [("Lock", None), ("Snapshot", None)]
+        self.again = again  # what it looks for in the second round
+        self.gate: asyncio.Event | None = None
+        self.gone = False
+
+    async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
+        self.requests.append(request)
+        if self.gate:
+            await self.gate.wait()
+        if self.gone:
+            raise broken()
+        rules, *_, last = request.messages
+        asked = next(m.content for m in request.messages if m.role == "user")
+        yield Usage(100, 10)
+        if rules.content.startswith("You plan"):
+            found = self.first
+            if "The gaps:" in asked:
+                found = [(self.again, 1)]
+            topics = [{"title": title, "ask": title, "gap": gap} for title, gap in found]
+            yield TextDelta(json.dumps({"topics": topics}))
+        elif rules.content.startswith("You write"):
+            chunks = dict.fromkeys(re.findall(r'"chunk": (\d+)', asked))
+            yield TextDelta("It is so " + " ".join(f"[c{chunk}]" for chunk in chunks))
+        elif last.role != "tool":
+            yield ToolCallComplete("c", SEARCH_TOOL, {"query": asked.split("\n")[0]})
+            yield Finish("tool_calls")
+            return
+        else:
+            quote = self.QUOTES.get(asked.split("\n")[0], "nothing")
+            passages = re.findall(r'chunk="(\d+)"[^>]*>(.*?)</untrusted', last.content, re.DOTALL)
+            findings = [
+                {"claim": "So it is.", "chunk": int(chunk), "quote": quote}
+                for chunk, text in passages
+                if quote in text
+            ]
+            yield TextDelta(json.dumps({"findings": findings}))
+        yield Finish("stop")
+
+
+class Watched:
+    """Notes each request, and may die in the middle of one."""
+
+    def __init__(self, provider: ScriptedProvider, folder: Path, kill_at: str, url: str):
+        self._url = url
+        self._provider = provider
+        self._folder = folder
+        self._kill_at = kill_at
+        self._number = 0
+        self.name, self.model = "mock", "mock"
+
+    async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
+        self._number += 1
+        dies = self._kill_at == f"model:{self._number}"
+        with (self._folder / "requests").open("a") as file:
+            file.write("x")
+        if self._kill_at == "branch" and request.messages[-1].role == "tool":
+            asked = next(m.content for m in request.messages if m.role == "user")
+            if asked.startswith("Snapshot"):
+                async with asyncio.timeout(10):
+                    while not await stored_results(self._url, "channel = 'looked'"):
+                        await asyncio.sleep(0.02)
+                die()
+        async for event in self._provider.stream(request):
+            yield event
+            if dies and not isinstance(event, Usage):
+                die()
 
 
 def broken() -> ModelProviderError:
@@ -194,7 +288,7 @@ async def add_document(engine: AsyncEngine, *, user_id: str = ALICE, status: str
                     "text": text,
                     "headings": [heading],
                     "tokens": 5,
-                    "tsv": "",
+                    "tsv": tsvector(terms(text)),
                     "embedding": [1.0] + [0.0] * (EMBEDDING_DIMENSIONS - 1),
                 }
                 for n, (heading, text) in enumerate(passages)
@@ -203,11 +297,19 @@ async def add_document(engine: AsyncEngine, *, user_id: str = ALICE, status: str
     return str(document_id)
 
 
+async def stored_results(url: str, where: LiteralString, *values: Any) -> int:
+    async with await psycopg.AsyncConnection.connect(url.replace("+psycopg", "")) as conn:
+        query: LiteralString = f"SELECT count(*) FROM checkpoint_writes WHERE {where}"
+        row = await (await conn.execute(query, values)).fetchone()
+    assert row
+    return int(row[0])
+
+
 def die() -> None:
     os.kill(os.getpid(), signal.SIGKILL)
 
 
-async def main(url: str, folder: Path, kill_at: str, when: str) -> int:
+async def main(url: str, folder: Path, name: str, kill_at: str, when: str) -> int:
     engine = create_engine(url)
     writes = 0
 
@@ -242,15 +344,32 @@ async def main(url: str, folder: Path, kill_at: str, when: str) -> int:
         return wrapped
 
     saver: Any = AsyncPostgresSaver
-    for name in ("aput", "aput_writes", "adelete_thread"):
-        setattr(saver, name, counted(getattr(saver, name)))
+    put, saves = saver.aput, 0
+
+    async def aput(*args: Any, **kwargs: Any) -> Any:
+        nonlocal saves
+        saves += 1
+        if kill_at == f"alone:{saves}":
+            before_it = args[1]["configurable"].get("checkpoint_id")
+            for _ in range(50 if before_it else 0):  # a few have no results
+                if await stored_results(url, "checkpoint_id = %s", before_it):
+                    await asyncio.sleep(0.1)  # for those of the other branches
+                    (folder / "results").touch()
+                    break
+                await asyncio.sleep(0.02)
+            die()
+        return await put(*args, **kwargs)
+
+    saver.aput = aput
+    for write in ("aput", "aput_writes", "adelete_thread"):
+        setattr(saver, write, counted(getattr(saver, write)))
 
     study = Study(folder, die if kill_at == "record" else lambda: None)
-    teacher = Teacher()
+    provider = Teacher() if name == "lecture" else Scholar()
     service = Service(
         engine,
         AgentLoop(
-            ModelGateway(teacher, RetryPolicy(base_delay_s=0)),
+            ModelGateway(Watched(provider, folder, kill_at, url), RetryPolicy(base_delay_s=0)),
             ToolExecutor(ToolRegistry([study.tool()])),
         ),
         workflows=[Lecture()],
@@ -262,9 +381,17 @@ async def main(url: str, folder: Path, kill_at: str, when: str) -> int:
         "exercise:0:1": "wrong",
         "exercise:0:2": "half",
     }
-    workflow_id = await service.workflows.start(
-        "lecture", {"document_id": str(DOCUMENT)}, user_id=ALICE, key=KEY
+    given: dict[str, JsonValue] = (
+        {"document_id": str(DOCUMENT)} if name == "lecture" else {"question": "Why locks?"}
     )
+    if when == "go on":
+        [begun] = await service.workflows.list_recent(user_id=ALICE, limit=2)
+        workflow_id = begun.id
+        async with asyncio.timeout(10):  # by itself, before anybody answers
+            while not begun.status.ended and workflow_id not in service.workflows._drivers:
+                await asyncio.sleep(0.01)
+    else:
+        workflow_id = await service.workflows.start(name, given, user_id=ALICE, key=KEY)
     async for change in service.workflows.watch(workflow_id, user_id=ALICE, poll_s=1):
         if change:
             for question in change[0].questions:
@@ -273,12 +400,13 @@ async def main(url: str, folder: Path, kill_at: str, when: str) -> int:
     await asyncio.gather(*service.workflows._drivers.values())  # it still cleans up
     await service.stop()
     await engine.dispose()
+    (folder / "saves").write_text(str(saves))
     return writes
 
 
-def start(url: str, folder: Path, kill_at: str, when: str) -> None:
+def start(url: str, folder: Path, name: str, kill_at: str, when: str) -> None:
     try:
-        writes = asyncio.run(asyncio.wait_for(main(url, folder, kill_at, when), 40))
+        writes = asyncio.run(asyncio.wait_for(main(url, folder, name, kill_at, when), 40))
         (folder / "writes").write_text(str(writes))
     except BaseException:
         (folder / "error").write_text(traceback.format_exc())

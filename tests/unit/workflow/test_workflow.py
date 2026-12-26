@@ -204,5 +204,9 @@ def test_a_write_that_was_interrupted_too_often(has_key: bool, transient: bool) 
         call_id="c", name="t", status="error", content="", error_code=ToolErrorCode.INTERRUPTED
     )
     call: Any = SimpleNamespace(result=result, side_effect=SideEffect.LOCAL, retry_safe=True)
-    run: Any = SimpleNamespace(status=RunStatus.SUCCEEDED, status_reason=None)
+    run: Any = SimpleNamespace(
+        status=RunStatus.SUCCEEDED, status_reason=None, cancel_requested=False
+    )
     assert _read(run, call, has_key=has_key) == (ToolOutcome.FAILED, "interrupted", transient)
+    run.cancel_requested = True  # just before it ended
+    assert _read(run, call, has_key=has_key) == (ToolOutcome.CANCELLED, "", False)

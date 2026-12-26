@@ -1,7 +1,7 @@
 """What a workflow brings along (Plan.md §4.1, T4.2).
 
-The base runs workflows but knows none of them: they are in packs, and the configuration says
-which there are. So nothing in ``polaris`` imports a pack.
+The base brings one along, the research in the user's documents (``research.py``). All others are
+in packs, and the configuration says which there are. So nothing in ``polaris`` imports a pack.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from pydantic import JsonValue
 
 from polaris.core.loop import AgentLoop
 from polaris.core.profiles import Profile
+from polaris.rag.citations import Citations
 from polaris.rag.documents import Documents
 from polaris.tools.sandbox import Sandbox
 from polaris.workflow.runs import Runs
@@ -44,6 +45,7 @@ class Kit:
 
     runs: Runs
     documents: Documents
+    citations: Citations
     sandbox: Sandbox | None
 
 
@@ -56,7 +58,8 @@ class Workflow(Protocol):
 
     def graph(self, kit: Kit) -> StateGraph[Any, Any, Any, Any]:
         """Its state has the parts of ``WorkflowState`` and, at the end, an ``outcome``: the
-        ``WorkflowStatus``. Questions are asked with ``runs.ask``."""
+        ``WorkflowStatus``, if need be with a ``reason``. Questions are asked with
+        ``runs.ask``."""
 
     async def begin(
         self, given: Mapping[str, JsonValue], *, thread: str, user_id: str, kit: Kit

@@ -418,7 +418,25 @@ curl -X POST $api/workflows/$ID/answers -H "$auth" -H 'Content-Type: application
   model looks for. The solution of a code exercise has to pass its own tests before you see it.
   If it still does not after two repeats, the topic is skipped.
 - It ends as `completed`, `completed_with_skips`, `aborted` or `failed`. The `reason` says why.
-- After a restart of the server every workflow goes on where it was.
+- After a restart or a crash of the server every workflow goes on where it was. What a model has
+  answered already is not asked again, and a score is recorded once.
+
+### Research in your documents
+
+The `research` workflow answers a question from all your documents. It splits the question into up
+to four topics, looks for them at the same time, and writes a report with its sources. It needs no
+answers from you.
+
+```bash
+curl -X POST $api/workflows -H "$auth" -H 'Content-Type: application/json' \
+  -d '{"name": "research", "input": {"question": "How do MVCC and gap locks work together?"}}'
+```
+
+A program compares every quote with the passage it is said to come from. What does not match is
+thrown away, and a topic without evidence is looked for once more, with other words.
+`progress.report` is Markdown. It also lists what the documents do not cover, and separately what
+could not be searched to the end. This only shows that the quotes are real, not that they support
+what the report says.
 
 ### Your own workflows
 
@@ -433,11 +451,6 @@ A workflow is a class in a pack, for example `packs/study/lecture.py`, and a lin
 A node names a run by its place in the workflow. If it runs again after a crash, it gets the same
 run, so results that are stored are not worked out again. If a run waits for an approval, so does
 the workflow.
-
-`workflow/research.py` answers a question from the user's documents: a plan, one run for each topic
-at the same time, then the report. A program compares every quote with the passage it is said to
-come from. What does not match is thrown away, and a topic without evidence is looked for once
-more. The report lists what the documents do not cover.
 
 ## Long conversations
 

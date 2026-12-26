@@ -18,7 +18,7 @@ from polaris.core.budget import Budget
 from polaris.core.events import InvocationStatus, RunStatus
 from polaris.core.journal import Journal
 from polaris.core.loop import AgentLoop
-from polaris.core.profiles import PROGRAM
+from polaris.core.profiles import CHAT, PROGRAM, Profile
 from polaris.core.sessions import SessionRecord, Sessions
 from polaris.core.worker import Worker
 from polaris.db import schema_problem
@@ -46,6 +46,7 @@ from polaris.tools.search import search_tool
 from polaris.workflow.definition import Kit, Workflow
 from polaris.workflow.manager import Workflows
 from polaris.workflow.program import program_profile
+from polaris.workflow.research import ResearchWorkflow
 from polaris.workflow.runs import Runs
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,7 @@ class Service:
         memory: MemoryOptions | None = None,
         workflows: Sequence[Workflow] = (),
     ):
+        workflows = [ResearchWorkflow(), *workflows]
         self._engine = engine
         self.broadcaster = Broadcaster()
         self.journal = Journal(engine, self.broadcaster.notify, approval_ttl=approval_ttl)
@@ -126,16 +128,18 @@ class Service:
             loop,
             journal=self.journal,
             recall=recall,
-            profiles={
-                PROGRAM: program_profile(programs, hooks),
-                **{name: p for w in workflows for name, p in w.profiles(loop).items()},
-            },
+            profiles=_profiles(program_profile(programs, hooks), workflows, loop),
         )
         self.stream_options = stream_options or StreamOptions()
         self._budget = budget or Budget()
         self._task: asyncio.Task[None] | None = None
         self.documents = Documents(engine)
-        kit = Kit(Runs(self.journal, self.broadcaster, self.worker.submit), self.documents, sandbox)
+        kit = Kit(
+            Runs(self.journal, self.broadcaster, self.worker.submit),
+            self.documents,
+            self.citations,
+            sandbox,
+        )
         self.workflows = Workflows(engine, workflows, kit, self.worker, self.broadcaster)
         self._ingester = Ingester(self.documents, embeddings) if embeddings else None
         self._ingesting: asyncio.Task[None] | None = None
@@ -247,6 +251,20 @@ class Service:
         )
         if status is RunStatus.QUEUED:
             self.worker.submit(run_id)
+
+
+def _profiles(
+    program: Profile, workflows: Sequence[Workflow], loop: AgentLoop
+) -> dict[str, Profile]:
+    """A name counts once: with the profile of another workflow, a run could have tools that it
+    must not have."""
+    found = {PROGRAM: program}
+    for workflow in workflows:
+        for name, profile in workflow.profiles(loop).items():
+            if name in found or name == CHAT:
+                raise ValueError(f"two workflows have a profile {name!r}")
+            found[name] = profile
+    return found
 
 
 def _log_end(task: asyncio.Task[None]) -> None:

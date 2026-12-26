@@ -76,6 +76,8 @@ class SearchResult:
     # False: some or all documents were only searched by their words. Either the query has no
     # vector, or theirs are from another model.
     complete: bool = True
+    # True: in every way that this server has, if that is only by words then by some words.
+    thorough: bool = True
 
 
 class Retriever:
@@ -140,7 +142,8 @@ class Retriever:
                 complete=complete,
                 exact=exact,
             )
-        return SearchResult(hits, complete)
+        by_words_only = self._embeddings is None and bool(words)
+        return SearchResult(hits, complete, complete or by_words_only)
 
     async def _embed(self, query: str) -> array[float]:
         if self._embeddings is None:
