@@ -223,7 +223,7 @@ class Service:
         user_id: str,
         note: str,
         about: InvocationStatus,
-        attempt: int = 1,
+        retries: int = 0,
     ) -> None:
         status = await self.journal.decide(
             run_id,
@@ -232,7 +232,7 @@ class Service:
             user_id=user_id,
             note=note,
             about=about,
-            attempt=attempt,
+            retries=retries,
         )
         if status is RunStatus.QUEUED:
             self.worker.submit(run_id)

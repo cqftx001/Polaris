@@ -60,9 +60,9 @@ What a client of the event stream has to do:
 - On `waiting`, ask the user. For `"action": "decide"`, `GET /v1/runs/{id}` lists the tool
   calls in `needs_decision`, and
   `POST /v1/runs/{id}/invocations/{invocation_id}/decision` takes
-  `{"decision": "succeeded" | "failed" | "retry", "attempt": N}` with the `attempt` listed there
-  (1 if you leave it out). A request that arrives twice then never decides about the next
-  attempt: it gets a 409. For `"action": "approve"`, the event
+  `{"decision": "succeeded" | "failed" | "retry", "retries": N}` with the `retries` listed there
+  (0 if you leave it out, so a client has to send it to decide about a call that it has retried).
+  A request that arrives twice then counts once: the second gets a 409. For `"action": "approve"`, the event
   itself lists the calls in `approvals`, with their arguments, the reason and the expiry, and
   `POST /v1/runs/{id}/invocations/{invocation_id}/approval` takes
   `{"decision": "approve" | "deny", "note": "..."}`.

@@ -1,4 +1,5 @@
-"""the profile of a run, and the tables in which LangGraph keeps the state of workflows"""
+"""the profile of a run, the tables in which LangGraph keeps the state of workflows, and how
+often the user has retried a call"""
 
 from collections.abc import Sequence
 
@@ -58,6 +59,10 @@ def upgrade() -> None:
     op.add_column(
         "runs", sa.Column("profile", sa.Text(), server_default=sa.text("'chat'"), nullable=False)
     )
+    op.add_column(
+        "tool_invocations",
+        sa.Column("retries", sa.Integer(), server_default=sa.text("0"), nullable=False),
+    )
     for statement in _CHECKPOINTS.split(";\n"):
         if statement.strip():
             op.execute(statement)
@@ -79,4 +84,5 @@ def downgrade() -> None:
     )
     for table in _TABLES:
         op.drop_table(table)
+    op.drop_column("tool_invocations", "retries")
     op.drop_column("runs", "profile")

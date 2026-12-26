@@ -180,6 +180,7 @@ class InvocationRecord(DomainModel):
     args_hash: str
     status: InvocationStatus
     attempts: int
+    retries: int  # how often the user has decided to run it again
     result: ToolResult | None
     created_at: AwareDatetime  # when the model asked for it
     started_at: AwareDatetime | None
@@ -384,7 +385,7 @@ class Journal:
         user_id: str,
         note: str = "",
         about: InvocationStatus = InvocationStatus.UNKNOWN,
-        attempt: int = 1,
+        retries: int = 0,
     ) -> RunStatus:
         """Store the user's decision about a call the run is waiting for (§14.2).
 
@@ -395,8 +396,9 @@ class Journal:
           did not), or PENDING (run it again, which approves it too).
         - AWAITING_APPROVAL: PENDING (approved, so it can run) or DENIED.
 
-        ``attempt``: which execution of the call an UNKNOWN is about. The next one may have an
-        unknown outcome too, and a request that arrives twice must not decide about both.
+        ``retries``: how often the user had decided to run an UNKNOWN call again when they saw
+        it. It can come back as UNKNOWN, also without having run, and a request that arrives
+        twice must not decide about both.
 
         ``note`` is shown to the model with the result. The run goes back to QUEUED, unless
         another call still needs a decision. The caller then gives it to the worker.
@@ -409,13 +411,13 @@ class Journal:
             if about is InvocationStatus.AWAITING_APPROVAL:
                 await self._answer_approval(conn, run_id, invocation, decision)
             else:
-                query = select(tool_invocations.c.attempts).where(
+                query = select(tool_invocations.c.retries).where(
                     tool_invocations.c.id == invocation, tool_invocations.c.run_id == run_id
                 )
-                if (now := (await conn.execute(query)).scalar_one_or_none()) != attempt:
+                if (now := (await conn.execute(query)).scalar_one_or_none()) != retries:
                     raise JournalError(
-                        f"invocation {invocation} waits for a decision about attempt {now}, "
-                        f"not {attempt}"
+                        f"invocation {invocation} waits for a decision after {now} retries, "
+                        f"not {retries}"
                     )
             text = waiting.options[decision]
             if decision is InvocationStatus.DENIED:
@@ -424,6 +426,11 @@ class Journal:
                 text = storable(note) or text
             status = await _settle(conn, run_id, current, about, invocation, decision, text)
             if about is InvocationStatus.UNKNOWN and decision is InvocationStatus.PENDING:
+                await conn.execute(
+                    update(tool_invocations)
+                    .where(tool_invocations.c.id == invocation)
+                    .values(retries=tool_invocations.c.retries + 1)
+                )
                 await self._save_approval(
                     conn, invocation, AskReason.RETRY, ApprovalStatus.APPROVED
                 )

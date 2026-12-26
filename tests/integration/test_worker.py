@@ -557,6 +557,8 @@ async def test_giving_up_a_retry_keeps_its_outcome_unknown(setup: Setup, cancell
     status = await setup.journal.abandon_run(run_id, "x", epoch=epoch)
     assert status is (RunStatus.CANCELLED if cancelled else RunStatus.NEEDS_ATTENTION)
     assert await setup.call_statuses(run_id) == [S.UNKNOWN, S.FAILED]
+    with pytest.raises(JournalError):  # the same request again
+        await setup.journal.decide(run_id, call, S.PENDING, user_id=USER)
 
 
 async def test_an_unsafe_tool_runs_once_although_the_lock_was_lost(

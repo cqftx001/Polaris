@@ -226,6 +226,7 @@ tool_invocations = Table(
     Column("args_hash", Text, nullable=False),
     Column("status", Text, nullable=False),
     Column("attempts", Integer, nullable=False, server_default=text("0")),
+    Column("retries", Integer, nullable=False, server_default=text("0")),  # that the user chose
     Column("result_json", JSONB),
     _timestamp("created_at"),  # when the model asked for it
     Column("started_at", DateTime(timezone=True)),

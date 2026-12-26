@@ -199,7 +199,7 @@ async def decide(
 ) -> RunView:
     """Say what became of a tool call with an unknown outcome (NEEDS_ATTENTION).
 
-    409 if it does not wait for a decision about this ``attempt``.
+    409 if it does not wait for a decision after so many ``retries``.
     """
     app.require_worker()
     await app.decide(
@@ -209,7 +209,7 @@ async def decide(
         user_id=user,
         note=body.note,
         about=InvocationStatus.UNKNOWN,
-        attempt=body.attempt,
+        retries=body.retries,
     )
     return await _view(app, run_id, user)
 
@@ -328,7 +328,7 @@ async def _view(app: Service, run_id: UUID, user_id: str) -> RunView:
                 tool_name=call.tool_name,
                 arguments=call.arguments,
                 message=call.result.content if call.result else "",
-                attempt=call.attempts,
+                retries=call.retries,
             )
             for call in await app.journal.invocations(run_id, user_id=user_id)
             if call.status is InvocationStatus.UNKNOWN

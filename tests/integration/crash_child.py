@@ -160,7 +160,7 @@ async def act(journal: Journal, run_id: UUID, action: str) -> None:
         decision = InvocationStatus(action.removeprefix("decide:"))
         for call in await journal.invocations(run_id, user_id=None):
             if call.status is InvocationStatus.UNKNOWN:
-                await journal.decide(run_id, call.id, decision, user_id="u", attempt=call.attempts)
+                await journal.decide(run_id, call.id, decision, user_id="u", retries=call.retries)
 
 
 def hooks(work_dir: Path) -> Hooks:
