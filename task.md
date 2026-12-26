@@ -23,11 +23,11 @@
 | T2.2 | Hybrid 检索 + RRF | ✅ | claude/project-thread-pnkg1o / #13 |
 | T2.3 | ContextBuilder + 压缩 + 任务账本 | ✅ | claude/project-thread-pnkg1o / #15 |
 | T2.4 | Skills | ✅ | claude/project-thread-pnkg1o / #16 |
-| T2.5 | MCP Host：按配置和工具清单加载多个 server | 👀 | claude/project-thread-pnkg1o |
+| T2.5 | MCP Host：按配置和工具清单加载多个 server | ✅ | claude/project-thread-pnkg1o / #17 |
 | T2.6 | Docker 沙箱 `run_python` | ⬜ | |
 | T2.7 | `save_note` + 带引用讲解 + E1 数据集 | ⬜ | |
 | T2.8 | Ollama provider | ⬜ | |
-| T2.9 | study MCP server（在 T2.5 之后做） | ⬜ | |
+| T2.9 | study MCP server（在 T2.5 之后做） | 👀 | claude/project-thread-pnkg1o |
 | T3.1 | 记忆表与 Repository | ⬜ | |
 | T3.2 | PreCompact 归档 + 每日汇总 | ⬜ | |
 | T3.3 | 事实提炼 | ⬜ | |
@@ -679,7 +679,7 @@
 - 英文答案的示例比要求的短；代码题模板有一句容易误解成"等用户确认再给代码"。
 - 真实启动入口没有测到技能加载；测试数量写错。
 
-## T2.5 MCP Host 👀
+## T2.5 MCP Host ✅
 
 **步骤**
 1. `ext/mcp_host/config.py`：读 `config/mcp_servers.toml` 和工具清单 `config/mcp_tools.lock`；`make mcp-lock` 生成清单。
