@@ -96,7 +96,13 @@ Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.
 - python-pptx sets `resolve_entities=False`, so external entities are not read. It does not limit the size of what it unpacks; `rag/parsing.py` checks that first.
 - `jieba.initialize()` writes its dictionary to the shared temporary directory and later loads it from there with `marshal`. `rag/terms.py` builds the dictionary itself instead.
 
-**text-embedding-v4 (T2.1, checked 2026-12-25, never called for real yet)**
+**DashScope, called for real (T2.7, 2026-12-25, Beijing region)**
+- `kimi-k3.1-pro` and `qwen4-max` work with the provider as it is: streaming, tool calls, two calls at once, usage in a last chunk without choices. A wrong model name gives a 404.
+- Both think first by default. The text comes as `reasoning_content`, which Polaris ignores and does not send back; the next request works without it. It counts as output, also towards `max_tokens`: with a limit of 20 the answer is empty. The limit for a summary therefore has 4,000 tokens on top.
+- `enable_thinking: false` turns it off for `kimi-k3.1-pro`, and `temperature: 0` is accepted. Polaris sends neither.
+- A used-up free quota is a 403 for chat, but a 400 with the code `AllocationQuota.FreeTierOnly` for embeddings. Both count as `fatal`, not as a rejected text.
+
+**text-embedding-v4 (T2.1, checked 2026-12-25, never answered for real yet: no free quota left)**
 - `POST {base}/embeddings` with `dimensions: 1024` and `encoding_format: "float"`. At most 10 texts per request.
 - 8,192 tokens at most. Alibaba's pages differ on whether that is per text or per request, so a request stays below 7,000 by an estimate that is rather too high.
 

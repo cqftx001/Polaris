@@ -39,6 +39,9 @@ Write in the language of the conversation, as a plain list, at most {words} word
 the summary only."""
 
 
+_THINKING_TOKENS = 4_000
+
+
 @dataclass(frozen=True)
 class ContextLimits:
     max_tokens: int = 64_000
@@ -88,7 +91,8 @@ def summary_request(
             SystemMessage(content=_INSTRUCTIONS.format(words=limits.summary_tokens // 3)),
             UserMessage(content=untrusted(text, "conversation")),
         ],
-        max_output_tokens=limits.summary_tokens,
+        # Models that think first take that from the same limit, and would not get to the end.
+        max_output_tokens=limits.summary_tokens + _THINKING_TOKENS,
     )
 
 

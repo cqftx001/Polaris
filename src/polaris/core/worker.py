@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import Counter
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -36,6 +37,7 @@ from polaris.core.journal import Journal, JournalError, RunNotFound, StaleWorker
 from polaris.core.loop import AgentLoop, Progress, StopReason
 from polaris.db import worker_state
 from polaris.observability import logs, tracing
+from polaris.rag.citations import Citations
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +93,7 @@ class Worker:
         self.journal = journal or Journal(engine)
         self.ready = asyncio.Event()  # set while this is the only worker
         self._engine = engine
+        self._citations = Citations(engine)
         self._loop = loop
         self._concurrency = concurrency
         self._max_resumes = max_resumes
@@ -284,6 +287,19 @@ class Worker:
             progress=progress,
         )
         logger.info("run stopped: %s", outcome.status)
+        if outcome.status is RunStatus.SUCCEEDED:
+            await self._trace_citations(run_id, outcome.text, run.user_id)
+
+    async def _trace_citations(self, run_id: UUID, answer: str, user_id: str) -> None:
+        """Only counts, and only here: the API checks them each time it shows the answer."""
+        try:
+            citations = await self._citations.of_answer(run_id, answer, user_id=user_id)
+        except (SQLAlchemyError, OSError) as error:  # the run has ended all the same
+            logger.warning("could not check the citations: %s", type(error).__name__)
+            return
+        if citations:
+            count = Counter(citation.status.value for citation in citations)
+            tracing.cited(valid=count["valid"], gone=count["gone"], unknown=count["unknown"])
 
     def _trace_replay(self, run_id: UUID, progress: Progress) -> None:
         for response in progress.responses:

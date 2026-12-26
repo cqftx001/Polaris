@@ -21,6 +21,7 @@ from polaris.core.sessions import SessionBusy, SessionNotFound
 from polaris.rag.documents import DocumentNotFound
 from polaris.rag.parsing import MESSAGES, DocumentError, UnusableDocument
 from polaris.rag.retrieve import VectorSearchUnavailable
+from polaris.tools.notes import NoteNotFound
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +60,10 @@ def add_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(DocumentNotFound)
     async def no_document(request: Request, exc: DocumentNotFound) -> JSONResponse:
         return error_response(404, "not_found", "There is no such document.")
+
+    @app.exception_handler(NoteNotFound)
+    async def no_note(request: Request, exc: NoteNotFound) -> JSONResponse:
+        return error_response(404, "not_found", "There is no such note.")
 
     @app.exception_handler(VectorSearchUnavailable)
     async def no_vectors(request: Request, exc: VectorSearchUnavailable) -> JSONResponse:

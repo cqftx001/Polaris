@@ -18,6 +18,8 @@ from polaris.api.schemas import (
     McpServerList,
     McpServerView,
     MessageList,
+    MessageView,
+    NoteList,
     OpenCall,
     RuleList,
     RuleSet,
@@ -35,11 +37,12 @@ from polaris.api.schemas import (
 from polaris.api.service import Service
 from polaris.api.sse import EventStream, parse_event_id, run_events
 from polaris.core.events import InvocationStatus, RunStatus
-from polaris.core.messages import TOOL_NAME_PATTERN
+from polaris.core.messages import TOOL_NAME_PATTERN, AssistantMessage
 from polaris.core.sessions import SessionRecord
 from polaris.ext.mcp_host.config import SERVER_NAME
 from polaris.rag.parsing import MAX_FILE_BYTES, MESSAGES, DocumentError
 from polaris.security.rules import Rule
+from polaris.tools.notes import Note
 
 
 def get_service(request: Request) -> Service:
@@ -126,7 +129,17 @@ async def list_messages(
 ) -> MessageList:
     """Oldest first. For the next page, pass the last id as ``after``."""
     found = await app.sessions.messages(session_id, user_id=user, after=after, limit=limit)
-    return MessageList(messages=found)
+    texts = [
+        (stored.id, stored.message.content if isinstance(stored.message, AssistantMessage) else "")
+        for stored in found
+    ]
+    citations = await app.citations.of_messages(session_id, texts, user_id=user)
+    return MessageList(
+        messages=[
+            MessageView(**dict(stored), citations=marks)
+            for stored, marks in zip(found, citations, strict=True)
+        ]
+    )
 
 
 @router.post("/sessions/{session_id}/runs", status_code=202)
@@ -300,6 +313,7 @@ async def _view(app: Service, run_id: UUID, user_id: str) -> RunView:
         status_reason=run.status_reason,
         cancel_requested=run.cancel_requested,
         answer=answer,
+        citations=await app.citations.of_answer(run_id, answer or "", user_id=user_id),
         needs_decision=waiting,
         needs_approval=(
             await app.journal.pending_approvals(run_id, user_id=user_id)
@@ -355,6 +369,24 @@ async def get_document(document_id: UUID, app: App, user: User) -> DocumentView:
 async def delete_document(document_id: UUID, app: App, user: User) -> None:
     """With all its passages, except those that a conversation has already quoted."""
     await app.documents.delete(document_id, user_id=user)
+
+
+@router.get("/notes")
+async def list_notes(
+    app: App, user: User, limit: Limit = 50, offset: Annotated[int, Query(ge=0, le=10**6)] = 0
+) -> NoteList:
+    """What the assistant saved for you, newest first."""
+    return NoteList(notes=await app.notes.list_recent(user_id=user, limit=limit, offset=offset))
+
+
+@router.get("/notes/{note_id}")
+async def get_note(note_id: UUID, app: App, user: User) -> Note:
+    return await app.notes.get(note_id, user_id=user)
+
+
+@router.delete("/notes/{note_id}", status_code=204)
+async def delete_note(note_id: UUID, app: App, user: User) -> None:
+    await app.notes.delete(note_id, user_id=user)
 
 
 @router.post("/search")

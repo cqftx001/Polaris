@@ -13,10 +13,12 @@ from polaris.core.events import RunStatus
 from polaris.core.journal import PendingApproval
 from polaris.core.sessions import SessionRecord, StoredMessage
 from polaris.ext.mcp_host.connection import ServerState
+from polaris.rag.citations import Citation
 from polaris.rag.documents import DocumentRecord
 from polaris.rag.parsing import MESSAGES
 from polaris.rag.retrieve import MAX_QUERY_CHARS, MAX_RESULTS, SearchMode
 from polaris.security.permissions import Permission
+from polaris.tools.notes import NoteSummary
 
 MAX_MESSAGE_CHARS = 32_000
 
@@ -31,8 +33,12 @@ class SessionList(DomainModel):
     sessions: list[SessionRecord]
 
 
+class MessageView(StoredMessage):
+    citations: list[Citation]  # see RunView
+
+
 class MessageList(DomainModel):
-    messages: list[StoredMessage]
+    messages: list[MessageView]
 
 
 class RunCreate(DomainModel):
@@ -101,6 +107,8 @@ class RunView(DomainModel):
     status_reason: str | None  # set if the run ended without a complete answer
     cancel_requested: bool
     answer: str | None  # set once the run has ended, if the model answered
+    # The marks in the answer, such as [c41], each once. "unknown": the model made it up.
+    citations: list[Citation]
     needs_decision: list[OpenCall]  # calls with an unknown outcome
     needs_approval: list[PendingApproval]
     tainted: bool  # untrusted content has entered the context, so "allow" rules are off
@@ -118,6 +126,10 @@ class Decision(DomainModel):
 
 class Health(DomainModel):
     status: Literal["ok", "recovering", "worker_stopped"]
+
+
+class NoteList(DomainModel):
+    notes: list[NoteSummary]  # without their text
 
 
 class DocumentProblem(DomainModel):

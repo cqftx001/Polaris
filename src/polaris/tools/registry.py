@@ -24,6 +24,7 @@ from polaris.core.messages import INVALID_TOOL_NAME, TOOL_NAME_PATTERN
 # take the place of the text only name this tool if it is registered.
 READ_TOOL = "read_tool_result"
 SKILL_TOOL = "load_skill"  # see ext.skills
+SEARCH_TOOL = "search_documents"  # its results are what an answer can cite
 
 
 class SideEffect(StrEnum):

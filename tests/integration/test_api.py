@@ -353,6 +353,7 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
         "run_id": run_id,
         "invocation_id": run["needs_decision"][0]["invocation_id"],
         "tool_name": "send",
+        "note_id": await server.service.notes.save("t", "b", user_id=ALICE, key=uuid4()),
     }
     bodies = {
         "/v1/sessions": {},
@@ -370,7 +371,7 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
                 url = re.sub(r"\{(\w+)\}", lambda match: str(ids[match[1]]), path)
                 body = bodies[path] if method in {"post", "put"} and path in bodies else None
                 found.append((method.upper(), url, body))
-    assert len(found) == 20
+    assert len(found) == 23
     return found
 
 
@@ -406,6 +407,8 @@ async def test_other_users_see_and_change_nothing(server: Running, api: Api) -> 
         elif url == "/v1/documents":  # this server takes none
             assert (method, answer.status_code) in {("GET", 200), ("POST", 503)}
             assert method == "POST" or answer.json() == {"documents": []}
+        elif url == "/v1/notes":
+            assert (answer.status_code, answer.json()) == (200, {"notes": []})
         elif url == "/v1/skills":  # the same for everyone, and nobody's data
             assert (answer.status_code, answer.json()) == (200, {"skills": []})
         elif url == "/v1/mcp/servers":  # the same
@@ -421,6 +424,7 @@ async def test_other_users_see_and_change_nothing(server: Running, api: Api) -> 
     assert await api.call("GET", f"/v1/runs/{run_id}") == before
     assert await api.call("GET", "/v1/permissions") == rules
     assert len((await api.call("GET", "/v1/documents"))["documents"]) == 1
+    assert len((await api.call("GET", "/v1/notes"))["notes"]) == 1
 
 
 # --- input and errors ---
