@@ -10,7 +10,7 @@ from polaris.context.tokens import estimate_tokens
 from polaris.core.messages import AssistantMessage, Message, UserMessage
 from polaris.core.sessions import StoredMessage
 from polaris.ext.hooks import Block, Compaction, Hooks
-from polaris.memory.archive import EPISODE_TOKENS, divide
+from polaris.memory.archive import _LABELS, EPISODE_TOKENS, _without_model, divide
 from polaris.memory.curator import MemoryOptions, Postponed
 
 NOW = datetime(2026, 12, 25, 16, 30, tzinfo=UTC)
@@ -47,6 +47,19 @@ def test_a_transcript_keeps_to_its_room() -> None:
     assert "What is a B+ tree?" in text
     many = transcript(entries[:1] * 20_000, 1_000)
     assert estimate_tokens(many) <= 1_000
+
+
+def test_a_full_part_is_not_shortened() -> None:
+    turn: list[Message] = [UserMessage(content="数" * 95), AssistantMessage(content="数" * 95)]
+    [part, *_] = divide(stored(*turn * 150))
+    text = transcript([Entry(item.message) for item in part], int(EPISODE_TOKENS * _LABELS))
+    assert text.count("数") == 95 * len(part)
+
+
+def test_all_questions_are_in_the_plain_summary() -> None:
+    asked = stored(*(UserMessage(content=f"{n} " + "x" * 600) for n in range(20)))
+    lines = _without_model(asked).splitlines()[1:]
+    assert [line.split()[1] for line in lines] == [str(n) for n in range(20)]
 
 
 def test_the_day_depends_on_the_time_zone() -> None:

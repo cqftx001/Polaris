@@ -302,6 +302,10 @@ class AgentLoop:
         return self._executor.registry
 
     @property
+    def limits(self) -> ContextLimits:
+        return self._limits
+
+    @property
     def gateway(self) -> ModelGateway:
         return self._gateway
 

@@ -22,7 +22,7 @@ from polaris.core.worker import Worker
 from polaris.db import schema_problem
 from polaris.ext.mcp_host.host import McpHost
 from polaris.ext.skills import Skill, skill_index, skill_tool
-from polaris.memory.archive import HOOK_TIMEOUT_S, Archiver
+from polaris.memory.archive import EPISODE_TOKENS, HOOK_TIMEOUT_S, Archiver
 from polaris.memory.curator import Curator, MemoryOptions
 from polaris.memory.episodes import Episodes
 from polaris.memory.writing import Writer
@@ -93,7 +93,13 @@ class Service:
         hooks = loop.hooks.copy()
         if memory:
             writer = Writer(loop.gateway)
-            archiver = Archiver(engine, self.episodes, writer, local_day=memory.local_day)
+            archiver = Archiver(
+                engine,
+                self.episodes,
+                writer,
+                local_day=memory.local_day,
+                episode_tokens=min(EPISODE_TOKENS, loop.limits.max_tokens // 2),
+            )
             hooks.on_pre_compact("memory", archiver.before_compaction, timeout_s=HOOK_TIMEOUT_S)
             self._curator = Curator(engine, archiver, writer, embeddings, memory)
         self._curating: asyncio.Task[None] | None = None

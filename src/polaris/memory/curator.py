@@ -155,7 +155,7 @@ class Curator:
                 .order_by(table.c.created_at, table.c.id)
                 .limit(_VECTORS)
             )
-            with self._later.unless_waiting("embeddings") as due:
+            with self._later.unless_waiting(table.name) as due:
                 while due and (
                     found := await self._rows(missing.where(table.c.id.not_in(self._later.ids())))
                 ):

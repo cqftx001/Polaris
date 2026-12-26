@@ -162,8 +162,8 @@ had trouble with. It does so when
 - you end a session: `curl -s -X POST $API/sessions/$SESSION/close -H "$AUTH"` (409 while a run is
   active; a new message opens it again);
 - a session was quiet for 30 minutes;
-- a long conversation is about to be shortened, see [below](#long-conversations). If that fails, it
-  is not shortened.
+- a long conversation is about to be shortened, see [below](#long-conversations). If that fails, no
+  messages are replaced by a summary (old tool results can still be cleared).
 
 When a day is over, it writes a study note about it: what you learned, what was difficult, what to
 review. If more of that day is archived later, the note is written again.
@@ -182,7 +182,7 @@ What it costs: one call to the model for each archived part of up to about 20,00
 for each daily note. A short conversation took about 700 tokens in and 500 out, its note 500 and
 1,100. They are sent to the provider that answers, are not in the budget of a run, and the log has
 their tokens. At the first start, all earlier conversations are archived too. If the model refuses a
-conversation, only your questions are kept. `POLARIS_MEMORY=off` turns all of this off. If there are
+conversation, only your questions are kept. Runs it had already refused are left out. `POLARIS_MEMORY=off` turns all of this off. If there are
 embeddings, the summaries are sent there as well.
 
 ## Skills

@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from polaris.context.compaction import transcript
 from polaris.context.entries import Entry
+from polaris.core.history import rejected_runs, without_rejected
 from polaris.core.messages import UserMessage
 from polaris.core.sessions import SessionNotFound, StoredMessage, active_run
 from polaris.db import messages, runs, sessions
@@ -35,7 +36,8 @@ logger = logging.getLogger(__name__)
 # For each episode a model call. One that thinks first may need a minute.
 HOOK_TIMEOUT_S = 120.0
 
-EPISODE_TOKENS = 20_000  # of the conversation, as estimated
+EPISODE_TOKENS = 20_000  # of the conversation, as estimated. Less for a small model.
+_LABELS = 1.1  # room for what the transcript adds to the messages
 _SUMMARY_TOKENS = 1_000
 _PLAIN_CHARS = 4_000
 _PLAIN_QUESTION_CHARS = 500
@@ -68,11 +70,13 @@ class Archiver:
         writer: Writer,
         *,
         local_day: Callable[[datetime], date],
+        episode_tokens: int = EPISODE_TOKENS,
     ):
         self._engine = engine
         self._episodes = episodes
         self._writer = writer
         self._local_day = local_day
+        self._episode_tokens = episode_tokens
 
     async def before_compaction(self, compaction: Compaction) -> Block | None:
         """The PreCompact hook. An exception blocks the compaction too (§14.6)."""
@@ -91,16 +95,23 @@ class Archiver:
         Raises ModelProviderError and IncompleteResponse if the model does not answer. The
         episodes made until then stay.
         """
-        watermark, stored = await self._unarchived(session_id, user_id)
+        watermark, stored, rejected = await self._unarchived(session_id, user_id)
         if not any(isinstance(item.message, UserMessage) for item in stored):
             return 0
         made = plain = covered = 0
         with tracing.archiving(session_id):
-            for part in divide(stored):
-                text = transcript((Entry(item.message, item.id) for item in part), EPISODE_TOKENS)
-                summary = await self._writer.write(
-                    _INSTRUCTIONS, text, "conversation", tokens=_SUMMARY_TOKENS
-                )
+            for part in divide(stored, self._episode_tokens):
+                kept = [item for item in part if item.run_id not in rejected]
+                summary = None
+                if kept:
+                    # The provider would refuse the whole part because of a rejected run.
+                    entries = [Entry(item.message, item.id, item.run_id) for item in part]
+                    text = transcript(
+                        without_rejected(entries, rejected), int(self._episode_tokens * _LABELS)
+                    )
+                    summary = await self._writer.write(
+                        _INSTRUCTIONS, text, "conversation", tokens=_SUMMARY_TOKENS
+                    )
                 plain += summary is None
                 episode = await self._episodes.archive(
                     session_id,
@@ -109,7 +120,7 @@ class Archiver:
                     first_msg_id=part[0].id,
                     last_msg_id=part[-1].id,
                     day=self._local_day(part[-1].created_at),
-                    summary=summary or _without_model(part),
+                    summary=summary or _without_model(kept),
                 )
                 if episode is None:
                     logger.info("the messages were archived by someone else meanwhile")
@@ -123,7 +134,7 @@ class Archiver:
 
     async def _unarchived(
         self, session_id: UUID, user_id: str
-    ) -> tuple[int | None, list[StoredMessage]]:
+    ) -> tuple[int | None, list[StoredMessage], list[UUID]]:
         mark = select(sessions.c.archived_upto_msg_id).where(
             sessions.c.id == session_id, sessions.c.user_id == user_id
         )
@@ -143,12 +154,15 @@ class Archiver:
                 )
                 .order_by(messages.c.id)
             )
-            rows = (await conn.execute(query)).mappings().all()
-        return watermark, [_stored(row) for row in rows]
+            stored = [_stored(row) for row in (await conn.execute(query)).mappings()]
+            rejected = await rejected_runs(conn, session_id, stored[-1].id + 1) if stored else []
+        return watermark, stored, rejected
 
 
-def divide(stored: Sequence[StoredMessage]) -> list[list[StoredMessage]]:
-    """Parts of at most EPISODE_TOKENS, each beginning with a message of the user.
+def divide(
+    stored: Sequence[StoredMessage], limit: int = EPISODE_TOKENS
+) -> list[list[StoredMessage]]:
+    """Parts of at most ``limit`` tokens, each beginning with a message of the user.
 
     One question with its answer stays together, however long it is.
     """
@@ -161,7 +175,7 @@ def divide(stored: Sequence[StoredMessage]) -> list[list[StoredMessage]]:
     size = 0
     for turn in turns:
         tokens = sum(Entry(item.message).tokens for item in turn)
-        if not parts or size + tokens > EPISODE_TOKENS:
+        if not parts or size + tokens > limit:
             parts.append([])
             size = 0
         parts[-1].extend(turn)
@@ -172,11 +186,15 @@ def divide(stored: Sequence[StoredMessage]) -> list[list[StoredMessage]]:
 def _without_model(part: Sequence[StoredMessage]) -> str:
     """So that one conversation the model refuses does not block its session for ever."""
     asked = [
-        "- " + " ".join(item.message.content.split())[:_PLAIN_QUESTION_CHARS]
+        " ".join(item.message.content.split())
         for item in part
         if isinstance(item.message, UserMessage)
     ]
-    return "\n".join(["There is no summary. The user wrote:", *asked])[:_PLAIN_CHARS]
+    if not asked:
+        return "There is no summary: the model provider rejected this conversation."
+    share = min(_PLAIN_QUESTION_CHARS, _PLAIN_CHARS // len(asked))
+    questions = [f"- {text[:share]}" for text in asked]
+    return "\n".join(["There is no summary. The user wrote:", *questions])
 
 
 def _stored(row: Any) -> StoredMessage:

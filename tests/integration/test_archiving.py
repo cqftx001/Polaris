@@ -19,7 +19,7 @@ from polaris.core.messages import SystemMessage
 from polaris.core.sessions import SessionBusy, SessionNotFound
 from polaris.db import create_engine
 from polaris.ext.hooks import Compaction
-from polaris.memory.archive import Archiver
+from polaris.memory.archive import HOOK_TIMEOUT_S, Archiver
 from polaris.memory.curator import Curator, MemoryOptions
 from polaris.memory.episodes import Episode, Episodes
 from polaris.memory.facts import Facts
@@ -379,6 +379,30 @@ async def test_ending_and_reopening_a_session(memory: Memory) -> None:
     assert memory.asked == []  # it is open again
 
 
+async def test_a_rejected_run_does_not_spoil_the_episode(memory: Memory) -> None:
+    session = await memory.talk("what is MVCC")
+
+    async def refused() -> None:
+        run_id = await memory.start(session, "BADWORD", [Fail(REJECTED)])
+        await memory.work(run_id, RunStatus.FAILED)
+
+    await refused()
+    await memory.ask(session, "what is a gap lock", DONE)
+    assert await memory.archiver.archive(session, user_id=ANN) == 1
+    [text] = memory.asked
+    assert "BADWORD" not in text
+    assert "MVCC" in text
+    assert "gap lock" in text
+    ids = await memory.ids(session)
+    [episode] = await memory.stored(session)
+    assert (episode.first_msg_id, episode.last_msg_id) == (ids[0], ids[-1])
+
+    await refused()  # there is nothing else
+    assert await memory.archiver.archive(session, user_id=ANN) == 1
+    assert len(memory.asked) == 1
+    assert "BADWORD" not in (await memory.stored(session))[-1].summary
+
+
 # --- vectors ---
 
 
@@ -392,13 +416,13 @@ async def test_vectors_are_added_later(memory: Memory) -> None:
     await memory.curator.round()  # no embedding service
 
     lost = ModelProviderError(RETRYABLE, "")
-    memory.embedder = MockEmbedder(lost)
+    memory.embedder = MockEmbedder(lost, lost)  # for episodes and facts
     curator = memory.new_curator()
     await curator.round()
-    assert len(memory.embedder.requests) == 1
+    assert len(memory.embedder.requests) == 2
     memory.time = 61
     await curator.round()
-    assert sorted(chain(*memory.embedder.requests[1:])) == ["- They talked.", "likes Go"]
+    assert sorted(chain(*memory.embedder.requests[2:])) == ["- They talked.", "likes Go"]
     query = "SELECT count(*) FROM {} WHERE embedding_model = 'mock-embedding@1024'"
     assert (await memory.sql(query.format("episodes")))[0][0] == 1
     assert (await memory.sql(query.format("memory_facts")))[0][0] == 2
@@ -423,6 +447,16 @@ async def test_a_text_that_gets_no_vector_does_not_block_the_others(memory: Memo
     for _ in range(2):
         await curator.round()
     assert memory.embedder.requests == [["one", "bad", "two"], ["one"], ["bad"], ["two"]]
+
+
+async def test_facts_without_a_service_wait_longer_each_time(memory: Memory) -> None:
+    await memory.facts.add("likes Go", user_id=ANN, kind=FactKind.PREFERENCE)
+    memory.embedder = MockEmbedder(*[ModelProviderError(RETRYABLE, "")] * 9)
+    curator = memory.new_curator()
+    for minute in range(11):  # tried at 0, 1, 3 and 7
+        memory.time = 61 * minute
+        await curator.round()
+    assert len(memory.embedder.requests) == 4
 
 
 # --- daily notes ---
@@ -580,7 +614,8 @@ async def test_the_api(new_database: Callable[..., str], scripts: None) -> None:
     async with running_server(
         new_database(), embeddings=gateway(), memory=MemoryOptions(ZONE)
     ) as server:
-        assert server.service.worker._loop.hooks._pre_compact
+        [hook] = server.service.worker._loop.hooks._pre_compact
+        assert hook.timeout_s == HOOK_TIMEOUT_S
         await closed_session(server)  # wakes the job, which would else wait a minute
         rows: list[Any] = []
         async with asyncio.timeout(10):

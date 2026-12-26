@@ -42,7 +42,7 @@ async def load_input(conn: AsyncConnection, run_id: UUID) -> RunInput:
     if run.input_msg_id is None:  # without a session, or a subtask, which has its own input
         given = RunInput.of(MESSAGE_LIST.validate_python(run.input_json))
         return RunInput(given.entries, await _latest(conn, runs.c.id == run_id))
-    left_out = await _left_out(conn, run.session_id, run.input_msg_id)
+    left_out = await rejected_runs(conn, run.session_id, run.input_msg_id)
     done = await _latest(
         conn,
         (runs.c.session_id == run.session_id)
@@ -72,7 +72,7 @@ async def load_input(conn: AsyncConnection, run_id: UUID) -> RunInput:
         Entry(content, row.id, row.run_id, row.step_no)
         for row, content in zip(found, contents, strict=True)
     ]
-    return RunInput(tuple(_replaced(with_call_indexes(entries), left_out)), done)
+    return RunInput(tuple(without_rejected(with_call_indexes(entries), left_out)), done)
 
 
 async def _latest(conn: AsyncConnection, of: ColumnElement[bool]) -> Compacted:
@@ -82,7 +82,7 @@ async def _latest(conn: AsyncConnection, of: ColumnElement[bool]) -> Compacted:
     return Compacted.model_validate(stored) if stored else Compacted()
 
 
-async def _left_out(conn: AsyncConnection, session_id: Any, before: int) -> list[UUID]:
+async def rejected_runs(conn: AsyncConnection, session_id: Any, before: int) -> list[UUID]:
     """Runs whose messages the provider does not take, which would block the session.
 
     That is a run that ended because its request was rejected. The reason can also be in the
@@ -102,7 +102,7 @@ async def _left_out(conn: AsyncConnection, session_id: Any, before: int) -> list
     return found
 
 
-def _replaced(entries: Sequence[Entry], left_out: Iterable[UUID]) -> list[Entry]:
+def without_rejected(entries: Sequence[Entry], left_out: Iterable[UUID]) -> list[Entry]:
     """With a short note in place of each of these runs."""
     rejected = set(left_out)
     kept: list[Entry] = []
