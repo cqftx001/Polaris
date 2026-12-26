@@ -30,6 +30,7 @@ from polaris.rag.retrieve import Retriever
 from polaris.security.rules import Rules
 from polaris.tools.registry import Tool
 from polaris.tools.results import ToolResults, read_tool
+from polaris.tools.sandbox import Sandbox, sandbox_tool
 from polaris.tools.search import search_tool
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,7 @@ class Service:
         embeddings: EmbeddingGateway | None = None,
         skills: Sequence[Skill] = (),
         mcp: McpHost | None = None,
+        sandbox: Sandbox | None = None,
     ):
         self._engine = engine
         self.broadcaster = Broadcaster()
@@ -67,6 +69,8 @@ class Service:
         tools: list[Tool[Any]] = [search_tool(self.retriever), read_tool(ToolResults(engine))]
         if skills:
             tools.append(skill_tool(skills))
+        if sandbox:
+            tools.append(sandbox_tool(sandbox))
         self.mcp = mcp
         if mcp:
             tools.extend(mcp.tools)

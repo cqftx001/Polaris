@@ -28,6 +28,7 @@ from polaris.model.mock import Delay, Fail, MockProvider, Text, ToolCall, Turn
 from polaris.model.types import ModelErrorKind, ModelEvent, ModelRequest
 from polaris.tools.executor import ToolExecutor
 from polaris.tools.registry import SideEffect, Tool, ToolArgs, ToolContext, ToolRegistry
+from polaris.tools.sandbox import Sandbox
 
 ALICE, BOB = "alice", "bob"
 TOKENS = {"a" * 32: ALICE, "b" * 32: BOB}
@@ -79,6 +80,11 @@ SCRIPTS: dict[str, list[Turn]] = {
     ],
     "study due": [
         [ToolCall("mcp__study__list_due_reviews")],
+        [ToolCall("mail", {"to": "ann"})],
+        [Text("Ok.")],
+    ],
+    "run code": [
+        [ToolCall("run_python", {"code": "print(6 * 7)"})],
         [ToolCall("mail", {"to": "ann"})],
         [Text("Ok.")],
     ],
@@ -141,6 +147,7 @@ def build_app(
     embeddings: EmbeddingGateway | None = None,
     skills: Sequence[Skill] = (),
     mcp: McpHost | None = None,
+    sandbox: Sandbox | None = None,
 ) -> FastAPI:
     registry = ToolRegistry(
         [
@@ -169,6 +176,7 @@ def build_app(
         embeddings=embeddings,
         skills=skills,
         mcp=mcp,
+        sandbox=sandbox,
         on_stop=provider.aclose,
     )
 
@@ -337,10 +345,18 @@ async def running_server(
     embeddings: EmbeddingGateway | None = None,
     skills: Sequence[Skill] = (),
     mcp: McpHost | None = None,
+    sandbox: Sandbox | None = None,
 ) -> AsyncIterator[Running]:
     provider = ScriptedProvider()
     app = build_app(
-        database_url, provider, options or StreamOptions(), approval_ttl, embeddings, skills, mcp
+        database_url,
+        provider,
+        options or StreamOptions(),
+        approval_ttl,
+        embeddings,
+        skills,
+        mcp,
+        sandbox,
     )
     port = free_port()
     server = Server(app, "127.0.0.1", port)

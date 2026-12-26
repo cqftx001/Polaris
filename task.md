@@ -24,7 +24,7 @@
 | T2.3 | ContextBuilder + 压缩 + 任务账本 | ✅ | claude/project-thread-pnkg1o / #15 |
 | T2.4 | Skills | ✅ | claude/project-thread-pnkg1o / #16 |
 | T2.5 | MCP Host：按配置和工具清单加载多个 server | ✅ | claude/project-thread-pnkg1o / #17 |
-| T2.6 | Docker 沙箱 `run_python` | ⬜ | |
+| T2.6 | Docker 沙箱 `run_python` | 👀 | claude/project-thread-pnkg1o |
 | T2.7 | `save_note` + 带引用讲解 + E1 数据集 | ⬜ | |
 | T2.8 | Ollama provider | ⬜ | |
 | T2.9 | study MCP server（在 T2.5 之后做） | ✅ | claude/project-thread-pnkg1o / #18 |
@@ -752,3 +752,38 @@
 - 别的 MCP 客户端不传 `run_id`，那里重复调用 `record_review` 会重复计分。
 - 在 Claude Code 里只验证了连接和工具列表，没有验证过模型调用。
 - 模型会不会在合适的时候调用这些工具，没有用真实模型验证过。
+
+## T2.6 Docker 沙箱 `run_python` 👀
+
+**步骤**
+1. `tools/sandbox.py`：`Sandbox.run(code)` 在一次性容器里运行一段 Python，返回结果类型、退出码、stdout 和 stderr。不经过模型也能用，T4.2 的 `verify` 会直接调用它。
+2. 在它上面加工具 `run_python`，由服务注册，默认不用审批。
+3. `make sandbox-image` 下载镜像，CI 也用它；README 和 `coding-problem` 技能补充说明。
+
+**设计决策**
+- 直接调用 `docker` 命令，不加新依赖。代码从 stdin 传入，不出现在命令行里；`docker` 进程只拿到找到 Docker 需要的几个环境变量，没有模型密钥和数据库地址。
+- 隔离：无网络、只读根目录、只有 16 MB 的 `/tmp` 可写、非 root、去掉全部 capability、`no-new-privileges`，限制内存（不给 swap）、CPU、进程数和打开文件数，不挂载任何目录。
+- Docker 命令行会把 `~/.docker/config.json` 里的代理（可能带密码）复制进容器，所以容器里用 `env -i` 清空环境再启动。
+- 时间限制放在容器里面，所以 Polaris 被 kill -9 时容器也会自己结束并删除。代码能冻结或杀掉同一用户的其他进程，所以外面再套一层 `timeout` 作为容器的 1 号进程，它从容器里面碰不到。取消、超时、输出过多时，由 Polaris 删除容器，包括 Docker 还在创建它的时候。
+- 超时和内存超限的退出码都是 137，所以在容器里读内核的超限计数（cgroup v1 和 v2 都支持）和时钟来区分，再换成固定的退出码；程序自己用这些退出码时会变成 1。都对不上时，告诉模型"原因不明"。
+- 代码出错（退出码不是 0）是正常结果，不算工具失败。没有 Docker 或镜像时返回 `unavailable`，工具仍在列表里，prompt 不变。
+- 输出按可信处理：进去的只有模型自己写的代码，又没有网络；如果代码里带着不可信内容，这个 run 读到那内容时就已经带上污点了。
+
+**测试结果**：新增 14 个不需要 Docker 的单测和 17 个用真实 Docker 的集成测试，本机只跑了受影响的部分。验收的断网、超时、内存超限都用真实容器测过，另外还有 fork 炸弹、写根目录、输出过多、取消、Polaris 被强杀。20 个变异全部被测试发现，其中 1 个是改强测试后才发现的。
+
+测试抓到两个缺陷，都已修复：恰好在启动 `docker` 进程的瞬间取消，会留下一个没人清理的容器；被停掉的 `docker` 进程没有关闭管道，会漏文件句柄。
+
+**云端测试**：628 个单测和 309 个集成测试通过。
+- 换了一台机器后发现两个环境差异，都已修复：cgroup v1 上内存超限显示成"原因不明"；宿主机 `resolv.conf` 的选项会带进容器。
+- 逃逸尝试：读宿主环境变量、原始套接字、`unshare`、`mount`、`su` 都失败，容器里没有密钥，也没有 Docker socket；杀掉或冻结所有进程、留后台进程，容器都会按时结束。
+- 并发：60 次调用，最多 6 个容器同时跑，混合正常、死循环、内存超限、刷屏和随机取消，结果全部正确，没有留下容器，文件句柄数不变。
+
+**交叉校验**：Sonnet 5.6（high）没有发现 P0，有 1 条 P1 和 5 条 P2，都先用失败的测试复现或查证再修复，修复后没有再复查。
+- P1：代码可以用 SIGSTOP 冻结负责计时的进程，绕过时间限制；如果这时 Polaris 又被强杀，容器会一直运行。在真实容器里复现后修复。
+- P2：`/etc/resolv.conf` 会露出本机的 DNS 地址；`docker` 启动失败但退出码是 1 时会被当成代码的结果，它的提示也会混进 stderr；删除容器失败时没有日志；等 Docker 创建完再删除的时间偏短；两个测试在慢机器上可能不稳定。
+
+**已知限制**
+- 容器和宿主机共用内核（Mac 上是 Docker 虚拟机的内核），只适合跑模型自己写的小程序，挡不住有内核漏洞的攻击者。
+- 只有标准库，没有 numpy 之类的包；不能运行 Java。
+- Polaris 恰好在容器创建后、启动前被 kill -9，或者 Docker 花了超过约 3 秒才建好一个已取消的容器，会留下一个没启动的容器，可以用 `docker container prune --filter label=polaris.sandbox` 清理。
+- 读不到内核的内存超限计数时（非常规的 cgroup 设置），超限会显示"原因不明"。

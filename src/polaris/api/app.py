@@ -28,6 +28,7 @@ from polaris.ext.mcp_host.host import McpHost
 from polaris.ext.skills import Skill
 from polaris.model.embedding import EmbeddingGateway
 from polaris.rag.parsing import MAX_FILE_BYTES
+from polaris.tools.sandbox import Sandbox
 
 # A message of the allowed length fits, whatever its encoding: a character outside the
 # basic plane takes 12 bytes as JSON escapes.
@@ -51,6 +52,7 @@ def create_app(
     embeddings: EmbeddingGateway | None = None,
     skills: Sequence[Skill] = (),
     mcp: McpHost | None = None,
+    sandbox: Sandbox | None = None,
     on_stop: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
     """``tokens`` maps each API token to its user id. Without ``embeddings`` the server takes no
@@ -71,6 +73,7 @@ def create_app(
                 embeddings=embeddings,
                 skills=skills,
                 mcp=mcp,
+                sandbox=sandbox,
             )
             app.state.service = service
             try:

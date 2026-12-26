@@ -16,6 +16,7 @@ make install          # create .venv from uv.lock
 make check            # ruff + mypy + unit/contract tests
 make up               # start PostgreSQL (pgvector) and Redis
 make migrate          # create or update the tables
+make sandbox-image    # once: the image for running Python snippets
 make test-integration # tests that need PostgreSQL and Redis
 make down
 ```
@@ -171,6 +172,20 @@ Before you add a server, keep in mind:
   still carry data out, so it asks before each call, unless you set a rule. Behind a proxy, add
   `env = ["HTTPS_PROXY"]`: a server does not see that variable otherwise.
 - What a server prints to stderr is only shown by `make mcp-lock`.
+
+## Running Python
+
+With the tool `run_python` the model can check a calculation or its own code. Each call runs in a
+new Docker container: Python 3.12 with the standard library, no network, no files of yours, no
+rights, nothing kept afterwards. The limits are 10 seconds, 256 MB of memory, 64 processes, one
+CPU, 500 KB of output and two containers at the same time. It runs without asking you; a rule for
+`run_python` changes that.
+
+It needs Docker and, once, `make sandbox-image`. Without them everything else works, and the tool
+answers that it is not available; the log says why.
+
+A container shares the kernel with your computer (on a Mac: with Docker's virtual machine). That is
+fine for the small programs of the model, but it is no wall against a determined attacker.
 
 ## The study server
 

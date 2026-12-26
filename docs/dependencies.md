@@ -105,6 +105,12 @@ Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.
 - SQLAlchemy is only there because Alembic needs it for the migrations. The queries use psycopg directly.
 - MCP SDK 2.4.1: when an argument does not fit a tool's Pydantic field, the SDK's error quotes the value. The study server therefore checks its limits itself.
 
+**Docker sandbox (T2.6)**
+- `python:3.12-slim` (3.12.16), pinned by the digest of its multi-platform index in `tools/sandbox.py`. To update it, take the digest from `docker buildx imagetools inspect python:3.12-slim` and run the integration tests.
+- The `docker` command is used directly, not the Docker SDK for Python: no new dependency, and it finds Docker the same way as your shell does.
+- The CLI copies `proxies` from `~/.docker/config.json` into every container as variables.
+- GNU `timeout -s KILL` ends with 137, the same as the kernel's out-of-memory kill, so the sandbox also reads how often the kernel did that (`memory.events`, or `memory.oom_control` with cgroup v1) and the clock.
+
 ## Decisions made in T0.1
 
 1. **psycopg 3 instead of asyncpg.** The LangGraph checkpointer requires psycopg 3. Using it for SQLAlchemy too (`postgresql+psycopg://`) means one PostgreSQL driver instead of two. Plan.md §3 listed asyncpg; this replaces it and adds no component.
