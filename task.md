@@ -22,8 +22,8 @@
 | T2.1 | 文档入库 | ✅ | claude/project-thread-pnkg1o / #12 |
 | T2.2 | Hybrid 检索 + RRF | ✅ | claude/project-thread-pnkg1o / #13 |
 | T2.3 | ContextBuilder + 压缩 + 任务账本 | ✅ | claude/project-thread-pnkg1o / #15 |
-| T2.4 | Skills | 👀 | claude/project-thread-pnkg1o |
-| T2.5 | MCP Host：按配置和工具清单加载多个 server | ⬜ | |
+| T2.4 | Skills | ✅ | claude/project-thread-pnkg1o / #16 |
+| T2.5 | MCP Host：按配置和工具清单加载多个 server | 👀 | claude/project-thread-pnkg1o |
 | T2.6 | Docker 沙箱 `run_python` | ⬜ | |
 | T2.7 | `save_note` + 带引用讲解 + E1 数据集 | ⬜ | |
 | T2.8 | Ollama provider | ⬜ | |
@@ -647,7 +647,7 @@
 **留给后续任务**
 - T2.4 的技能索引和 T3.4 的记忆召回，在 `context.builder.Layers` 里已有位置。
 
-## T2.4 Skills 👀
+## T2.4 Skills ✅
 
 **步骤**
 1. `ext/skills.py`：启动时加载 `skills/*/SKILL.md`，生成索引，提供 `load_skill` 工具。
