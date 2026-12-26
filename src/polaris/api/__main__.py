@@ -19,6 +19,7 @@ from polaris.model.openai_compat import OpenAICompatProvider, load_provider_conf
 from polaris.observability import export, logs
 from polaris.tools.executor import ToolExecutor
 from polaris.tools.registry import ToolRegistry
+from polaris.tools.sandbox import Sandbox
 
 
 def main() -> int:
@@ -69,6 +70,7 @@ def main() -> int:
         embeddings=embeddings,
         skills=load_skills(settings.skills_dir),
         mcp=mcp,
+        sandbox=Sandbox(),  # without Docker the tool says that it is not available
         on_stop=stop,
     )
     Server(app, settings.host, settings.port).run()  # exits with 3 if the app cannot start
