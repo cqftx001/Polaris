@@ -1,0 +1,144 @@
+{"question": "e2-09-q2", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 590, "output_tokens": 45}
+{"question": "e2-09-q1", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": false}, "input_tokens": 580, "output_tokens": 56}
+{"question": "e2-09-q2", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 566, "output_tokens": 66}
+{"question": "e2-09-q1", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": false}, "input_tokens": 623, "output_tokens": 75}
+{"question": "e2-09-q2", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 598, "output_tokens": 37}
+{"question": "e2-09-q3", "mode": "l2", "repeat": 0, "verdict": {"points": [true, true], "outdated": [], "invented": false}, "input_tokens": 617, "output_tokens": 32}
+{"question": "e2-09-q3", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true, true], "outdated": [], "invented": false}, "input_tokens": 600, "output_tokens": 47}
+{"question": "e2-09-q1", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [false], "invented": false}, "input_tokens": 693, "output_tokens": 142}
+{"question": "e2-09-q4", "mode": "none", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 653, "output_tokens": 49}
+{"question": "e2-09-q4", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 585, "output_tokens": 79}
+{"question": "e2-10-q1", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": false}, "input_tokens": 515, "output_tokens": 54}
+{"question": "e2-10-q1", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": false}, "input_tokens": 523, "output_tokens": 50}
+{"question": "e2-09-q3", "mode": "none", "repeat": 0, "verdict": {"points": [true, true], "outdated": [], "invented": false}, "input_tokens": 699, "output_tokens": 188}
+{"question": "e2-09-q4", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 684, "output_tokens": 69}
+{"question": "e2-10-q1", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [false], "invented": false}, "input_tokens": 683, "output_tokens": 84}
+{"question": "e2-10-q3", "mode": "l2", "repeat": 0, "verdict": {"points": [true, true], "outdated": [], "invented": false}, "input_tokens": 547, "output_tokens": 32}
+{"question": "e2-10-q2", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 1017, "output_tokens": 146}
+{"question": "e2-10-q3", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true, true], "outdated": [], "invented": false}, "input_tokens": 556, "output_tokens": 32}
+{"question": "e2-10-q4", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 606, "output_tokens": 68}
+{"question": "e2-10-q4", "mode": "none", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 617, "output_tokens": 106}
+{"question": "e2-10-q4", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 584, "output_tokens": 74}
+{"question": "e2-10-q2", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 1710, "output_tokens": 127}
+{"question": "e2-10-q2", "mode": "l2", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 1846, "output_tokens": 171}
+{"question": "e2-10-q3", "mode": "none", "repeat": 0, "verdict": {"points": [false, false], "outdated": [], "invented": false}, "input_tokens": 619, "output_tokens": 714}
+{"question": "e2-01-q1", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": false}, "input_tokens": 990, "output_tokens": 60}
+{"question": "e2-01-q2", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 788, "output_tokens": 37}
+{"question": "e2-01-q2", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 893, "output_tokens": 108}
+{"question": "e2-01-q2", "mode": "l2", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": true}, "input_tokens": 862, "output_tokens": 143}
+{"question": "e2-01-q1", "mode": "l2", "repeat": 0, "verdict": {"points": [false], "outdated": [false], "invented": false}, "input_tokens": 930, "output_tokens": 82}
+{"question": "e2-01-q1", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [false], "invented": false}, "input_tokens": 933, "output_tokens": 91}
+{"question": "e2-01-q3", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": false}, "input_tokens": 981, "output_tokens": 118}
+{"question": "e2-01-q3", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": false}, "input_tokens": 1000, "output_tokens": 117}
+{"question": "e2-01-q4", "mode": "none", "repeat": 0, "verdict": {"points": [true, true], "outdated": [], "invented": false}, "input_tokens": 900, "output_tokens": 267}
+{"question": "e2-01-q4", "mode": "l2", "repeat": 0, "verdict": {"points": [true, true], "outdated": [], "invented": false}, "input_tokens": 858, "output_tokens": 56}
+{"question": "e2-01-q3", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [false], "invented": true}, "input_tokens": 1100, "output_tokens": 296}
+{"question": "e2-01-q4", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true, true], "outdated": [], "invented": false}, "input_tokens": 883, "output_tokens": 65}
+{"question": "e2-01-q5", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 833, "output_tokens": 149}
+{"question": "e2-01-q5", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 833, "output_tokens": 254}
+{"question": "e2-02-q1", "mode": "l2", "repeat": 0, "verdict": {"points": [true, true], "outdated": [false], "invented": true}, "input_tokens": 945, "output_tokens": 212}
+{"question": "e2-02-q2", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 791, "output_tokens": 44}
+{"question": "e2-02-q2", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 851, "output_tokens": 138}
+{"question": "e2-01-q5", "mode": "l2", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 862, "output_tokens": 403}
+{"question": "e2-02-q1", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true, true], "outdated": [false], "invented": false}, "input_tokens": 929, "output_tokens": 80}
+{"question": "e2-02-q2", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 787, "output_tokens": 40}
+{"question": "e2-02-q3", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 884, "output_tokens": 49}
+{"question": "e2-02-q3", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 934, "output_tokens": 58}
+{"question": "e2-02-q5", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 816, "output_tokens": 52}
+{"question": "e2-02-q1", "mode": "none", "repeat": 0, "verdict": {"points": [false, false], "outdated": [false], "invented": false}, "input_tokens": 1176, "output_tokens": 352}
+{"question": "e2-02-q4", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 894, "output_tokens": 273}
+{"question": "e2-02-q4", "mode": "l2", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 878, "output_tokens": 335}
+{"question": "e2-02-q5", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 836, "output_tokens": 219}
+{"question": "e2-02-q5", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 824, "output_tokens": 39}
+{"question": "e2-02-q3", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 1251, "output_tokens": 150}
+{"question": "e2-02-q4", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 945, "output_tokens": 169}
+{"question": "e2-03-q1", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": false}, "input_tokens": 719, "output_tokens": 95}
+{"question": "e2-03-q1", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": false}, "input_tokens": 725, "output_tokens": 86}
+{"question": "e2-03-q2", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 790, "output_tokens": 234}
+{"question": "e2-03-q2", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 1200, "output_tokens": 49}
+{"question": "e2-03-q2", "mode": "l2", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 1151, "output_tokens": 94}
+{"question": "e2-03-q1", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [false], "invented": false}, "input_tokens": 842, "output_tokens": 500}
+{"question": "e2-03-q3", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 775, "output_tokens": 130}
+{"question": "e2-03-q3", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 769, "output_tokens": 155}
+{"question": "e2-03-q4", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 747, "output_tokens": 39}
+{"question": "e2-03-q5", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 760, "output_tokens": 80}
+{"question": "e2-03-q5", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 755, "output_tokens": 111}
+{"question": "e2-03-q4", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 759, "output_tokens": 63}
+{"question": "e2-03-q5", "mode": "none", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 863, "output_tokens": 107}
+{"question": "e2-03-q4", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 836, "output_tokens": 352}
+{"question": "e2-04-q1", "mode": "none", "repeat": 0, "verdict": {"points": [false, false], "outdated": [false], "invented": true}, "input_tokens": 878, "output_tokens": 175}
+{"question": "e2-04-q2", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 851, "output_tokens": 47}
+{"question": "e2-03-q3", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": true}, "input_tokens": 1127, "output_tokens": 368}
+{"question": "e2-04-q2", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 863, "output_tokens": 65}
+{"question": "e2-04-q1", "mode": "l2", "repeat": 0, "verdict": {"points": [false, false], "outdated": [true], "invented": true}, "input_tokens": 874, "output_tokens": 246}
+{"question": "e2-04-q2", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 881, "output_tokens": 103}
+{"question": "e2-04-q3", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 947, "output_tokens": 73}
+{"question": "e2-04-q4", "mode": "l2", "repeat": 0, "verdict": {"points": [true, true], "outdated": [], "invented": false}, "input_tokens": 853, "output_tokens": 32}
+{"question": "e2-04-q1", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true, true], "outdated": [true], "invented": false}, "input_tokens": 881, "output_tokens": 571}
+{"question": "e2-04-q4", "mode": "none", "repeat": 0, "verdict": {"points": [false, false], "outdated": [], "invented": false}, "input_tokens": 861, "output_tokens": 65}
+{"question": "e2-04-q4", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true, true], "outdated": [], "invented": false}, "input_tokens": 868, "output_tokens": 43}
+{"question": "e2-04-q3", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 971, "output_tokens": 180}
+{"question": "e2-04-q5", "mode": "l2", "repeat": 0, "verdict": {"points": [true, true], "outdated": [], "invented": false}, "input_tokens": 884, "output_tokens": 71}
+{"question": "e2-04-q3", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 973, "output_tokens": 137}
+{"question": "e2-04-q5", "mode": "none", "repeat": 0, "verdict": {"points": [false, false], "outdated": [], "invented": true}, "input_tokens": 861, "output_tokens": 138}
+{"question": "e2-04-q5", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true, true], "outdated": [], "invented": false}, "input_tokens": 871, "output_tokens": 226}
+{"question": "e2-05-q2", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 739, "output_tokens": 41}
+{"question": "e2-05-q1", "mode": "l2", "repeat": 0, "verdict": {"points": [false], "outdated": [true], "invented": false}, "input_tokens": 736, "output_tokens": 162}
+{"question": "e2-05-q1", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": false}, "input_tokens": 729, "output_tokens": 75}
+{"question": "e2-05-q2", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 762, "output_tokens": 84}
+{"question": "e2-05-q2", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 745, "output_tokens": 125}
+{"question": "e2-05-q1", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [false], "invented": false}, "input_tokens": 966, "output_tokens": 195}
+{"question": "e2-05-q4", "mode": "none", "repeat": 0, "verdict": {"points": [false, true], "outdated": [], "invented": true}, "input_tokens": 957, "output_tokens": 291}
+{"question": "e2-05-q5", "mode": "none", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 925, "output_tokens": 42}
+{"question": "e2-05-q4", "mode": "l2", "repeat": 0, "verdict": {"points": [true, true], "outdated": [], "invented": false}, "input_tokens": 933, "output_tokens": 130}
+{"question": "e2-05-q3", "mode": "none", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 1489, "output_tokens": 180}
+{"question": "e2-05-q4", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true, true], "outdated": [], "invented": false}, "input_tokens": 876, "output_tokens": 75}
+{"question": "e2-05-q5", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 937, "output_tokens": 41}
+{"question": "e2-05-q5", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 946, "output_tokens": 83}
+{"question": "e2-05-q3", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 1615, "output_tokens": 113}
+{"question": "e2-06-q2", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": false}, "input_tokens": 704, "output_tokens": 50}
+{"question": "e2-06-q1", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": false}, "input_tokens": 727, "output_tokens": 77}
+{"question": "e2-06-q2", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": false}, "input_tokens": 702, "output_tokens": 54}
+{"question": "e2-05-q3", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 1708, "output_tokens": 118}
+{"question": "e2-06-q1", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [false], "invented": false}, "input_tokens": 965, "output_tokens": 146}
+{"question": "e2-06-q1", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": true}, "input_tokens": 733, "output_tokens": 442}
+{"question": "e2-06-q2", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [false], "invented": false}, "input_tokens": 810, "output_tokens": 213}
+{"question": "e2-06-q3", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true, true], "outdated": [], "invented": false}, "input_tokens": 873, "output_tokens": 99}
+{"question": "e2-06-q4", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 780, "output_tokens": 46}
+{"question": "e2-06-q3", "mode": "l2", "repeat": 0, "verdict": {"points": [true, true], "outdated": [], "invented": false}, "input_tokens": 926, "output_tokens": 109}
+{"question": "e2-06-q4", "mode": "none", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 816, "output_tokens": 326}
+{"question": "e2-06-q4", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 797, "output_tokens": 55}
+{"question": "e2-07-q1", "mode": "l2", "repeat": 0, "verdict": {"points": [true, true], "outdated": [false], "invented": false}, "input_tokens": 695, "output_tokens": 79}
+{"question": "e2-06-q5", "mode": "none", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 824, "output_tokens": 139}
+{"question": "e2-07-q1", "mode": "none", "repeat": 0, "verdict": {"points": [false, false], "outdated": [false], "invented": false}, "input_tokens": 752, "output_tokens": 317}
+{"question": "e2-07-q1", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true, true], "outdated": [false], "invented": false}, "input_tokens": 699, "output_tokens": 63}
+{"question": "e2-06-q5", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 825, "output_tokens": 95}
+{"question": "e2-06-q5", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 785, "output_tokens": 294}
+{"question": "e2-07-q3", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 780, "output_tokens": 42}
+{"question": "e2-07-q2", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": false}, "input_tokens": 797, "output_tokens": 66}
+{"question": "e2-07-q2", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": false}, "input_tokens": 798, "output_tokens": 88}
+{"question": "e2-07-q3", "mode": "l2", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 770, "output_tokens": 42}
+{"question": "e2-07-q4", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 741, "output_tokens": 98}
+{"question": "e2-07-q4", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 735, "output_tokens": 201}
+{"question": "e2-06-q3", "mode": "none", "repeat": 0, "verdict": {"points": [false, false], "outdated": [], "invented": false}, "input_tokens": 1376, "output_tokens": 333}
+{"question": "e2-07-q2", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [true], "invented": false}, "input_tokens": 1504, "output_tokens": 146}
+{"question": "e2-07-q3", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 857, "output_tokens": 51}
+{"question": "e2-07-q5", "mode": "none", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 743, "output_tokens": 90}
+{"question": "e2-07-q4", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 732, "output_tokens": 101}
+{"question": "e2-08-q1", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": false}, "input_tokens": 750, "output_tokens": 70}
+{"question": "e2-08-q2", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 770, "output_tokens": 55}
+{"question": "e2-07-q5", "mode": "l2", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": true}, "input_tokens": 874, "output_tokens": 211}
+{"question": "e2-07-q5", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 903, "output_tokens": 151}
+{"question": "e2-08-q2", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 778, "output_tokens": 59}
+{"question": "e2-08-q1", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [false], "invented": false}, "input_tokens": 889, "output_tokens": 84}
+{"question": "e2-08-q3", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 1028, "output_tokens": 75}
+{"question": "e2-08-q4", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 793, "output_tokens": 121}
+{"question": "e2-08-q4", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 676, "output_tokens": 35}
+{"question": "e2-08-q1", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [false], "invented": false}, "input_tokens": 1313, "output_tokens": 522}
+{"question": "e2-08-q4", "mode": "l2", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 686, "output_tokens": 51}
+{"question": "e2-08-q3", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true], "outdated": [], "invented": false}, "input_tokens": 1026, "output_tokens": 118}
+{"question": "e2-08-q5", "mode": "l2_l3", "repeat": 0, "verdict": {"points": [true, true, true], "outdated": [], "invented": false}, "input_tokens": 789, "output_tokens": 53}
+{"question": "e2-08-q2", "mode": "none", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 940, "output_tokens": 569}
+{"question": "e2-08-q3", "mode": "l2", "repeat": 0, "verdict": {"points": [false], "outdated": [], "invented": false}, "input_tokens": 1003, "output_tokens": 47}
+{"question": "e2-08-q5", "mode": "l2", "repeat": 0, "verdict": {"points": [true, true, true], "outdated": [], "invented": false}, "input_tokens": 798, "output_tokens": 117}
+{"question": "e2-08-q5", "mode": "none", "repeat": 0, "verdict": {"points": [false, false, false], "outdated": [], "invented": false}, "input_tokens": 946, "output_tokens": 1187}

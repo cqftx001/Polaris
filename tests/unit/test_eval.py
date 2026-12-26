@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from eval import e1
+from eval import common, e1
 from eval.report import render
 
 QUESTIONS = [
@@ -94,7 +94,7 @@ def test_a_changed_dataset_or_corpus_is_refused(tmp_path: Path) -> None:
     (tmp_path / "dataset.json").write_text(json.dumps({"questions_sha256": "0" * 64}))
     with pytest.raises(ValueError, match="new version"):
         e1.load_questions(tmp_path)
-    (tmp_path / "corpus.sha256").write_text(f"{e1.sha256(data)}  a/b.md\n")
+    (tmp_path / "corpus.sha256").write_text(f"{common.sha256(data)}  a/b.md\n")
     with pytest.raises(ValueError, match=r"a/b\.md"):
         e1.load_corpus(tmp_path / "notes", tmp_path)
     (tmp_path / "notes" / "a").mkdir(parents=True)
@@ -200,19 +200,19 @@ def test_the_models_are_those_of_polaris_but_the_judge_is_another(
     }
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    assert e1._embeddings(cached=False).model == "ollama/qwen3-embedding:8b@1024"
-    assert e1._chat().model == "answers"
+    assert common.embedding_gateway(cached=False).model == "ollama/qwen3-embedding:8b@1024"
+    assert common.chat_gateway().model == "answers"
     with pytest.raises(ValueError, match="POLARIS_JUDGE_MODEL"):
-        e1._chat("POLARIS_JUDGE_MODEL")
+        common.chat_gateway("POLARIS_JUDGE_MODEL")
     monkeypatch.setenv("POLARIS_JUDGE_MODEL", "judge")
-    assert e1._chat("POLARIS_JUDGE_MODEL").model == "judge"
+    assert common.chat_gateway("POLARIS_JUDGE_MODEL").model == "judge"
 
 
 def test_results_are_read_as_they_were_written(tmp_path: Path) -> None:
     rows = [{"answer": "a\u2028b\u0085c\nd"}, {"answer": ""}]
     for row in rows:
-        e1.append(tmp_path / "x.jsonl", row)
-    assert e1.read(tmp_path / "x.jsonl") == rows
+        common.append(tmp_path / "x.jsonl", row)
+    assert common.read(tmp_path / "x.jsonl") == rows
 
 
 def test_a_run_does_not_mix_settings(tmp_path: Path) -> None:
