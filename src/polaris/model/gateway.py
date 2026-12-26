@@ -1,7 +1,7 @@
 """Model gateway: retries with backoff on top of a provider (Plan.md §6.6, T1.2).
 
 Retry rules:
-- FATAL errors are raised at once.
+- FATAL, REJECTED and CONTEXT_TOO_LONG errors are raised at once.
 - Other errors are retried up to ``max_attempts`` calls in total.
 - A 429 with Retry-After waits that long (capped); otherwise exponential
   backoff with full jitter.

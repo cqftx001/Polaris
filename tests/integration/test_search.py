@@ -465,7 +465,7 @@ async def test_two_services_can_share_a_loop(engine: AsyncEngine) -> None:
     loop = AgentLoop(ModelGateway(MockProvider([])), ToolExecutor(ToolRegistry()))
     first, second = Service(engine, loop), Service(engine, loop)
     assert loop.registry.names == []
-    assert first.registry.names == second.registry.names == ["search_documents"]
+    assert first.registry.names == second.registry.names == ["read_tool_result", "search_documents"]
     assert first.registry.get("search_documents") is not second.registry.get("search_documents")
 
 

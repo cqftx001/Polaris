@@ -105,6 +105,18 @@ class ToolInvocationUpdated(DomainModel):
     run_usage: BudgetUsage | None = None
 
 
+class ContextCompacted(DomainModel):
+    """The model sees less from now on. Counts only: the summary is in ``compactions``."""
+
+    type: Literal["context_compacted"] = "context_compacted"
+    step_no: PositiveInt  # the step whose request was too large
+    summarized_messages: int = Field(ge=0)  # replaced by a summary
+    cleared_results: int = Field(ge=0)  # replaced by a note; the model can read them again
+    tokens_before: int = Field(ge=0)  # estimates
+    tokens_after: int = Field(ge=0)
+    run_usage: BudgetUsage | None = None
+
+
 EventPayload = Annotated[
     RunCreated
     | RunStatusChanged
@@ -112,7 +124,8 @@ EventPayload = Annotated[
     | TextReset
     | ModelResponseRecorded
     | RunContinued
-    | ToolInvocationUpdated,
+    | ToolInvocationUpdated
+    | ContextCompacted,
     Field(discriminator="type"),
 ]
 

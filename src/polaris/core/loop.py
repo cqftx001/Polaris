@@ -15,13 +15,17 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Protocol
-from uuid import UUID, uuid5
+from uuid import UUID
 
+from polaris.context.builder import Compacted, Context, Layers, RunInput
+from polaris.context.compaction import KEEP, ContextLimits, summary_request, usable_summary
+from polaris.context.entries import Entry
+from polaris.context.tokens import estimate_tools
 from polaris.core.budget import (
     Budget,
     BudgetLimit,
@@ -30,6 +34,7 @@ from polaris.core.budget import (
     exhausted_limit,
 )
 from polaris.core.events import (
+    ContextCompacted,
     EventPayload,
     InvocationStatus,
     ModelResponseRecorded,
@@ -40,12 +45,14 @@ from polaris.core.events import (
     TextReset,
     ToolInvocationUpdated,
 )
+from polaris.core.ids import invocation_id as invocation_id
 from polaris.core.messages import AssistantMessage, Message, ToolCall, ToolResult, UserMessage
 from polaris.core.text import storable
-from polaris.ext.hooks import MAX_CONTINUATIONS, Hooks, Stopping, ToolUse
+from polaris.ext.hooks import MAX_CONTINUATIONS, Compaction, Hooks, Stopping, ToolUse
 from polaris.model.gateway import IncompleteResponse, ModelGateway, ModelResponse
 from polaris.model.types import (
     GatewayEvent,
+    ModelErrorKind,
     ModelProviderError,
     ModelRequest,
     StreamReset,
@@ -53,13 +60,11 @@ from polaris.model.types import (
 )
 from polaris.model.types import TextDelta as ModelTextDelta
 from polaris.observability import tracing
+from polaris.security.untrusted import new_id
 from polaris.tools.executor import ToolErrorCode, ToolExecutor
-from polaris.tools.registry import SideEffect, Tool, ToolContext, ToolRegistry
+from polaris.tools.registry import READ_TOOL, SideEffect, Tool, ToolContext, ToolRegistry
 
 logger = logging.getLogger(__name__)
-
-# Fixed forever: changing it changes the idempotency keys of stored invocations.
-INVOCATION_NAMESPACE = UUID("5b0f0c5e-3f0e-4d0c-9a53-6f1f5a4c7d21")
 
 _FINISHED = frozenset(
     {
@@ -69,11 +74,6 @@ _FINISHED = frozenset(
         InvocationStatus.UNKNOWN,
     }
 )
-
-
-def invocation_id(run_id: UUID, step_no: int, call_index: int) -> UUID:
-    """Deterministic, so recovery finds the same invocation again (§6.1)."""
-    return uuid5(INVOCATION_NAMESPACE, f"{run_id}:{step_no}:{call_index}")
 
 
 def continue_message(text: str) -> UserMessage:
@@ -119,6 +119,10 @@ class EventSink(Protocol):
         """
         ...
 
+    async def compacted(self, event: ContextCompacted, compacted: Compacted) -> None:
+        """Store what the model sees from now on, with the event, in one transaction."""
+        ...
+
 
 class StopReason(StrEnum):
     """Why a run ended without an answer."""
@@ -132,6 +136,7 @@ class StopReason(StrEnum):
     OUTPUT_TRUNCATED = "output_truncated"  # the response hit the output token limit
     CONTENT_FILTERED = "content_filtered"
     UNEXPECTED_FINISH = "unexpected_finish"  # detail: the provider's finish reason
+    CONTEXT_OVERFLOW = "context_overflow"  # too large even after compacting it
     APPROVAL_NEEDED = "approval_needed"  # detail: the tool name. The run is PAUSED
     # Set by the worker: the run kept failing without getting any further.
     RECOVERY_FAILED = "recovery_failed"
@@ -198,6 +203,7 @@ class _Stop:
 
 
 _CANCELLED = _Stop(RunStatus.CANCELLED, StopReason.CANCELLED)
+_OVERFLOW = _Stop(RunStatus.FAILED, StopReason.CONTEXT_OVERFLOW)
 
 
 def _over_budget(limit: BudgetLimit) -> _Stop:
@@ -215,7 +221,9 @@ class _Run:
     emit: EventSink
     clock: Callable[[], float]
     messages: list[Message]
+    context: Context  # what the model sees of them
     progress: Progress
+    compact_at: int = 0  # estimated tokens from which on the context is compacted
     text: str = ""
     # Refusals of calls that a stop left unexecuted. They are stored together with the
     # final status, so a crash never leaves a run that is half stopped.
@@ -230,6 +238,11 @@ class _Run:
     def __post_init__(self) -> None:
         self._started = self.clock()
         self.usage = self.progress.usage
+
+    def add(self, message: Message, step_no: int, call_index: int | None = None) -> None:
+        self.messages.append(message)
+        entry = Entry(message, None, self.run_id, step_no, call_index)
+        self.context = self.context.extended([entry])
 
     def current_usage(self) -> BudgetUsage:
         elapsed = max(0.0, self.clock() - self._started)
@@ -271,6 +284,8 @@ class AgentLoop:
         pricing: Pricing | None = None,
         repeats: RepeatPolicy | None = None,
         hooks: Hooks | None = None,
+        limits: ContextLimits | None = None,
+        layers: Layers | None = None,
         clock: Callable[[], float] = time.monotonic,
     ):
         self._gateway = gateway
@@ -278,6 +293,8 @@ class AgentLoop:
         self._pricing = pricing
         self._repeats = repeats or RepeatPolicy()
         self._hooks = hooks or Hooks()
+        self._limits = limits or ContextLimits()
+        self._layers = layers or Layers()
         self._clock = clock
 
     @property
@@ -292,13 +309,15 @@ class AgentLoop:
             pricing=self._pricing,
             repeats=self._repeats,
             hooks=self._hooks,
+            limits=self._limits,
+            layers=self._layers,
             clock=self._clock,
         )
 
     async def run(
         self,
         run_id: UUID,
-        messages: Sequence[Message],
+        messages: Sequence[Message] | RunInput,
         *,
         user_id: str,
         budget: Budget,
@@ -323,9 +342,17 @@ class AgentLoop:
 
         ``progress`` continues an interrupted run: stored responses are not generated
         again, finished tool calls are not repeated, and the budget goes on where it
-        was. ``messages`` are still the ones the run started with. Without it the run
+        was. ``messages`` are still the ones the run started with, now with the latest
+        compaction, as ``Journal.run_input`` loads them. Without it the run
         starts at step 1, so a run id with stored progress must always bring it.
         """
+        given = messages if isinstance(messages, RunInput) else RunInput.of(messages)
+        context = Context.start(
+            given,
+            self._layers,
+            tools_tokens=estimate_tools(self.registry.definitions()),
+            readable=self.registry.get(READ_TOOL) is not None,
+        )
         run = _Run(
             run_id=run_id,
             user_id=user_id,
@@ -333,7 +360,9 @@ class AgentLoop:
             cancel=cancel or asyncio.Event(),
             emit=emit,
             clock=self._clock,
-            messages=list(messages),
+            messages=[entry.message for entry in given.entries],
+            context=context,
+            compact_at=self._limits.next_check(context.compacted.tokens),
             progress=progress or Progress(),
         )
         stop = await self._steps(run)
@@ -405,18 +434,109 @@ class AgentLoop:
 
     async def _ask_model(self, run: _Run, step_no: int) -> ModelResponseRecorded | _Stop:
         """Returns the response once it is stored."""
+        if stop := await self._make_room(run, step_no):
+            return stop
+        answered = await self._answer(run, step_no)
+        if isinstance(answered, _Stop) and answered.detail == ModelErrorKind.CONTEXT_TOO_LONG:
+            # Our estimate or our limit was wrong. Once more with less.
+            if stop := await self._make_room(run, step_no, forced=True):
+                return stop
+            answered = await self._answer(run, step_no)
+            if isinstance(answered, _Stop) and answered.detail == ModelErrorKind.CONTEXT_TOO_LONG:
+                return _OVERFLOW
+        return answered
+
+    async def _make_room(self, run: _Run, step_no: int, *, forced: bool = False) -> _Stop | None:
+        """Compact the context if it is due (§6.4). Returns why the run cannot go on."""
+        before = run.context.tokens
+        if before < run.compact_at and not forced:
+            return None
+        for keep in KEEP[-1:] if forced else KEEP:
+            if stop := await self._compact(run, step_no, keep, forced=forced):
+                return stop
+            if run.context.tokens < self._limits.max_tokens:
+                break
+        left = run.context.tokens
+        if left >= self._limits.max_tokens or (forced and left >= before):
+            return _OVERFLOW
+        run.compact_at = self._limits.next_check(left)
+        return run.stop_before_step()  # the summary has used some of the budget
+
+    async def _compact(self, run: _Run, step_no: int, keep: int, *, forced: bool) -> _Stop | None:
+        """One attempt. If it achieves nothing, everything stays as it is."""
+        before = run.context
+        with tracing.compaction():
+            older = before.older_than(keep)
+            made = before.clear(older)
+            if older and (forced or made.tokens >= self._limits.enough):
+                summarized = await self._summarize(run, made, older)
+                if isinstance(summarized, _Stop):
+                    return summarized
+                made = summarized or made
+            if made.tokens >= before.tokens:
+                tracing.compacted(done=False, tokens_before=before.tokens)
+                return None
+            event = ContextCompacted(
+                step_no=step_no,
+                summarized_messages=len(before.entries) - len(made.entries),
+                cleared_results=max(0, made.cleared_results - before.cleared_results),
+                tokens_before=before.tokens,
+                tokens_after=made.tokens,
+                run_usage=run.current_usage(),
+            )
+            await run.emit.compacted(event, made.compacted)
+            run.context = made
+            tracing.compacted(
+                done=True,
+                tokens_before=event.tokens_before,
+                tokens_after=event.tokens_after,
+                summarized=event.summarized_messages,
+                cleared=event.cleared_results,
+            )
+        logger.info(
+            "context compacted from about %d to %d tokens: %d messages summarized, "
+            "%d tool results cleared",
+            event.tokens_before,
+            event.tokens_after,
+            event.summarized_messages,
+            event.cleared_results,
+        )
+        return None
+
+    async def _summarize(
+        self, run: _Run, context: Context, older: Sequence[Entry]
+    ) -> Context | _Stop | None:
+        """None if there is no summary: then nothing may be left out (§14.6)."""
+        covered = tuple(entry.message for entry in older)
+        if await self._hooks.pre_compact(Compaction(run.run_id, covered)):
+            logger.warning("a PreCompact hook did not allow the compaction, or failed")
+            return None
+        if stop := run.stop_before_step():  # the hooks may have taken a while
+            return stop
+        request = summary_request(context.compacted, older, self._limits)
+        with tracing.model_call(self._gateway.provider_name, self._gateway.model):
+            response = await self._complete(run, request, None)
+            if isinstance(response, _Stop):
+                tracing.model_gave_no_answer(response.reason, response.detail)
+                if response.reason is StopReason.MODEL_ERROR:
+                    logger.warning("no summary: %s", response.detail)
+                    return None
+                return response
+            self._charge(run, response, steps=0)
+        text = storable(response.content).strip()
+        if response.tool_calls or not usable_summary(text, response.finish_reason, self._limits):
+            logger.warning("the summary cannot be used")
+            return None
+        made = context.cover(older, text, new_id())
+        return made if made.tokens < context.tokens else None
+
+    async def _answer(self, run: _Run, step_no: int) -> ModelResponseRecorded | _Stop:
         with tracing.model_call(self._gateway.provider_name, self._gateway.model):
             response = await self._call_model(run, step_no)
             if isinstance(response, _Stop):
                 tracing.model_gave_no_answer(response.reason, response.detail)
                 return response
-            cost = self._pricing.cost(response.usage) if self._pricing else None
-            tracing.model_answered(
-                usage=response.usage,
-                finish_reason=response.finish_reason,
-                cost_usd=cost,
-            )
-        run.usage = run.usage.add(steps=1, tokens=response.usage, cost_usd=cost or Decimal(0))
+            self._charge(run, response, steps=1)
         recorded = ModelResponseRecorded(
             step_no=step_no,
             content=storable(response.content),
@@ -433,6 +553,13 @@ class AgentLoop:
             ),
         )
         return recorded
+
+    def _charge(self, run: _Run, response: ModelResponse, *, steps: int) -> None:
+        cost = self._pricing.cost(response.usage) if self._pricing else None
+        tracing.model_answered(
+            usage=response.usage, finish_reason=response.finish_reason, cost_usd=cost
+        )
+        run.usage = run.usage.add(steps=steps, tokens=response.usage, cost_usd=cost or Decimal(0))
 
     async def _goes_on(self, run: _Run, answered: ModelResponseRecorded) -> bool:
         """The model has answered. Let the Stop hooks decide whether that is enough.
@@ -454,7 +581,7 @@ class AgentLoop:
             )
             tracing.continued(answered.step_no)
         run.continuations += 1
-        run.messages.append(continue_message(text))
+        run.add(continue_message(text), answered.step_no)
         return True
 
     async def _finish_step(
@@ -463,7 +590,7 @@ class AgentLoop:
         """Do what a stored response asks for. Returns whether the run is over, and why."""
         calls = response.tool_calls
         if response.content or calls:
-            run.messages.append(AssistantMessage(content=response.content, tool_calls=calls))
+            run.add(AssistantMessage(content=response.content, tool_calls=calls), response.step_no)
         stop = _check_complete(response)
         if stop or not calls:
             run.text = response.content
@@ -479,8 +606,16 @@ class AgentLoop:
                 case StreamReset(attempt=attempt):
                     await _finish_write(run.emit(TextReset(step_no=step_no, attempt=attempt)))
 
-        # The request gets its own list: run.messages keeps growing.
-        request = ModelRequest(list(run.messages), self._executor.registry.definitions())
+        request = ModelRequest(run.context.messages, self._executor.registry.definitions())
+        return await self._complete(run, request, forward)
+
+    async def _complete(
+        self,
+        run: _Run,
+        request: ModelRequest,
+        forward: Callable[[GatewayEvent], Awaitable[None]] | None,
+    ) -> ModelResponse | _Stop:
+        """One model call within the limits of the run."""
         remaining = run.budget.max_wall_seconds - run.current_usage().wall_seconds
         call = asyncio.create_task(self._gateway.complete(request, forward))
         cancelled = asyncio.create_task(run.cancel.wait())
@@ -506,7 +641,7 @@ class AgentLoop:
         except ModelProviderError as error:
             # Provider messages can quote request details, so only the kind is reported.
             kind = error.kind.value
-            logger.warning("model call failed (run %s, step %d): %s", run.run_id, step_no, kind)
+            logger.warning("model call failed (run %s): %s", run.run_id, kind)
             return _Stop(RunStatus.FAILED, StopReason.MODEL_ERROR, kind)
         except IncompleteResponse:
             return _Stop(RunStatus.FAILED, StopReason.MODEL_ERROR, "incomplete_response")
@@ -524,7 +659,7 @@ class AgentLoop:
                 assert known.result is not None  # the journal stores both together
                 if known.result.error_code != ToolErrorCode.NOT_EXECUTED:
                     run.count_repeat(call)
-                stop = _add_result(run, call, known.result, stop)
+                stop = _add_result(run, step_no, index, call, known.result, stop)
                 continue
             tool = self._known_tool(call.name)
             with tracing.tool_call(tool, invocation_id(run.run_id, step_no, index)):
@@ -582,7 +717,7 @@ class AgentLoop:
                     "answer now.",
                 )
 
-        stop = _add_result(run, call, result, stop)
+        stop = _add_result(run, step_no, index, call, result, stop)
         update = _update(run, step_no, index, call, _status(result), result)
         use = _use(run, step_no, index, call)
         if stop is None:
@@ -699,8 +834,15 @@ def _has_open_calls(progress: Progress, response: ModelResponseRecorded) -> bool
     return any(call is None or call.status not in _FINISHED for call in calls)
 
 
-def _add_result(run: _Run, call: ToolCall, result: ToolResult, stop: _Stop | None) -> _Stop | None:
-    run.messages.append(result.to_message())
+def _add_result(
+    run: _Run,
+    step_no: int,
+    index: int,
+    call: ToolCall,
+    result: ToolResult,
+    stop: _Stop | None,
+) -> _Stop | None:
+    run.add(result.to_message(), step_no, index)
     if stop is None and result.error_code == ToolErrorCode.OUTCOME_UNKNOWN:
         return _Stop(RunStatus.NEEDS_ATTENTION, StopReason.OUTCOME_UNKNOWN, call.name)
     return stop

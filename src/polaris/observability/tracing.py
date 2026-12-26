@@ -205,6 +205,34 @@ def model_call(provider: str | None, model: str | None) -> Iterator[None]:
         yield
 
 
+@contextmanager
+def compaction() -> Iterator[None]:
+    """The context has become too large. A summary is a model call inside this span."""
+    with _span("compact context", {}):
+        yield
+
+
+def compacted(
+    *,
+    done: bool,
+    tokens_before: int,
+    tokens_after: int | None = None,
+    summarized: int | None = None,
+    cleared: int | None = None,
+) -> None:
+    """Estimated tokens, and numbers of messages. Not ``done``: nothing could be left out."""
+    _set(
+        _current.get(),
+        {
+            "polaris.compaction.done": done,
+            "polaris.compaction.tokens_before": tokens_before,
+            "polaris.compaction.tokens_after": tokens_after,
+            "polaris.compaction.summarized_messages": summarized,
+            "polaris.compaction.cleared_results": cleared,
+        },
+    )
+
+
 def model_attempt(attempt: int) -> None:
     _set(_current.get(), {"polaris.model.attempts": attempt})
 

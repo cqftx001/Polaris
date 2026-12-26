@@ -20,7 +20,6 @@ MAX_CHUNKS = 10_000
 _MAX_PATH_CHARS = 300
 
 _SENTENCE = re.compile(r".*?(?:[。！？；!?]+[”’」』）)\"']*\s*|\.\s+|\n+|\Z)", re.DOTALL)
-_CHEAP = re.compile(r"[A-Za-z ]+")
 
 
 @dataclass(frozen=True)
@@ -34,12 +33,6 @@ class Chunk:
         """What is embedded and indexed: the headings say what the text is about."""
         path = " > ".join(self.headings)[-_MAX_PATH_CHARS:]
         return f"{path}\n{self.text}" if path and path != self.text else self.text
-
-
-def estimate_tokens(text: str) -> int:
-    """Rather too many than too few: there is no public tokenizer for the model."""
-    cheap = sum(len(run) for run in _CHEAP.findall(text))
-    return len(text) - cheap + (cheap + 2) // 3
 
 
 def split(sections: list[Section]) -> list[Chunk]:

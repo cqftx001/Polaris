@@ -95,7 +95,7 @@ async def test_a_conversation(server: Running, api: Api) -> None:
     check_history(messages)
     # The model saw the same history as the session shows.
     sent = [m.model_dump(mode="json") for m in server.provider.requests[-1].messages]
-    assert sent == messages[:-1]
+    assert sent[1:] == messages[:-1]
     stored = await api.call("GET", f"/v1/sessions/{session}")
     assert (stored["title"], stored["active_run_id"]) == ("look", None)
 
@@ -141,7 +141,7 @@ async def test_a_run_without_an_answer_leaves_a_valid_history(
     run = await api.wait(await api.ask("hello", session), *FINAL)
     assert run["answer"] == "Hello there!"
     check_history(await api.messages(session))
-    assert len(server.provider.requests[-1].messages) == len(before) + 1
+    assert len(server.provider.requests[-1].messages) == 1 + len(before) + 1
 
 
 async def test_a_run_recovered_by_the_next_server_is_in_the_history_once(
@@ -305,7 +305,7 @@ async def test_a_decision_lets_the_run_continue(
     path = f"/v1/runs/{run_id}/invocations/{call['invocation_id']}/decision"
     await api.call("POST", path, 202, json={"decision": decision, "note": note})
     assert (await api.wait(run_id, *FINAL))["answer"] == "Done."
-    assert server.provider.requests[-1].messages[2].content == shown
+    assert server.provider.requests[-1].messages[3].content == shown
     error = await api.call("POST", path, 409, json={"decision": decision})
     assert error["error"]["code"] == "conflict"
 

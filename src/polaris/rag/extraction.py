@@ -16,8 +16,9 @@ import signal
 import sys
 from dataclasses import dataclass
 
+from polaris.context.tokens import estimate_tokens
 from polaris.core.text import storable
-from polaris.rag.chunking import Chunk, estimate_tokens, split
+from polaris.rag.chunking import Chunk, split
 from polaris.rag.parsing import DocumentError, Format, UnusableDocument, parse
 from polaris.rag.terms import terms, tsvector
 

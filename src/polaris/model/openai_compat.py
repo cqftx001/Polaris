@@ -97,7 +97,11 @@ def to_wire_messages(messages: list[Message]) -> list[dict[str, Any]]:
                             "type": "function",
                             "function": {
                                 "name": c.name,
-                                "arguments": json.dumps(c.arguments, ensure_ascii=False),
+                                # Sorted, because the database does not keep the order, and
+                                # the provider's cache needs the same text each time.
+                                "arguments": json.dumps(
+                                    c.arguments, ensure_ascii=False, sort_keys=True
+                                ),
                             },
                         }
                         for c in m.tool_calls
@@ -192,6 +196,40 @@ def _retry_after(response: Any) -> float | None:
         return None
 
 
+# Checked 2026-12-25: alibabacloud.com/help/en/model-studio/error-code. DeepSeek's page does not
+# say how it reports a context that is too long; "maximum context length" is what other
+# OpenAI-compatible servers write.
+_TOO_LONG = (
+    "context_length_exceeded",
+    "range of input length should be",
+    "max_model_seq_len",
+    "maximum context length",
+)
+# DashScope lists these with the errors of status 400, but no other message would do better.
+_NOT_THE_CONTENT = (
+    "arrearage",
+    "account is in good standing",
+    "out_of_service",
+    "model not exist",
+    "is not activated",
+    "no backend server available",
+)
+
+
+def _refusal(exc: openai.APIStatusError) -> ModelErrorKind:
+    """What is wrong if the provider does not want the request. The session leaves out the
+    messages of a run that ended with REJECTED, so known problems of the account are FATAL.
+    With any other one it must be able to go on."""
+    if exc.status_code not in {400, 413, 422}:
+        return ModelErrorKind.FATAL
+    text = f"{exc.code} {exc.message}".lower()
+    if any(sign in text for sign in _TOO_LONG):
+        return ModelErrorKind.CONTEXT_TOO_LONG
+    if any(sign in text for sign in _NOT_THE_CONTENT):
+        return ModelErrorKind.FATAL
+    return ModelErrorKind.REJECTED
+
+
 def classify(exc: BaseException, *, started: bool) -> ModelProviderError:
     """Map SDK/transport exceptions to an error kind.
 
@@ -209,7 +247,7 @@ def classify(exc: BaseException, *, started: bool) -> ModelProviderError:
     if isinstance(exc, openai.RateLimitError):
         return ModelProviderError(ModelErrorKind.RATE_LIMIT, str(exc), _retry_after(exc.response))
     if isinstance(exc, openai.APIStatusError):
-        kind = ModelErrorKind.RETRYABLE if exc.status_code >= 500 else ModelErrorKind.FATAL
+        kind = ModelErrorKind.RETRYABLE if exc.status_code >= 500 else _refusal(exc)
         return ModelProviderError(kind, f"HTTP {exc.status_code}: {exc}")
     if isinstance(exc, (openai.APIConnectionError, httpx2.TransportError)):
         kind = ModelErrorKind.STREAM_INTERRUPTED if started else ModelErrorKind.RETRYABLE

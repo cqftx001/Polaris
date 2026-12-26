@@ -176,9 +176,7 @@ class Setup:
         return [i.status for i in await self.journal.invocations(run_id, user_id=None)]
 
     async def results(self, run_id: UUID) -> list[str]:
-        messages = (await self.get(run_id)).messages
-        if not any(isinstance(m, ToolMessage) for m in messages):
-            messages = tuple(self.provider.requests[-1].messages)
+        messages = self.provider.requests[-1].messages
         return [m.content for m in messages if isinstance(m, ToolMessage)]
 
     async def sql(self, statement: str, **values: Any) -> Any:
@@ -633,7 +631,7 @@ async def test_what_a_stop_hook_said_is_part_of_the_conversation(setup: Setup) -
     await setup.work(run_id, RunStatus.SUCCEEDED)
     stored = [m.message for m in await sessions.messages(session.id, user_id=ANN, limit=9)]
     assert [m.role for m in stored] == ["user", "assistant", "user", "assistant"]
-    assert stored[:3] == list(setup.provider.requests[1].messages)
+    assert stored[:3] == list(setup.provider.requests[1].messages[1:])
     events = [e.payload for e in await setup.journal.events_after(run_id, user_id=ANN)]
     assert [e.message for e in events if isinstance(e, RunContinued)] == ["Name a source."]
 

@@ -86,7 +86,10 @@ class ModelErrorKind(StrEnum):
     RATE_LIMIT = "rate_limit"  # 429; may carry retry_after
     RETRYABLE = "retryable"  # 5xx, timeouts
     STREAM_INTERRUPTED = "stream_interrupted"  # connection dropped mid-stream
-    FATAL = "fatal"  # bad request, auth: never retried
+    # Never retried:
+    FATAL = "fatal"  # the key, the account or the configuration
+    REJECTED = "rejected"  # the content of this request
+    CONTEXT_TOO_LONG = "context_too_long"
 
 
 class ModelProviderError(Exception):
@@ -99,4 +102,8 @@ class ModelProviderError(Exception):
 
     @property
     def retryable(self) -> bool:
-        return self.kind is not ModelErrorKind.FATAL
+        return self.kind in {
+            ModelErrorKind.RATE_LIMIT,
+            ModelErrorKind.RETRYABLE,
+            ModelErrorKind.STREAM_INTERRUPTED,
+        }

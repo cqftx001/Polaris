@@ -19,10 +19,18 @@ from pydantic import ValidationError
 
 from polaris.core.messages import ToolCall, ToolResult
 from polaris.core.text import storable
-from polaris.tools.registry import SideEffect, Tool, ToolContext, ToolOutput, ToolRegistry
+from polaris.tools.registry import (
+    READ_TOOL,
+    SideEffect,
+    Tool,
+    ToolContext,
+    ToolOutput,
+    ToolRegistry,
+)
 
 logger = logging.getLogger(__name__)
 
+MAX_STORED_CHARS = 1_000_000  # of an output that is too long to show
 _MAX_ERROR_CHARS = 2_000
 _RAW_ARGUMENTS_PREVIEW = 200
 
@@ -117,13 +125,20 @@ class ToolExecutor:
             raise asyncio.CancelledError from failure
         if failure is not None:
             return _failed(tool, call, ctx, failure, timed_out=deadline.expired())
-        return _succeeded(tool, call, ctx, raw)
+        readable = self._registry.get(READ_TOOL) is not None
+        return _succeeded(tool, call, ctx, raw, readable=readable)
 
 
-def _succeeded(tool: Tool[Any], call: ToolCall, ctx: ToolContext, raw: Any) -> ToolResult:
+def _succeeded(
+    tool: Tool[Any], call: ToolCall, ctx: ToolContext, raw: Any, *, readable: bool
+) -> ToolResult:
+    """``readable``: the model has the tool to read the rest of a long output."""
     try:
         output = ToolOutput(raw) if isinstance(raw, str) else raw
-        content, truncated = truncate(storable(output.content), tool.max_output_chars)
+        text = storable(output.content)
+        content, truncated = truncate(
+            text, tool.max_output_chars, _where_the_rest_is(len(text), ctx) if readable else ""
+        )
         return ToolResult(
             call_id=call.id,
             name=call.name,
@@ -131,6 +146,7 @@ def _succeeded(tool: Tool[Any], call: ToolCall, ctx: ToolContext, raw: Any) -> T
             content=content,
             data=storable(output.data),
             truncated=truncated,
+            full_content=text[:MAX_STORED_CHARS] if truncated and readable else None,
         )
     except Exception:
         logger.exception(
@@ -167,11 +183,16 @@ def _failed(
     return _error(call, code, message)
 
 
-def truncate(text: str, limit: int) -> tuple[str, bool]:
+def _where_the_rest_is(size: int, ctx: ToolContext) -> str:
+    kept = f" (only the first {MAX_STORED_CHARS} were kept)" if size > MAX_STORED_CHARS else ""
+    return f'{kept}; to read the rest, call {READ_TOOL} with id "{ctx.invocation_id}"'
+
+
+def truncate(text: str, limit: int, note: str = "") -> tuple[str, bool]:
     """Keep the start and end of ``text`` within ``limit`` characters in total."""
     if len(text) <= limit:
         return text, False
-    marker = f"\n[... truncated, {len(text)} characters in total ...]\n"
+    marker = f"\n[... truncated, {len(text)} characters in total{note} ...]\n"
     keep = limit - len(marker)
     tail = keep // 4  # the start usually matters most, but errors sit at the end
     return text[: keep - tail] + marker + text[len(text) - tail :], True

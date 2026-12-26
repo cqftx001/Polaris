@@ -52,6 +52,15 @@ def test_bad_expiry_times_are_refused(hours: str) -> None:
         load_api_settings({**env, "POLARIS_APPROVAL_HOURS": hours})
 
 
+def test_the_size_of_the_context_is_checked() -> None:
+    env = {"POLARIS_PROVIDER": "qwen", "POLARIS_API_TOKENS": f"me:{GOOD}"}
+    assert load_api_settings(env).context_tokens == 64_000
+    assert load_api_settings({**env, "POLARIS_CONTEXT_TOKENS": "32000"}).context_tokens == 32_000
+    for wrong in ("x", "31999", "1000001", "-1"):
+        with pytest.raises(ValueError, match="POLARIS_CONTEXT_TOKENS"):
+            load_api_settings({**env, "POLARIS_CONTEXT_TOKENS": wrong})
+
+
 def test_an_authenticator_needs_a_token() -> None:
     with pytest.raises(ValueError):
         Authenticator({})

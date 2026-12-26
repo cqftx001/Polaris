@@ -38,9 +38,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from polaris.context.builder import Compacted, RunInput
 from polaris.core._base import DomainModel
 from polaris.core.budget import Budget, BudgetUsage
 from polaris.core.events import (
+    ContextCompacted,
     EventPayload,
     InvocationStatus,
     ModelResponseRecorded,
@@ -51,6 +53,7 @@ from polaris.core.events import (
     RunStatusChanged,
     ToolInvocationUpdated,
 )
+from polaris.core.history import load_input
 from polaris.core.loop import (
     EventSink,
     Progress,
@@ -71,12 +74,14 @@ from polaris.core.messages import (
 from polaris.core.text import storable
 from polaris.db import (
     approvals,
+    compactions,
     messages,
     run_events,
     runs,
     sessions,
     steps,
     tool_invocations,
+    tool_outputs,
 )
 from polaris.observability import tracing
 from polaris.security import permissions
@@ -144,7 +149,6 @@ class RunRecord(DomainModel):
     user_id: str
     parent_ref: str | None
     input_hash: str
-    messages: tuple[Message, ...]
     status: RunStatus
     status_reason: str | None
     version: int  # increases with every change of the run's row
@@ -643,6 +647,8 @@ class Journal:
                     case RunStatusChanged():
                         await _change_status(conn, run_id, status, payload)
                         status = payload.to_status
+                    case ContextCompacted():
+                        raise JournalError("only ``compacted`` can store a compaction")
                     case RunCreated():
                         raise JournalError("runs are created with create_run")
                     case _:
@@ -653,6 +659,21 @@ class Journal:
             await _write_events(conn, run_id, payloads)
         for invocation in tainted_by:
             tracing.tainted(invocation)
+
+    async def _compacted(
+        self, run_id: UUID, event: ContextCompacted, compacted: Compacted, epoch: int
+    ) -> None:
+        async with self.writing(run_id) as conn:
+            status = await _lock_run(conn, run_id, epoch=epoch)
+            if status is not RunStatus.RUNNING:
+                raise JournalError(f"run {run_id} is {status}, so it cannot be compacted")
+            await conn.execute(
+                insert(compactions).values(
+                    run_id=run_id, step_no=event.step_no, state_json=storable(_json(compacted))
+                )
+            )
+            await _update_usage(conn, run_id, event)
+            await _write_events(conn, run_id, [event])
 
     async def request_cancel(self, run_id: UUID, *, user_id: str | None) -> bool:
         """Ask for the run to be cancelled. False if it has already ended.
@@ -697,6 +718,11 @@ class Journal:
     async def get_run(self, run_id: UUID, *, user_id: str | None) -> RunRecord:
         async with self._engine.connect() as conn:
             return await _load_run(conn, run_id, user_id)
+
+    async def run_input(self, run_id: UUID) -> RunInput:
+        """What to start or continue the run with. For the worker, not for users."""
+        async with self._engine.connect() as conn:
+            return await load_input(conn, run_id)
 
     async def runs_with_status(self, status: RunStatus) -> list[RunRecord]:
         """Runs of all users, oldest first. For the worker, not for users (§14.2)."""
@@ -895,11 +921,14 @@ class _Sink:
             self._run_id, call, running, waiting, self._registry, self._epoch
         )
 
+    async def compacted(self, event: ContextCompacted, compacted: Compacted) -> None:
+        await self._journal._compacted(self._run_id, event, compacted, self._epoch)
+
 
 async def insert_run(
     conn: AsyncConnection,
     run_id: UUID,
-    stored_input: Any,
+    stored_input: Any | None,
     input_hash: str,
     *,
     user_id: str,
@@ -944,9 +973,12 @@ def _renamed(row: RowMapping, **names: str) -> dict[str, Any]:
 
 
 def _run_record(row: RowMapping) -> RunRecord:
-    return RunRecord.model_validate(
-        _renamed(row, input_json="messages", budget_json="budget", usage_json="usage")
-    )
+    # What the run starts with is not part of it: see ``run_input``.
+    known = {name: value for name, value in row.items() if not name.startswith("input_")}
+    known["input_hash"] = row["input_hash"]
+    known["budget"] = known.pop("budget_json")
+    known["usage"] = known.pop("usage_json")
+    return RunRecord.model_validate(known)
 
 
 def _visible(run_id: UUID, user_id: str | None) -> ColumnElement[bool]:
@@ -1232,10 +1264,11 @@ async def _add_to_session(conn: AsyncConnection, run_id: UUID, change: RunStatus
     except ValueError:  # stored data that cannot be read must not keep the run from ending
         logger.exception("run %s: its messages are not added to the session", run_id)
         produced = []
-    last = produced[-1] if produced else None
+    last = produced[-1][0] if produced else None
     if not isinstance(last, AssistantMessage) or last.tool_calls:
         reason = change.reason or change.to_status.value
-        produced.append(AssistantMessage(content=f"[No answer. The run ended early: {reason}]"))
+        note = AssistantMessage(content=f"[No answer. The run ended early: {reason}]")
+        produced.append((note, None))
     await conn.execute(
         insert(messages),
         [
@@ -1244,8 +1277,9 @@ async def _add_to_session(conn: AsyncConnection, run_id: UUID, change: RunStatus
                 "run_id": run_id,
                 "role": message.role,
                 "content_json": storable(_json(message)),
+                "step_no": step_no,
             }
-            for message in produced
+            for message, step_no in produced
         ],
     )
     await conn.execute(
@@ -1253,8 +1287,10 @@ async def _add_to_session(conn: AsyncConnection, run_id: UUID, change: RunStatus
     )
 
 
-async def _produced_messages(conn: AsyncConnection, run_id: UUID) -> list[Message]:
-    """The messages the run added to its input, as the agent loop had them."""
+async def _produced_messages(
+    conn: AsyncConnection, run_id: UUID
+) -> list[tuple[Message, int | None]]:
+    """The messages the run added to its input, as the agent loop had them, with their steps."""
     query = select(steps.c.step_no, steps.c.model_response_json, steps.c.continue_message).where(
         steps.c.run_id == run_id
     )
@@ -1264,16 +1300,15 @@ async def _produced_messages(conn: AsyncConnection, run_id: UUID) -> list[Messag
     results: dict[int, list[ToolResult]] = {}
     for step_no, result in await conn.execute(answers.order_by(calls.step_no, calls.call_index)):
         results.setdefault(step_no, []).append(ToolResult.model_validate(result))
-    produced: list[Message] = []
+    produced: list[tuple[Message, int | None]] = []
     for step_no, stored, continued in responses:
         response = ModelResponseRecorded.model_validate(stored)
         if response.content or response.tool_calls:
-            produced.append(
-                AssistantMessage(content=response.content, tool_calls=response.tool_calls)
-            )
-        produced.extend(result.to_message() for result in results.get(step_no, []))
+            message = AssistantMessage(content=response.content, tool_calls=response.tool_calls)
+            produced.append((message, step_no))
+        produced.extend((result.to_message(), step_no) for result in results.get(step_no, []))
         if continued is not None:
-            produced.append(continue_message(continued))
+            produced.append((continue_message(continued), step_no))
     return produced
 
 
@@ -1300,8 +1335,9 @@ async def _update_invocation(
         values["started_at"] = func.now()
     elif payload.status is not InvocationStatus.AWAITING_APPROVAL:
         values["finished_at"] = func.now()
-    if payload.result is not None:
-        values["result_json"] = _json(payload.result)
+    result = payload.result
+    if result is not None:
+        values["result_json"] = _json(result)
     updated = await conn.execute(
         update(tool_invocations)
         .where(
@@ -1319,4 +1355,7 @@ async def _update_invocation(
         raise JournalError(
             f"invocation {payload.invocation_id} is missing or cannot become {payload.status}"
         )
+    if result is not None and result.full_content is not None:
+        full = {"invocation_id": payload.invocation_id, "content": result.full_content}
+        await conn.execute(insert(tool_outputs).values(full))
     return bool(attempts)

@@ -113,6 +113,18 @@ may be what caused the call. An approval counts for one call with exactly the ar
 Without an answer within `POLARIS_APPROVAL_HOURS` (24 by default) the call is denied and the
 run goes on.
 
+## Long conversations
+
+A request to the model has at most `POLARIS_CONTEXT_TOKENS` tokens (64,000 by default, an
+estimate). From 70 % of that on, Polaris first replaces large results of older tool calls by a
+note. If that is not enough, the model writes a summary of the oldest part, which counts towards
+the budget of the run. Nothing is deleted: the history of the session stays complete, and the
+model can read a result again with the `read_tool_result` tool. A run whose latest messages alone
+are too large fails with `context_overflow`.
+
+If the provider rejects a request because of its content, the run fails with
+`model_error:rejected`, and later questions of the session go out without its messages.
+
 ## Logs and traces
 
 The server logs to stderr, one JSON object per line. Lines about a run have its `run_id`, and

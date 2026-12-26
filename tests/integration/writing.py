@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from polaris.core.events import EventPayload, InvocationStatus, ToolInvocationUpdated
+from polaris.context.builder import Compacted
+from polaris.core.events import (
+    ContextCompacted,
+    EventPayload,
+    InvocationStatus,
+    ToolInvocationUpdated,
+)
 from polaris.core.journal import Journal, JournalError
 from polaris.core.loop import Start
 from polaris.core.messages import ToolCall
@@ -49,6 +55,10 @@ class Writer:
             else:
                 batch.append(payload)
         await self._write(batch)
+
+    async def compacted(self, event: ContextCompacted, compacted: Compacted) -> None:
+        sink = self._journal.sink(self._run_id, self._tools, epoch=self._epoch)
+        await sink.compacted(event, compacted)
 
     async def _write(self, batch: list[EventPayload]) -> None:
         await self._journal.sink(self._run_id, self._tools, epoch=self._epoch)(*batch)

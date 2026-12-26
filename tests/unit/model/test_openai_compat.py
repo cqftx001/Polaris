@@ -204,13 +204,33 @@ async def test_429_with_http_date_retry_after_falls_back_to_backoff() -> None:
     [
         (500, ModelErrorKind.RETRYABLE),
         (503, ModelErrorKind.RETRYABLE),
-        (400, ModelErrorKind.FATAL),
+        (400, ModelErrorKind.REJECTED),
+        (413, ModelErrorKind.REJECTED),
+        (422, ModelErrorKind.REJECTED),
         (401, ModelErrorKind.FATAL),
+        (402, ModelErrorKind.FATAL),
+        (403, ModelErrorKind.FATAL),
+        (404, ModelErrorKind.FATAL),
     ],
 )
 async def test_status_codes_are_classified(status: int, kind: ModelErrorKind) -> None:
     err = await _error_kind(lambda r: httpx2.Response(status, json={"error": {"message": "x"}}))
     assert err.kind is kind
+
+
+@pytest.mark.parametrize(
+    ("code", "message", "kind"),
+    [
+        ("invalid_parameter_error", "Range of input length should be [1, 9]", "context_too_long"),
+        ("context_length_exceeded", "x", "context_too_long"),
+        ("Arrearage", "Access denied", "fatal"),  # no message of the user is to blame
+        ("data_inspection_failed", "Input data may be inappropriate", "rejected"),
+    ],
+)
+async def test_errors_with_status_400_are_told_apart(code: str, message: str, kind: str) -> None:
+    body = {"error": {"code": code, "message": message}}
+    err = await _error_kind(lambda r: httpx2.Response(400, json=body))
+    assert err.kind == kind
 
 
 async def test_timeout_before_any_output_is_retryable() -> None:
