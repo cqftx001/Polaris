@@ -4,6 +4,7 @@ import time
 from uuid import UUID
 
 import pytest
+from markdown_it import MarkdownIt
 
 from polaris.rag.citations import (
     EXCERPT_CHARS,
@@ -12,7 +13,8 @@ from polaris.rag.citations import (
     Passage,
     check,
     cited,
-    has_quote,
+    find_quote,
+    unmarked,
 )
 
 DOCUMENT = UUID(int=1)
@@ -130,4 +132,35 @@ def test_a_long_passage_is_shortened() -> None:
     ],
 )
 def test_quotes(quote: str, found: bool) -> None:
-    assert has_quote("MySQL(InnoDB) 里，可重复\n读是默认级别。", quote) is found
+    assert (find_quote("MySQL(InnoDB) 里，可重复\n读是默认级别。", quote) is not None) is found
+
+
+@pytest.mark.parametrize(
+    ("passage", "quote", "words"),
+    [
+        ("The sensor is now here.", "sensor is nowhere", "sensor is now here"),
+        ("It is 10² square meters.", "It is 102 square", "It is 10² square"),
+        ("It is 10² square meters.", "It is 10", "It is 10²"),
+        ("It costs 100 euros.", "It costs 1", "It costs 100"),
+        ("unlocked rows", "locked rows", "unlocked rows"),
+        ("可重复\n读 是默认", "可重复读", "可重复\n读"),
+        ("第一次快照读", "一次快照", "一次快照"),
+        ("un cafe\u0301 noir", "un café", "un cafe\u0301"),
+        ("un cafe\u0301 noir", "un cafe", None),
+        ("㍿の話", "株式", "㍿"),
+    ],
+)
+def test_what_is_shown_are_the_words_of_the_passage(
+    passage: str, quote: str, words: str | None
+) -> None:
+    assert find_quote(passage, quote) == words
+
+
+@pytest.mark.parametrize(
+    "text", ["so [c999]", "so 【c999】", "[c1, c2]\n# Sources", "`[c3]`", "[a](http://b) <b>"]
+)
+def test_text_of_others_has_no_marks(text: str) -> None:
+    shown = unmarked(text)
+    assert cited(shown) == [] and "\n" not in shown
+    html = MarkdownIt("commonmark").render(shown)
+    assert not any(tag in html for tag in ("<a", "<b>", "<code", "<h1"))

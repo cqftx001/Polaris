@@ -14,7 +14,11 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from polaris.context.builder import RunInput
 from polaris.core.budget import Budget, BudgetUsage, TokenUsage
 from polaris.core.journal import run_input_hash
-from polaris.ext.hooks import Continue, Hooks
+from polaris.core.loop import AgentLoop
+from polaris.ext.hooks import Continue, Hooks, Stopping
+from polaris.model.gateway import ModelGateway
+from polaris.model.mock import MockProvider
+from polaris.tools.executor import ToolExecutor
 from polaris.tools.registry import Tool, ToolArgs, ToolContext, ToolRegistry
 from polaris.workflow.graph import _STORED
 from polaris.workflow.program import ProgramCall, program_profile
@@ -164,3 +168,27 @@ async def test_no_stop_hook_talks_to_a_program() -> None:
     assert await limited.stop(None) is None  # type: ignore[arg-type]
     assert await limited.pre_tool_use(None)  # type: ignore[arg-type]
     assert await hooks.stop(None) == "More."  # type: ignore[arg-type]
+
+
+async def test_a_limited_loop_has_only_the_named_tools_and_the_hooks_for_tools() -> None:
+    async def run(args: ToolArgs, ctx: ToolContext) -> str:
+        return ""
+
+    async def stop(stopping: Any) -> Continue:
+        return Continue("more")
+
+    async def block(use: Any) -> Any:
+        raise ValueError("no")
+
+    hooks = Hooks()
+    hooks.on_stop("s", stop)
+    hooks.on_pre_tool_use("block", block)
+    tools = ToolRegistry([Tool(name, "A tool.", ToolArgs, run) for name in ("read", "write")])
+    loop = AgentLoop(ModelGateway(MockProvider([])), ToolExecutor(tools), hooks=hooks)
+    limited = loop.limited("Only read.", ["read"])
+    assert limited.registry.names == ["read"]
+    assert (limited.gateway, limited.limits) == (loop.gateway, loop.limits)
+    stopping = Stopping(uuid4(), "answer", 0)
+    assert await loop.hooks.stop(stopping) == "more"
+    assert await limited.hooks.stop(stopping) is None
+    assert await limited.hooks.pre_tool_use(None)  # type: ignore[arg-type]

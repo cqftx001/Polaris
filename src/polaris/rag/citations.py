@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import ColumnElement, and_, cast, func, or_, select
+from sqlalchemy import ColumnElement, and_, cast, func, or_, select, true
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -41,6 +41,9 @@ EXCERPT_CHARS = 200
 # than any id has; a longer number is no mark.
 _NUMBER = r"[cC][0-9]{1,30}"
 _MARK = re.compile(rf"[\[【]\s*({_NUMBER}(?:[\s,，、;；]+{_NUMBER})*)\s*[\]】]")
+
+# Two characters that belong to the same number or word. Chinese has no such words.
+_WITHIN = re.compile(r"[^\W_\u2e80-\uffff]{2}")
 
 _SHOWS = "$.data.chunks[*].chunk_id ? (@ == $ids[*])"
 
@@ -119,18 +122,46 @@ def check(text: str, shown: Mapping[int, Passage | None]) -> list[Citation]:
     return found
 
 
-def has_quote(passage: str, quote: str) -> bool:
-    """Is the quote in the passage, word by word? For T4.3.
+def find_quote(passage: str, quote: str) -> str | None:
+    """The words of the passage that the quote stands for, or None if they are not in it.
 
-    Full-width and half-width characters count as the same, and white space does not count:
-    a PDF breaks lines anywhere, also within Chinese sentences.
+    Full-width and half-width characters count as the same, and white space does not count: a
+    PDF breaks lines anywhere, also within Chinese sentences. As this makes "10²" and "102", or
+    "now here" and "nowhere" the same, show what this returns, and not the quote. It never
+    begins or ends within a number or a Latin word.
     """
-    wanted = _normalized(quote)
-    return bool(wanted) and wanted in _normalized(passage)
+    wanted = "".join(piece for piece, _, _ in _pieces(quote))
+    pieces = _pieces(passage)
+    at = "".join(piece for piece, _, _ in pieces).find(wanted) if wanted else -1
+    if at < 0:
+        return None
+    places = [(start, end) for piece, start, end in pieces for _ in piece]
+    start, end = places[at][0], places[at + len(wanted) - 1][1]
+    while start and _WITHIN.fullmatch(passage[start - 1 : start + 1]):
+        start -= 1
+    while _WITHIN.fullmatch(passage[end - 1 : end + 1]):
+        end += 1
+    return passage[start:end]
 
 
-def _normalized(text: str) -> str:
-    return "".join(unicodedata.normalize("NFKC", text).split())
+def _pieces(text: str) -> list[tuple[str, int, int]]:
+    """The characters as they are compared, each with its place in the text."""
+    pieces = []
+    start = 0
+    for end in range(1, len(text) + 1):
+        if end < len(text) and unicodedata.combining(text[end]):
+            continue  # an accent belongs to the letter before it
+        if piece := "".join(unicodedata.normalize("NFKC", text[start:end]).split()):
+            pieces.append((piece, start, end))
+        start = end
+    return pieces
+
+
+def unmarked(text: str) -> str:
+    """The text as Markdown that shows it as it is, on one line. Nothing in it is a mark."""
+    line = " ".join(text.split())
+    line = _MARK.sub(lambda mark: mark[0].replace("【", "[").replace("】", "]"), line)
+    return re.sub(r"([\\`*_\[\]<~|#])", r"\\\1", line)
 
 
 def _excerpt(text: str) -> str:
@@ -204,8 +235,27 @@ class Citations:
             for message_id, text in texts
         ]
 
+    async def of_run(self, run_id: UUID, ids: Iterable[int]) -> dict[int, Passage | None]:
+        """Those of the passages that this very run was shown, by chunk id. For subtasks, which
+        have no conversation. Whose run it is, the caller has to know."""
+        found = await self._shown(ids, runs.c.id == run_id, None)
+        return {id_: passage for id_, (_, passage) in found.items()}
+
+    async def has_searched(self, run_id: UUID) -> bool:
+        """Has this run searched at least once with everything that a search uses? Otherwise it
+        says nothing about the documents that it has found nothing."""
+        call = tool_invocations.c
+        query = select(call.id).where(
+            call.run_id == run_id,
+            call.tool_name == SEARCH_TOOL,
+            call.status == InvocationStatus.SUCCEEDED,
+            call.result_json["data"]["complete"].as_boolean(),
+        )
+        async with self._engine.connect() as conn:
+            return (await conn.execute(query.limit(1))).first() is not None
+
     async def _shown(
-        self, ids: Iterable[int], where: ColumnElement[bool], user_id: str
+        self, ids: Iterable[int], where: ColumnElement[bool], user_id: str | None
     ) -> dict[int, tuple[int, Passage | None]]:
         """By chunk id: the question of the run that was the first to see it, and the passage."""
         wanted = set(ids)
@@ -215,7 +265,7 @@ class Citations:
             .join_from(tool_invocations, runs, runs.c.id == call.run_id)
             .where(
                 where,
-                runs.c.user_id == user_id,
+                true() if user_id is None else runs.c.user_id == user_id,
                 call.tool_name == SEARCH_TOOL,
                 call.status == InvocationStatus.SUCCEEDED,
                 # One condition, so that a stored result is read once and not once per id.

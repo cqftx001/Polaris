@@ -15,7 +15,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from enum import StrEnum
@@ -329,6 +329,20 @@ class AgentLoop:
             hooks=hooks or self._hooks,
             limits=self._limits,
             layers=replace(self._layers, skills=skills or self._layers.skills),
+            clock=self._clock,
+        )
+
+    def limited(self, rules: str, tools: Iterable[str]) -> AgentLoop:
+        """The same model, prices and limits for a run of a workflow, but with other rules and
+        only these tools. Hooks for conversations do not apply to it."""
+        return AgentLoop(
+            self._gateway,
+            ToolExecutor(self.registry.subset(tools)),
+            pricing=self._pricing,
+            repeats=self._repeats,
+            hooks=self._hooks.for_tools(),
+            limits=self._limits,
+            layers=Layers(rules=rules),
             clock=self._clock,
         )
 
