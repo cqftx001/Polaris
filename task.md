@@ -27,7 +27,7 @@
 | T2.6 | Docker 沙箱 `run_python` | ⬜ | |
 | T2.7 | `save_note` + 带引用讲解 + E1 数据集 | ⬜ | |
 | T2.8 | Ollama provider | ⬜ | |
-| T2.9 | study MCP server（在 T2.5 之后做） | 👀 | claude/project-thread-pnkg1o |
+| T2.9 | study MCP server（在 T2.5 之后做） | ✅ | claude/project-thread-pnkg1o / #18 |
 | T3.1 | 记忆表与 Repository | ⬜ | |
 | T3.2 | PreCompact 归档 + 每日汇总 | ⬜ | |
 | T3.3 | 事实提炼 | ⬜ | |
@@ -716,7 +716,7 @@
 - server 自己崩溃后，它留下的、不理会 stdin 关闭的后台进程不会被清理。
 - 用 kill -9 杀掉 Polaris 时来不及清理，正常的 server 会因为 stdin 关闭而自己退出。
 
-## T2.9 study MCP server 👀
+## T2.9 study MCP server ✅
 
 **步骤**
 1. `servers/study_mcp`：独立的 uv 项目，自己的依赖和锁文件，不 import `polaris`，反过来也一样（测试会检查）。
