@@ -156,3 +156,25 @@ def test_config() -> None:
     other = load_embedding_config({**keys, "POLARIS_EMBEDDING_MODEL": "m"})
     assert other
     assert other.model == "m"
+    with pytest.raises(ValueError, match="POLARIS_EMBEDDING_PROVIDER"):
+        load_embedding_config({**keys, "POLARIS_EMBEDDING_PROVIDER": "openai"})
+
+
+def test_embeddings_from_ollama_need_no_key_and_ignore_the_others() -> None:
+    env = {"POLARIS_EMBEDDING_PROVIDER": "ollama", "DASHSCOPE_API_KEY": "tell-nobody"}
+    config = load_embedding_config(env)
+    assert config
+    assert (config.name, config.base_url) == ("ollama", "http://127.0.0.1:11434")
+    assert (config.model, config.api_key) == ("qwen3-embedding:8b", "")
+
+
+async def test_queries_and_documents_are_told_apart() -> None:
+    class Instructed(MockEmbedder):
+        query_prefix = "Query:"
+        max_texts = 2
+
+    mock = Instructed()
+    gateway = EmbeddingGateway(mock)
+    assert await gateway.embed_query("a") == mock.vector("Query:a")
+    await gateway.embed(["a", "b", "c"], [1] * 3)
+    assert mock.requests == [["Query:a"], ["a", "b"], ["c"]]

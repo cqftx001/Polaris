@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from typing import Any
 
 import httpx2
@@ -42,7 +43,14 @@ from tests.unit.model.sse import (
 )
 
 CONFIG = ProviderConfig(name="test", base_url="http://llm.test/v1", api_key="sk-test", model="m-1")
+OLLAMA = load_provider_config("ollama", {"POLARIS_OLLAMA_MODEL": "m-1"})
 REQ = ModelRequest(messages=[UserMessage(content="讲讲 B+ 树")])
+
+
+@pytest.fixture(autouse=True, params=[CONFIG, OLLAMA], ids=["hosted", "ollama"])
+def _each_provider(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """All of them keep the same contract."""
+    monkeypatch.setattr(sys.modules[__name__], "CONFIG", request.param)
 
 
 def provider(handler: Handler) -> OpenAICompatProvider:
@@ -316,6 +324,15 @@ def test_load_provider_config() -> None:
     )
     assert qwen.model == "q"
 
+    assert (OLLAMA.name, OLLAMA.base_url) == ("ollama", "http://127.0.0.1:11434/v1")
+    env = {"POLARIS_OLLAMA_MODEL": "m", "POLARIS_OLLAMA_URL": "http://box:1/"}
+    assert load_provider_config("ollama", env).base_url == "http://box:1/v1"
+    for url in ("box:11434", "http://box:11434/v1"):
+        with pytest.raises(ValueError, match="POLARIS_OLLAMA_URL"):
+            load_provider_config("ollama", {**env, "POLARIS_OLLAMA_URL": url})
+    with pytest.raises(ValueError, match="POLARIS_OLLAMA_MODEL"):
+        load_provider_config("ollama", {})
+
     with pytest.raises(ValueError, match="DASHSCOPE_BASE_URL"):
         load_provider_config("qwen", {"DASHSCOPE_API_KEY": "k", "POLARIS_QWEN_MODEL": "q"})
     with pytest.raises(ValueError, match="POLARIS_DEEPSEEK_MODEL"):
@@ -342,3 +359,12 @@ async def test_closing_the_provider_closes_its_http_client() -> None:
     client = client_for(lambda request: httpx2.Response(200))
     await OpenAICompatProvider(CONFIG, http_client=client).aclose()
     assert client.is_closed
+
+
+async def test_the_thoughts_of_a_model_are_left_out() -> None:
+    """As Ollama 0.40 and DashScope send them."""
+    thought = chunk(content="")
+    thought["choices"][0]["delta"] |= {"reasoning": "Okay", "reasoning_content": "Okay"}
+    chunks = [thought, chunk(content="Yes"), chunk(finish_reason="stop"), usage_chunk(11, 3)]
+    events = await drain(provider(lambda request: sse_response(chunks)))
+    assert events == [TextDelta("Yes"), Usage(11, 3), Finish("stop")]

@@ -29,7 +29,6 @@ from sqlalchemy import cast, func, literal, select
 from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from polaris.context.tokens import estimate_tokens
 from polaris.core.text import storable
 from polaris.db import chunks, documents
 from polaris.model.embedding import EmbeddingGateway
@@ -46,7 +45,6 @@ MAX_RESULTS = 20
 CANDIDATES = 20  # of each search
 EXACT_LIMIT = 5000
 _EF_SEARCH = "100"  # how thoroughly the index searches; pgvector's default is 40
-_EMBEDDING_TIMEOUT_S = 5.0  # with retries. Someone is waiting for the answer.
 
 
 class SearchMode(StrEnum):
@@ -87,11 +85,13 @@ class Retriever:
         embeddings: EmbeddingGateway | None,
         *,
         exact_limit: int = EXACT_LIMIT,
-        embedding_timeout_s: float = _EMBEDDING_TIMEOUT_S,
+        embedding_timeout_s: float | None = None,
     ):
         self._engine = engine
         self._embeddings = embeddings
         self._exact_limit = exact_limit
+        if embedding_timeout_s is None and embeddings:
+            embedding_timeout_s = embeddings.query_timeout_s
         self._embedding_timeout_s = embedding_timeout_s
 
     async def search(
@@ -147,13 +147,12 @@ class Retriever:
             raise VectorSearchUnavailable
         try:
             async with asyncio.timeout(self._embedding_timeout_s):
-                [vector] = await self._embeddings.embed([query], [estimate_tokens(query)])
+                return await self._embeddings.embed_query(query)
         except (ModelProviderError, TimeoutError) as error:
             # Only the kind: the text of the error may repeat the query.
             kind = error.kind if isinstance(error, ModelProviderError) else "TimeoutError"
             logger.warning("no vector for a search: %s", kind)
             raise VectorSearchUnavailable from error
-        return vector
 
     async def _by_word(self, conn: AsyncConnection, user_id: str, words: list[str]) -> list[Any]:
         query = cast(tsquery(words), TSQUERY)

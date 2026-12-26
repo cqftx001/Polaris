@@ -1,4 +1,4 @@
-"""Provider for OpenAI-compatible chat completion APIs (Qwen via DashScope, DeepSeek).
+"""Provider for OpenAI-compatible chat completion APIs (Qwen via DashScope, DeepSeek, Ollama).
 
 Responsibilities: translate domain messages to the wire format, stream the
 response, assemble tool-call fragments, report usage, and classify failures
@@ -40,6 +40,8 @@ from polaris.model.types import (
 
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"  # api-docs.deepseek.com, checked 2026-12-24
 
+OLLAMA_URL = "http://127.0.0.1:11434"
+
 
 @dataclass(frozen=True)
 class ProviderConfig:
@@ -48,6 +50,13 @@ class ProviderConfig:
     api_key: str = field(repr=False)
     model: str
     timeout_s: float = 60.0
+
+
+def ollama_url(env: Mapping[str, str]) -> str:
+    url = (env.get("POLARIS_OLLAMA_URL") or OLLAMA_URL).rstrip("/")
+    if not url.startswith(("http://", "https://")) or url.endswith("/v1"):
+        raise ValueError(f"POLARIS_OLLAMA_URL must look like {OLLAMA_URL}")
+    return url
 
 
 def load_provider_config(name: str, env: Mapping[str, str] | None = None) -> ProviderConfig:
@@ -78,6 +87,14 @@ def load_provider_config(name: str, env: Mapping[str, str] | None = None) -> Pro
             base_url=source.get("DEEPSEEK_BASE_URL", DEEPSEEK_BASE_URL),
             api_key=need("DEEPSEEK_API_KEY"),
             model=need("POLARIS_DEEPSEEK_MODEL"),
+        )
+    if name == "ollama":
+        return ProviderConfig(
+            name="ollama",
+            base_url=f"{ollama_url(source)}/v1",
+            api_key="ollama",  # the SDK wants one, Ollama ignores it
+            model=need("POLARIS_OLLAMA_MODEL"),
+            timeout_s=300.0,  # until the first token: loading the model, reading the prompt
         )
     raise ValueError(f"unknown provider {name!r}")
 

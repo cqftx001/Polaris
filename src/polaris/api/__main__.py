@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import sys
 
 from polaris.api.app import Server, create_app
@@ -15,17 +16,20 @@ from polaris.model.embedding import (
     load_embedding_config,
 )
 from polaris.model.gateway import ModelGateway
+from polaris.model.ollama import OllamaEmbedder, ollama_client, ollama_problem
 from polaris.model.openai_compat import OpenAICompatProvider, load_provider_config
 from polaris.observability import export, logs
 from polaris.tools.executor import ToolExecutor
 from polaris.tools.registry import ToolRegistry
 from polaris.tools.sandbox import Sandbox
 
+logger = logging.getLogger(__name__)
+
 
 def main() -> int:
     try:
         settings = load_api_settings()
-        provider = OpenAICompatProvider(load_provider_config(settings.provider))
+        provider_config = load_provider_config(settings.provider)
         embedding_config = load_embedding_config()
         log_settings = load_log_settings()
         export_traces = export.configured()
@@ -38,11 +42,25 @@ def main() -> int:
     except ValueError as error:
         print(f"polaris: {error}", file=sys.stderr)
         return 2
+    for config in (provider_config, embedding_config):
+        if config and config.name == "ollama":
+            url = config.base_url.removesuffix("/v1")
+            if problem := ollama_problem(url, config.model):
+                logger.warning(problem)  # start all the same
     stop_export = export.start() if export_traces else None
 
-    embedder = cache = embeddings = None
+    local = provider_config.name == "ollama"
+    provider = OpenAICompatProvider(
+        provider_config,
+        http_client=ollama_client(provider_config.timeout_s) if local else None,
+    )
+    embedder: OllamaEmbedder | OpenAICompatEmbedder | None = None
+    cache = embeddings = None
     if embedding_config:
-        embedder = OpenAICompatEmbedder(embedding_config)
+        if embedding_config.name == "ollama":
+            embedder = OllamaEmbedder(embedding_config)
+        else:
+            embedder = OpenAICompatEmbedder(embedding_config)
         cache = connect_cache(load_settings().redis_url)
         embeddings = EmbeddingGateway(embedder, cache)
 
