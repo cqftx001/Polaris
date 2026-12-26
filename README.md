@@ -166,9 +166,10 @@ Before you add a server, keep in mind:
 
 - It runs as you, so it can read your files. It does not get Polaris's keys or its database
   address, only `PATH`, `HOME` and the like, and what `env` names. Only add servers you trust.
-- `mcp-server-fetch` is configured already, but it is only started once `config/mcp_tools.lock`
-  has its tools: run `make mcp-lock`, which downloads it. It can also open addresses inside your own
-  network, such as a router's page. So it asks before each call, unless you set a rule.
+- `mcp-server-fetch` is configured already; `uvx` downloads it at the first start. It refuses
+  addresses inside your own network, and pages that `robots.txt` closes to programs. An address can
+  still carry data out, so it asks before each call, unless you set a rule. Behind a proxy, add
+  `env = ["HTTPS_PROXY"]`: a server does not see that variable otherwise.
 - What a server prints to stderr is only shown by `make mcp-lock`.
 
 ## Permissions

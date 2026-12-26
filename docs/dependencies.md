@@ -53,7 +53,7 @@ Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.
 - From the source (T2.5): `stdio_client` closes stdin, waits 2 s, then stops the process group (SIGTERM, 2 s, SIGKILL). It is shielded against anyio's cancellation but not against `task.cancel()`, so `ext/mcp_host` ends a connection with a `CancelScope`. If the server itself has died, its own children are not stopped, but their stdin is closed.
 - `ClientSession` tells nobody that the connection has ended unless a request is waiting; `ext/mcp_host/connection.py` watches the read stream. A crash before and after the server acted raises the same `ConnectionClosedError`.
 - `stdio_client` has no limit for the length of a line, and a line nested deeper than about 200 levels is dropped, so the request gets no answer.
-- mcp-server-fetch 2026.12.25 (MIT; the current version on PyPI on 2026-12-26) runs through `uvx`, in an environment of its own.
+- mcp-server-fetch 2026.12.18 (MIT; 2026.12.25 was the newest on PyPI on 2026-12-26, but only hours old) runs through `uvx`, in an environment of its own.
 
 **pgvector 0.8.7**
 - `CREATE EXTENSION vector`; column `vector(1024)`; `CREATE INDEX ... USING hnsw (e vector_cosine_ops)`; cosine distance operator `<=>`.

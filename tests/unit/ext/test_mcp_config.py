@@ -73,6 +73,14 @@ def test_the_shipped_configuration() -> None:
     assert any("==" in arg for arg in fetch.args)  # one exact version
 
 
+def test_the_shipped_lock_file_has_the_tools_of_the_shipped_configuration() -> None:
+    servers = load_config(ROOT / "config/mcp_servers.toml")
+    locked = load_lock(ROOT / "config/mcp_tools.lock")
+    assert {name: set(server.tools) for name, server in servers.items()} == {
+        name: set(tools) for name, tools in locked.items()
+    }
+
+
 def test_the_lock_file_has_a_stable_text(tmp_path: Path) -> None:
     one, two = tool(), tool({"type": "object", "properties": {"b": {}, "a": {}}})
     text = dump_lock({"b": {"y": one, "x": two}, "a": {}})
