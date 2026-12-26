@@ -1,0 +1,31 @@
+{
+  "started": "2026-12-26T06:01:19+00:00",
+  "git_sha": "efba9ebcb1f20c7d58afd9d07a0f9d8a7722d143",
+  "git_changes": false,
+  "uv_lock_sha256": "0b1f17963b7605cff424a30b3a413d35b924fd0a2ba3d83c69dbd90ea773fe9a",
+  "dataset": {
+    "version": "e1-v1",
+    "corpus": "https://github.com/cqftx001/interview.md",
+    "corpus_folder": "notes",
+    "corpus_commit": "9596febc2a55b3ba1e6c28ade25fadb0f8e718f5",
+    "questions_sha256": "47bf604a658b128981d551638aa1e5689d832da13c8b7fa6c418d648b2fc91ab",
+    "corpus_sha256": "bf7da7ba403b06c352f84eda2e013150744a463412cb79b7344d1b9aef8ed56e"
+  },
+  "prompts_sha256": {
+    "answer": "15d04ed0e03bd7357327e685e121a1562d58525130cdc171edd32ba62e368514",
+    "judge": "6ddf3f0f85feb33ef00fc409e0212bdfcef8765562932f1287fe96b61c4071da"
+  },
+  "search": {
+    "chunk_chars": 1000,
+    "overlap_chars": 120,
+    "candidates": 20,
+    "rrf_k": 60,
+    "passages_in_prompt": 5
+  },
+  "temperature": 0,
+  "models": {
+    "embedding": "ollama/qwen3-embedding:8b@1024",
+    "answer": "kimi-k3.1-pro",
+    "judge": "qwen4-max"
+  }
+}
