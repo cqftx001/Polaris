@@ -279,7 +279,10 @@ async def test_a_server_without_locked_tools_is_not_started(setup: Setup) -> Non
 async def test_servers_that_do_not_start_stop_nothing(
     setup: Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await setup.lock(server("good") + server("late"))
+    await setup.lock(server("good") + hostile("harmless"))
+    path = setup.path / "mcp_tools.lock"
+    locked = load_lock(path)
+    path.write_text(dump_lock({**locked, "missing": locked["bad"]}))
     missing = '\n[servers.missing]\ncommand = "/no/such/program"\n'
     silent = hostile("silent")
     setup.config.write_text(server("good") + missing + silent)
@@ -295,11 +298,12 @@ async def test_servers_that_do_not_start_stop_nothing(
 
 
 async def test_a_cancelled_start_leaves_no_process(setup: Setup) -> None:
-    await setup.lock(server())
+    await setup.lock(server() + hostile("harmless"))
     setup.config.write_text(server() + hostile("silent"))
+    already = len(setup.pids)
     running = load_host(setup.config)
     starting = asyncio.create_task(running.start())
-    await until(lambda: len(setup.pids) >= 3)
+    await until(lambda: len(setup.pids) == already + 2)
     starting.cancel()
     await asyncio.wait({starting})
     await running.stop()
