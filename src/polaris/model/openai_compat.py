@@ -54,7 +54,12 @@ class ProviderConfig:
 
 def ollama_url(env: Mapping[str, str]) -> str:
     url = (env.get("POLARIS_OLLAMA_URL") or OLLAMA_URL).rstrip("/")
-    if not url.startswith(("http://", "https://")) or url.endswith("/v1"):
+    try:
+        parts = httpx2.URL(url)
+        valid = parts.scheme in {"http", "https"} and bool(parts.host) and parts.path == "/"
+    except httpx2.InvalidURL:
+        valid = False
+    if not valid or parts.userinfo:  # a password would get into the log
         raise ValueError(f"POLARIS_OLLAMA_URL must look like {OLLAMA_URL}")
     return url
 

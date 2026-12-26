@@ -56,7 +56,7 @@ class OllamaEmbedder:
         self.name = config.name
         # Not only the name of the model: a service may offer the same one, but not quantized.
         self.model = f"ollama/{config.model}"
-        self.query_prefix = _QWEN3_QUERY if config.model.startswith("qwen3-embedding") else ""
+        self.query_prefix = _QWEN3_QUERY if "qwen3-embedding" in config.model.lower() else ""
         self._config = config
         self._client = http_client or ollama_client(config.timeout_s)
 

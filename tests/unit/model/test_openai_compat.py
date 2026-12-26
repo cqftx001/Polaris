@@ -327,9 +327,18 @@ def test_load_provider_config() -> None:
     assert (OLLAMA.name, OLLAMA.base_url) == ("ollama", "http://127.0.0.1:11434/v1")
     env = {"POLARIS_OLLAMA_MODEL": "m", "POLARIS_OLLAMA_URL": "http://box:1/"}
     assert load_provider_config("ollama", env).base_url == "http://box:1/v1"
-    for url in ("box:11434", "http://box:11434/v1"):
-        with pytest.raises(ValueError, match="POLARIS_OLLAMA_URL"):
+    for url in (
+        "box:11434",
+        "http://",
+        "http://box:11434x",
+        "http://box:port",
+        "http://box:11434/v1",
+        "http://box:11434/api",
+        "http://me:tell-nobody@box:11434",
+    ):
+        with pytest.raises(ValueError, match="POLARIS_OLLAMA_URL") as error:
             load_provider_config("ollama", {**env, "POLARIS_OLLAMA_URL": url})
+        assert "tell-nobody" not in str(error.value)
     with pytest.raises(ValueError, match="POLARIS_OLLAMA_MODEL"):
         load_provider_config("ollama", {})
 

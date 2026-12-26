@@ -96,6 +96,9 @@ def test_models_are_told_apart() -> None:
     assert qwen.model == "ollama/qwen3-embedding:8b"
     assert qwen.query_prefix.startswith("Instruct: ")
     assert qwen.query_prefix.endswith("\nQuery:")
+    for name in ("Qwen3-Embedding:8b", "hf.co/Qwen/Qwen3-Embedding-8B-GGUF:Q4_K_M"):
+        same = embedder(lambda request: httpx2.Response(200), name)
+        assert same.query_prefix == qwen.query_prefix
     assert embedder(lambda request: httpx2.Response(200), "bge-m3").query_prefix == ""
 
 

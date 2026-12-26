@@ -114,6 +114,7 @@ POLARIS_PROVIDER=qwen
 POLARIS_QWEN_MODEL=kimi-k3.1-pro
 DASHSCOPE_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
 POLARIS_EMBEDDING_PROVIDER=ollama
+POLARIS_EMBEDDING_MODEL=
 ```
 
 An M3 Max needs about a second for a passage of 800 Chinese characters, so a long book takes many
@@ -122,7 +123,7 @@ minutes. Ollama unloads the model after five minutes, and the next search waits 
 Answers can come from Ollama too: `POLARIS_PROVIDER=ollama` and `POLARIS_OLLAMA_MODEL=qwen3:8b`. This is
 meant for development: small models use tools less reliably. Ollama decides how much context a
 model gets, by the memory of the computer, and Polaris cannot see it. Polaris plans with 32,000
-tokens (`POLARIS_CONTEXT_TOKENS`); `ollama ps` shows what the model has. If that is less, start
+tokens then, unless `POLARIS_CONTEXT_TOKENS` says otherwise; `ollama ps` shows what the model has. If that is less, start
 Ollama with a larger `OLLAMA_CONTEXT_LENGTH`.
 
 If Ollama is not running or a model is missing, the server starts all the same and logs what to do.

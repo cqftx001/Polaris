@@ -62,7 +62,10 @@ MESSAGES = {
         f"and {MAX_TEXT_CHARS:,} characters of text."
     ),
     DocumentError.TOO_SLOW: "Reading the file took too long.",
-    DocumentError.EMBEDDING_REFUSED: "The embedding service refused the request.",
+    DocumentError.EMBEDDING_REFUSED: (
+        "The embedding service refused the request, for example because its quota is used up or "
+        "the model is missing. Upload it again when that is solved."
+    ),
     DocumentError.EMBEDDING_UNAVAILABLE: "The embedding service did not answer. Upload it again.",
     DocumentError.GAVE_UP: "Processing was interrupted too often. Upload it again.",
 }
