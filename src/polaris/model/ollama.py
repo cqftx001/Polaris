@@ -55,6 +55,11 @@ class OllamaEmbedder:
     # T3.3): the same in other words 0.74 to 0.96, different ones 0.72 to 0.96. "First the
     # result, then the reasons" and the reverse have 0.956. So no number can tell them apart.
     related_meaning = 0.7
+    # 20 questions with 9 facts and 3 summaries (task.md, T3.4): about the subject 0.60 to 0.77,
+    # about something else up to 0.46. Only "hello" and "go on" are near to everything: 0.56.
+    related_question = 0.58
+    # 11 facts with 4 summaries: about the user's words 0.37 to 0.65, about others up to 0.48.
+    related_mention = 0.45
 
     def __init__(self, config: ProviderConfig, *, http_client: httpx2.AsyncClient | None = None):
         self.name = config.name

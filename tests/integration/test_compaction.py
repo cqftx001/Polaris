@@ -21,7 +21,7 @@ from polaris.core.journal import IdempotencyConflict, Journal, JournalError, Run
 from polaris.core.loop import AgentLoop
 from polaris.core.messages import ToolMessage, UserMessage
 from polaris.core.sessions import Sessions
-from polaris.core.worker import Worker
+from polaris.core.worker import Recall, Worker
 from polaris.db import create_engine
 from polaris.ext.hooks import Hooks
 from polaris.model.gateway import ModelGateway
@@ -62,6 +62,7 @@ class Setup:
         self.limits = ContextLimits(8_000)
         self.readable = True
         self.hooks = Hooks()
+        self.recall: Recall | None = None
         self.engine = engine
         self.journal = Journal(engine)
         self.sessions = Sessions(engine, self.journal)
@@ -106,7 +107,13 @@ class Setup:
             hooks=self.hooks,
         )
         worker = Worker(
-            self.engine, loop, journal=self.journal, takeover_delay_s=0, lock_wait_s=10, scan_s=60
+            self.engine,
+            loop,
+            journal=self.journal,
+            takeover_delay_s=0,
+            lock_wait_s=10,
+            scan_s=60,
+            recall=self.recall,
         )
         task = asyncio.create_task(worker.run())
         try:

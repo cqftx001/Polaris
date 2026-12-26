@@ -515,6 +515,33 @@ def learned(counts: Mapping[str, int]) -> None:
 
 
 @contextmanager
+def recalling() -> Iterator[None]:
+    with _span("recall_memory", {}):
+        yield
+
+
+def recalled(*, facts: int, episodes: int, complete: bool, tainted: bool) -> None:
+    """``complete``: it was also searched by meaning. ``tainted``: so the run is now, too."""
+    _set(
+        _current.get(),
+        {
+            "polaris.recall.facts": facts,
+            "polaris.recall.episodes": episodes,
+            "polaris.recall.complete": complete,
+            "polaris.recall.tainted": tainted,
+        },
+    )
+
+
+@contextmanager
+def rewriting(episode_id: UUID) -> Iterator[None]:
+    """Without what was forgotten. In the trace of the episode."""
+    attributes: dict[str, Attribute] = {"polaris.episode.id": str(episode_id)}
+    with _root(episode_id, is_run=False), _span("rewrite_episode", attributes):
+        yield
+
+
+@contextmanager
 def memory_vectors(texts: int) -> Iterator[None]:
     attributes: dict[str, Attribute] = {"polaris.embedding.texts": texts}
     with _root(uuid4(), is_run=False), _span("embed_memories", attributes):

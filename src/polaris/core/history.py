@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from itertools import groupby
 from typing import Any
 from uuid import UUID
@@ -20,7 +21,7 @@ from polaris.context.entries import Entry, with_call_indexes
 from polaris.core.events import RunStatus
 from polaris.core.loop import StopReason
 from polaris.core.messages import MESSAGE_LIST, AssistantMessage, ToolMessage, UserMessage
-from polaris.db import compactions, messages, runs
+from polaris.db import compactions, messages, run_memories, runs
 from polaris.model.types import ModelErrorKind
 
 REJECTED = f"{StopReason.MODEL_ERROR}:{ModelErrorKind.REJECTED}"
@@ -37,6 +38,12 @@ _NO_ANSWER = AssistantMessage(content="[No answer.]")
 
 
 async def load_input(conn: AsyncConnection, run_id: UUID) -> RunInput:
+    memory = select(run_memories.c.block).where(run_memories.c.run_id == run_id)
+    found = (await conn.execute(memory)).scalar_one_or_none()
+    return replace(await _messages(conn, run_id), memory=found)
+
+
+async def _messages(conn: AsyncConnection, run_id: UUID) -> RunInput:
     query = select(runs.c.session_id, runs.c.input_msg_id, runs.c.input_json)
     run = (await conn.execute(query.where(runs.c.id == run_id))).one()
     if run.input_msg_id is None:  # without a session, or a subtask, which has its own input

@@ -26,6 +26,8 @@ from polaris.memory.archive import EPISODE_TOKENS, HOOK_TIMEOUT_S, Archiver
 from polaris.memory.curator import Curator, MemoryOptions
 from polaris.memory.episodes import Episodes
 from polaris.memory.facts import Facts
+from polaris.memory.recall import Memory, Recall, recalled_by
+from polaris.memory.tools import memory_tools
 from polaris.memory.writing import Writer
 from polaris.model.embedding import EmbeddingGateway
 from polaris.rag.citations import Citations
@@ -90,8 +92,9 @@ class Service:
         if mcp:
             tools.extend(mcp.tools)
         self.episodes = Episodes(engine)
-        self.facts = Facts(engine)
+        self.facts = Facts(engine, embeddings)
         self._curator: Curator | None = None
+        recall: Recall | None = None
         hooks = loop.hooks.copy()
         if memory:
             writer = Writer(loop.gateway)
@@ -104,11 +107,13 @@ class Service:
             )
             hooks.on_pre_compact("memory", archiver.before_compaction, timeout_s=HOOK_TIMEOUT_S)
             self._curator = Curator(engine, archiver, writer, embeddings, memory)
+            tools += memory_tools(engine, self.facts, embeddings, self._curator.wake)
+            recall = Recall(self.episodes, self.facts, embeddings, local_day=memory.local_day)
         self._curating: asyncio.Task[None] | None = None
         loop = loop.with_tools(*tools, skills=skill_index(skills), hooks=hooks)
         self.registry = loop.registry
         self.sessions = Sessions(engine, self.journal)
-        self.worker = Worker(engine, loop, journal=self.journal)
+        self.worker = Worker(engine, loop, journal=self.journal, recall=recall)
         self.stream_options = stream_options or StreamOptions()
         self._budget = budget or Budget()
         self._task: asyncio.Task[None] | None = None
@@ -173,6 +178,15 @@ class Service:
         if self._curator:
             self._curator.wake()
         return closed
+
+    async def forget_fact(self, fact_id: UUID, *, user_id: str) -> None:
+        await self.facts.forget(fact_id, user_id=user_id)
+        if self._curator:
+            self._curator.wake()
+
+    async def recalled(self, run_id: UUID, *, user_id: str) -> list[Memory]:
+        await self.journal.get_run(run_id, user_id=user_id)
+        return await recalled_by(self._engine, run_id)
 
     def require_embeddings(self) -> None:
         if self._ingester is None:

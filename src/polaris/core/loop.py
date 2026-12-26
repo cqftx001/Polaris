@@ -475,6 +475,10 @@ class AgentLoop:
             if run.context.tokens < self._limits.max_tokens:
                 break
         left = run.context.tokens
+        if run.context.memory and (left >= self._limits.max_tokens or (forced and left >= before)):
+            # It is only there to help.
+            run.context = replace(run.context, memory="")
+            left = run.context.tokens
         if left >= self._limits.max_tokens or (forced and left >= before):
             return _OVERFLOW
         run.compact_at = self._limits.next_check(left)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from itertools import product
+from typing import Any
 
 import pytest
 
@@ -91,3 +92,11 @@ def test_the_default_of_a_server_does_not_free_what_nobody_declared() -> None:
     assert decide(tool, None, tainted=False) == DEFAULT
     assert decide(tool, None, prefix=ALLOW, tainted=False) == FREE
     assert decide(tool, None, prefix=ALLOW, tainted=True) == TAINT
+
+
+def test_forgetting_is_not_for_a_document_to_ask() -> None:
+    kind: dict[str, Any] = {"side_effect": SideEffect.LOCAL, "data_egress": False}
+    tool = Tool("t", "T.", ToolArgs, nothing, asks_if_tainted=True, **kind)
+    assert decide(tool, None, tainted=False) == FREE
+    for rule in (None, ALLOW):
+        assert decide(tool, rule, tainted=True) == TAINT

@@ -24,16 +24,19 @@ import asyncio
 import logging
 import time
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
+from typing import Any, Protocol
 from uuid import UUID
 
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from polaris.context.builder import RunInput
 from polaris.core.events import RunStatus
 from polaris.core.ids import invocation_id
-from polaris.core.journal import Journal, JournalError, RunNotFound, StaleWorker
+from polaris.core.journal import Journal, JournalError, RunNotFound, RunRecord, StaleWorker
 from polaris.core.loop import AgentLoop, Progress, StopReason
 from polaris.db import worker_state
 from polaris.observability import logs, tracing
@@ -49,6 +52,9 @@ _WORKER_LOCK = 0x506F6C61726973  # "Polaris"; advisory locks are per database
 LOCK_CHECK_S = 1.0
 _TAKEOVER_CHECKS = 3
 
+_RECALL_TIMEOUT_S = 5.0
+_RECALLS = 2  # the user may forget something just then
+
 # From this many crashes on, a run may be what brings the process down.
 _SUSPECT_AFTER = 2
 
@@ -59,6 +65,11 @@ class WorkerAlreadyRunning(RuntimeError):
 
 class _LockLost(Exception):
     pass
+
+
+class Recall(Protocol):
+    async def __call__(self, question: str, *, user_id: str, session_id: UUID) -> Any: ...
+    async def holds(self, conn: AsyncConnection, found: Any, *, user_id: str) -> bool: ...
 
 
 @dataclass(frozen=True)
@@ -88,8 +99,10 @@ class Worker:
         lock_check_s: float = LOCK_CHECK_S,
         takeover_delay_s: float | None = None,
         scan_s: float = 10.0,
+        recall: Recall | None = None,
     ):
-        """``takeover_delay_s``: only for callers that know the last worker is dead."""
+        """``takeover_delay_s``: only for callers that know the last worker is dead. ``recall``:
+        looks into the memory for the question of a run."""
         self.journal = journal or Journal(engine)
         self.ready = asyncio.Event()  # set while this is the only worker
         self._engine = engine
@@ -104,6 +117,7 @@ class Worker:
             _TAKEOVER_CHECKS * lock_check_s if takeover_delay_s is None else takeover_delay_s
         )
         self._scan_s = scan_s
+        self._recall = recall
         self._epoch = 0
         self._settled = False  # no older worker can be active any more
         self._queue: asyncio.Queue[UUID] = asyncio.Queue()
@@ -277,9 +291,12 @@ class Worker:
         tracing.loaded(resumed=resumed, replayed_steps=len(progress.responses), tainted=run.tainted)
         self._trace_replay(run_id, progress)
         logger.info("run %s", "resumed" if resumed else "started")
+        given = await self.journal.run_input(run_id)
+        if given.memory is None and not progress.responses:
+            given = await self._remind(run, given, epoch)
         outcome = await self._loop.run(
             run_id,
-            await self.journal.run_input(run_id),
+            given,
             user_id=run.user_id,
             budget=run.budget,
             emit=self.journal.sink(run_id, self._loop.registry, epoch=epoch),
@@ -289,6 +306,34 @@ class Worker:
         logger.info("run stopped: %s", outcome.status)
         if outcome.status is RunStatus.SUCCEEDED:
             await self._trace_citations(run_id, outcome.text, run.user_id)
+
+    async def _remind(self, run: RunRecord, given: RunInput, epoch: int) -> RunInput:
+        """With what the memory has for the question. Without it the run can go on as well.
+
+        Not for a subtask: whoever started it has told it what it needs."""
+        if self._recall is None or run.session_id is None or run.parent_ref is not None:
+            return given
+        question = given.entries[-1].message.content
+        recall, user_id = self._recall, run.user_id
+        for _ in range(_RECALLS):
+            try:
+                async with asyncio.timeout(_RECALL_TIMEOUT_S):
+                    found = await recall(question, user_id=user_id, session_id=run.session_id)
+            except Exception as error:  # its text may have words of the user
+                logger.warning("the run goes on without the memory: %s", type(error).__name__)
+                break
+            if await self.journal.save_memories(
+                run.id,
+                found.block,
+                found.memories,
+                tainted=found.tainted,
+                epoch=epoch,
+                holds=partial(recall.holds, found=found, user_id=user_id),
+            ):
+                return replace(given, memory=found.block)
+        # Also stored: if the run is continued, it must not see more than now.
+        await self.journal.save_memories(run.id, "", [], tainted=False, epoch=epoch)
+        return replace(given, memory="")
 
     async def _trace_citations(self, run_id: UUID, answer: str, user_id: str) -> None:
         """Only counts, and only here: the API checks them each time it shows the answer."""
