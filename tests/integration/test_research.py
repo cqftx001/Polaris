@@ -25,7 +25,9 @@ from polaris.db import create_engine
 from polaris.model.gateway import ModelGateway
 from polaris.model.types import (
     Finish,
+    ModelErrorKind,
     ModelEvent,
+    ModelProviderError,
     ModelRequest,
     TextDelta,
     ToolCallComplete,
@@ -107,11 +109,11 @@ class Provider:
         if system.content.startswith("You plan"):
             self.asked["plan"].append(request)
             await self._maybe_stop("plan")
-            yield TextDelta(self.plans.pop(0))
+            yield TextDelta(self._next(self.plans))
         elif system.content.startswith("You write"):
             self.asked["write"].append(request)
             await self._maybe_stop("write")
-            yield TextDelta(self.reports.pop(0))
+            yield TextDelta(self._next(self.reports))
         else:
             assert system.content.startswith("You look")
             topic = question.split("\n")[0]
@@ -122,8 +124,14 @@ class Provider:
             self.asked["find"].append(request)
             if self.hold:
                 await self.hold.wait()
-            yield TextDelta(self.finds[topic])
+            yield TextDelta(self._next([self.finds[topic]] if topic in self.finds else []))
         yield Finish("stop")
+
+    @staticmethod
+    def _next(answers: list[str]) -> str:
+        if not answers:
+            raise ModelProviderError(ModelErrorKind.FATAL, "the quota is used up")
+        return answers.pop(0)
 
     async def _maybe_stop(self, kind: str) -> None:
         if self.stop_at == kind:
@@ -388,7 +396,35 @@ async def test_asking_again_is_paid_as_well(setup: Setup) -> None:
     setup.provider.plans = ["not a plan", topics("可重复读")]
     done = await setup.research(budget=BUDGET.model_copy(update={"max_steps": 2}))
     assert len(setup.provider.asked["plan"]) == 1
-    assert (done["status"], len(done["missing"])) == ("COMPLETED_WITH_GAPS", 1)
+    # Nobody has looked, so the report must not say that the documents have no answer.
+    assert (done["status"], len(done["missing"])) == ("FAILED", 1)
+    assert "没有完成" in done["report"]
+
+
+async def test_a_model_that_is_not_there(setup: Setup) -> None:
+    """It says nothing about the documents. Found in a trial, when the quota was used up."""
+    model = setup.provider
+    model.plans = [topics("可重复读", "聚簇索引"), topics("主键索引", gaps=[1])]
+    model.finds = {"可重复读": found(finding(1))}  # no answer for the others: it raises
+    model.reports = ["复用[c1]。"]
+    done = await setup.research()
+    assert (done["status"], done["unfinished"]) == ("COMPLETED_WITH_GAPS", ["聚簇索引"])
+    said = model.said_to("write")
+    assert '"missing": []' in said and '"unfinished": [\n  "聚簇索引"\n ]' in said
+
+    async with setup.working() as graph:  # no answer to anything any more
+        done = await graphs.start(graph, "other", Research.begin("区别？", user_id=USER))
+    assert (done["status"], done["unfinished"]) == ("FAILED", ["区别？"])
+    assert "没有完成" in done["report"]
+
+
+async def test_the_plain_report_says_what_is_missing(setup: Setup) -> None:
+    model = setup.provider
+    model.plans = [topics("可重复读", "聚簇索引"), topics()]
+    model.finds = {"可重复读": found(finding(1)), "聚簇索引": found()}
+    done = await setup.research()  # no model writes
+    assert "- 说法1 [c1]\n\n## 没有找到依据的部分\n\n- 聚簇索引\n\n## 来源" in done["report"]
+    assert done["unfinished"] == []
 
 
 async def test_a_model_cannot_make_the_work_endless(setup: Setup) -> None:

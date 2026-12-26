@@ -77,7 +77,9 @@ nothing else to try.
 
 _RESEARCHER = f"""\
 You look for evidence about one topic in the documents of a user, with the tool {SEARCH_TOOL}. \
-Search several times with different words if the first passages do not answer it.
+Begin with one to three searches with different words, all at once. Search once more, for what is \
+still missing, only if the passages do not answer it. Then end: everything found is read again at \
+each step.
 
 End with JSON and nothing else:
 {{"findings": [{{"claim": "...", "chunk": 123, "quote": "..."}}]}}
@@ -99,8 +101,9 @@ each part. Markdown, in the language of the question.
 - Use only the findings. Right after each statement, cite the chunk it comes from as [c123]. \
 Cite no other numbers.
 - If findings contradict each other, say so.
-- If topics are listed as missing, say in one sentence that the documents do not cover them. Do \
-not fill them in yourself.
+- If topics are listed as missing, say in one sentence that the documents do not cover them. If \
+topics are listed as unfinished, say that the search for them did not finish, so nobody knows if \
+the documents cover them. Do not fill them in yourself.
 - No list of sources, a program adds it.
 
 {_UNTRUSTED}"""
@@ -164,6 +167,7 @@ class Looked(TypedDict):
     run_id: str
     findings: list[Finding]
     problem: str  # why there are none
+    finished: bool  # if not, that there are none says nothing about the documents
 
 
 class Checked(TypedDict):
@@ -188,9 +192,10 @@ class ResearchState(WorkflowState):
     sources: Annotated[dict[str, Source], or_]  # by chunk
     report: str
     missing: list[str]  # titles of the topics that the report cannot cover
+    unfinished: list[str]  # those of them that nobody has looked for to the end
 
 
-type Status = Literal["COMPLETED", "COMPLETED_WITH_GAPS", "ABORTED"]
+type Status = Literal["COMPLETED", "COMPLETED_WITH_GAPS", "FAILED", "ABORTED"]
 
 
 def research_profiles(loop: AgentLoop) -> dict[str, Profile]:
@@ -230,6 +235,7 @@ class Research:
             sources={},
             report="",
             missing=[],
+            unfinished=[],
         )
 
     def graph(self) -> StateGraph[ResearchState]:
@@ -291,7 +297,7 @@ class Research:
             profile=RESEARCHER,
             budget=given["budget"],
         )
-        looked = Looked(run_id=str(done.run_id), findings=[], problem="")
+        looked = Looked(run_id=str(done.run_id), findings=[], problem="", finished=False)
         if done.status is RunStatus.SUCCEEDED:
             try:
                 found = _FINDINGS.validate_json(unfenced(done.text)).findings[:MAX_FINDINGS]
@@ -299,6 +305,7 @@ class Research:
                     Finding(claim=f.claim, chunk=f.chunk, quote=f.quote) for f in found
                 ]
                 looked["problem"] = "" if found else "nothing found"
+                looked["finished"] = True
             except ValueError:
                 looked["problem"] = "the answer could not be read"
         else:
@@ -333,10 +340,32 @@ class Research:
 
     async def _write(self, state: ResearchState, config: RunnableConfig) -> dict[str, Any]:
         chinese = bool(_HAN.search(state["question"]))
-        missing = [topic["title"] for topic, _ in _gaps(state)]
+        gaps = [topic for topic, _ in _gaps(state)]
+        finished = {
+            state["topics"][item]["root"]
+            for item, looked in state["looked"].items()
+            if looked["finished"]
+        }
+        missing = [topic["title"] for topic in gaps]
+        unfinished = [topic["title"] for topic in gaps if topic["item"] not in finished]
         status: Status = "COMPLETED_WITH_GAPS" if missing else "COMPLETED"
         findings = _accepted(state)
-        ended = {"missing": missing, "status": status}
+        if not findings and unfinished:
+            # As without a model or a budget. It must not look as if the documents had no answer.
+            failed: Status = "FAILED"
+            unknown = (
+                "查找没有完成。这不说明你的文档里没有答案。请稍后再试。"
+                if chinese
+                else "The search did not finish, so I do not know if your documents have an "
+                "answer. Please try again later."
+            )
+            return {
+                "missing": missing,
+                "unfinished": unfinished,
+                "status": failed,
+                "report": unknown,
+            }
+        ended = {"missing": missing, "unfinished": unfinished, "status": status}
         if not findings:
             nothing = (
                 "没有从你的文档里得到有依据的答案。"
@@ -350,7 +379,8 @@ class Research:
             "findings": [
                 {"topic": state["topics"][item]["title"], **finding} for item, finding in findings
             ],
-            "missing": missing,
+            "missing": [title for title in missing if title not in unfinished],
+            "unfinished": unfinished,
         }
 
         def read(text: str) -> str:
@@ -363,7 +393,7 @@ class Research:
         given, text = await self._ask(state, config, "write", "report", WRITER, ask, read)
         if given.get("status"):
             return given
-        report = text or _plain(state, findings)
+        report = text or _plain(state, findings, missing, chinese=chinese)
         sources = _sources(state, findings, set(cited(report)), chinese=chinese)
         return {**given, **ended, "report": f"{report}\n\n{sources}"}
 
@@ -485,13 +515,22 @@ def _accepted(state: ResearchState) -> list[tuple[str, Finding]]:
     ]
 
 
-def _plain(state: ResearchState, findings: Sequence[tuple[str, Finding]]) -> str:
+def _plain(
+    state: ResearchState,
+    findings: Sequence[tuple[str, Finding]],
+    missing: Sequence[str],
+    *,
+    chinese: bool,
+) -> str:
     """The report if no model has written one that can be used: the findings as they are."""
     parts: dict[str, list[str]] = {}
     for item, finding in findings:
         root = state["topics"][state["topics"][item]["root"]]
         claim = " ".join(finding["claim"].split())
         parts.setdefault(root["title"], []).append(f"- {claim} [c{finding['chunk']}]")
+    if missing:
+        heading = "没有找到依据的部分" if chinese else "Nothing found for"
+        parts.setdefault(heading, []).extend(f"- {' '.join(title.split())}" for title in missing)
     return "\n\n".join(f"## {title}\n\n" + "\n".join(lines) for title, lines in parts.items())
 
 
