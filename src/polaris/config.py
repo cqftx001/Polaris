@@ -70,6 +70,7 @@ class ApiSettings:
     approval_ttl: timedelta = timedelta(hours=24)
     context_tokens: int = 64_000
     skills_dir: Path = Path("skills")  # there may be none
+    mcp_config: Path = Path("config/mcp_servers.toml")  # there may be none
 
 
 def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
@@ -96,6 +97,7 @@ def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
         approval_ttl=approval_ttl,
         context_tokens=_context_tokens(source.get("POLARIS_CONTEXT_TOKENS") or "64000"),
         skills_dir=_skills_dir(source.get("POLARIS_SKILLS_DIR")),
+        mcp_config=mcp_config_path(source),
     )
 
 
@@ -105,6 +107,14 @@ def _skills_dir(value: str | None) -> Path:
     if not Path(value).is_dir():
         raise ValueError("POLARIS_SKILLS_DIR is not a directory")
     return Path(value)
+
+
+def mcp_config_path(env: Mapping[str, str] | None = None) -> Path:
+    """The lock file is next to it. ``/dev/null`` is a way to have no servers."""
+    value = (os.environ if env is None else env).get("POLARIS_MCP_CONFIG")
+    if value and (not Path(value).exists() or Path(value).is_dir()):
+        raise ValueError("POLARIS_MCP_CONFIG is not a file")
+    return Path(value or "config/mcp_servers.toml")
 
 
 # One tool result can take 20,000 of them, and it must fit beside the rest.

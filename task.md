@@ -22,8 +22,8 @@
 | T2.1 | 文档入库 | ✅ | claude/project-thread-pnkg1o / #12 |
 | T2.2 | Hybrid 检索 + RRF | ✅ | claude/project-thread-pnkg1o / #13 |
 | T2.3 | ContextBuilder + 压缩 + 任务账本 | ✅ | claude/project-thread-pnkg1o / #15 |
-| T2.4 | Skills | 👀 | claude/project-thread-pnkg1o |
-| T2.5 | MCP Host：按配置和工具清单加载多个 server | ⬜ | |
+| T2.4 | Skills | ✅ | claude/project-thread-pnkg1o / #16 |
+| T2.5 | MCP Host：按配置和工具清单加载多个 server | 👀 | claude/project-thread-pnkg1o |
 | T2.6 | Docker 沙箱 `run_python` | ⬜ | |
 | T2.7 | `save_note` + 带引用讲解 + E1 数据集 | ⬜ | |
 | T2.8 | Ollama provider | ⬜ | |
@@ -647,7 +647,7 @@
 **留给后续任务**
 - T2.4 的技能索引和 T3.4 的记忆召回，在 `context.builder.Layers` 里已有位置。
 
-## T2.4 Skills 👀
+## T2.4 Skills ✅
 
 **步骤**
 1. `ext/skills.py`：启动时加载 `skills/*/SKILL.md`，生成索引，提供 `load_skill` 工具。
@@ -678,3 +678,40 @@
 - 读不了的子目录和链接被跳过时没有日志；启动日志没写技能来自哪里。
 - 英文答案的示例比要求的短；代码题模板有一句容易误解成"等用户确认再给代码"。
 - 真实启动入口没有测到技能加载；测试数量写错。
+
+## T2.5 MCP Host 👀
+
+**步骤**
+1. `ext/mcp_host/config.py`：读 `config/mcp_servers.toml` 和工具清单 `config/mcp_tools.lock`；`make mcp-lock` 生成清单。
+2. `connection.py`：每个 server 一个任务，负责启动、比对清单、断线后按 1、2、4…60 秒重启、关闭。
+3. `host.py`：把清单里的工具变成 Polaris 的工具，转换结果和错误。
+4. 权限：前缀规则 `mcp__{server}__*` 和 server 默认值；执行器增加 `unavailable` 和"结果不明"。
+5. `GET /v1/mcp/servers`；配置了第三方的 `mcp-server-fetch`。
+
+**设计决策**
+- 模型看到的描述和参数定义只来自清单。server 每次连接都要和清单一致，不一致的工具停用；停用或 server 没启动时工具仍在列表里，所以 prompt 不变，恢复时也不会变成"未知工具"。
+- "声明过"指配置里写了 `side_effect`。只写了超时之类的，server 默认的 allow 对它无效。
+- `applied: false` 只认 `side_effect = "local"` 的工具，因为只有自己写的 server 才用 local。第三方 server 自称没生效不算数。
+- 发现断线的同时就把 server 标为不可用，之后的调用能确定"没有发出"。请求发出后的任何异常都算结果不明。
+- `Tool` 的参数检查改成协议：Pydantic 类或 JSON Schema 都行。清单里的 schema 限制大小和深度，不允许引用外部地址。
+- 子进程的 stderr 直接丢弃，可能含隐私，也免得写满管道；排查问题时用 `make mcp-lock`，它会显示。
+- 清单里没有工具的 server 不启动。
+- 身份信息（`user_id`、`run_id`、`invocation_id`）放在请求的 `_meta`，只发给 `send_identity = true` 的 server。
+
+**测试结果**：新增 89 个单测和 7 个集成测试，本机只跑了受影响的部分。测试用真实的子进程，不联网。15 个变异全部被测试发现。`test_the_real_entry_point` 抓到一个缺陷：配置了 server 时，Polaris 启动就报错（在事件循环之外创建了取消域），已修复。
+
+**真实调用**：在云端启动 `mcp-server-fetch` 2026.12.18，由模拟模型发起 5 次调用，每次都先请求审批，批准后才执行。读取公开文件成功；robots.txt 禁止的页面、`127.0.0.1`、`169.254.169.254` 和 `file://` 都没有读到，错误返回给了模型。Polaris 停止后没有留下子进程。
+
+**交叉校验**：Sonnet 5.6（high）没有发现 P0，有 2 条 P1：
+- 变体选择符等没有字形的字符，在清单里没有转义，可以藏进指令。已修复。
+- 第三方 server 只有配置、没有清单，所以还不能用。已在云端生成并读过清单，见上面的真实调用。
+- P2 已修复：配置里工具名写错时，只给程序用的工具会开放给模型，现在直接报错；一直连不上的 server 重启间隔不增长；补了审批后执行、重启间隔和 trace 不外泄的测试。其余列在下面。
+
+**已知限制**
+- `fetch` 不读取需要 JavaScript 才能显示的页面。它默认用 Node.js 提取正文，并在第一次调用时执行 `npm install`；这一步没有锁定版本，所以关掉了。
+- 声明是否属实由写配置的人负责，运行时不验证。
+- server 一直不回答但进程还在时，每次调用都会等到超时，不会自动重启它。server 崩溃后，如果它启动的子进程还占着输出管道，也是这种情况。
+- 清单里的 schema 可以写得很慢（层层翻倍的 `$ref`、复杂的正则），会卡住事件循环，只能靠人检查清单时发现。
+- SDK 不限制一行输出的长度，恶意 server 可以占用很多内存。server 以当前用户的身份运行，本来就只能接信得过的。
+- server 自己崩溃后，它留下的、不理会 stdin 关闭的后台进程不会被清理。
+- 用 kill -9 杀掉 Polaris 时来不及清理，正常的 server 会因为 stdin 关闭而自己退出。

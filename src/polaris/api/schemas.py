@@ -12,6 +12,7 @@ from polaris.core.budget import BudgetUsage
 from polaris.core.events import RunStatus
 from polaris.core.journal import PendingApproval
 from polaris.core.sessions import SessionRecord, StoredMessage
+from polaris.ext.mcp_host.connection import ServerState
 from polaris.rag.documents import DocumentRecord
 from polaris.rag.parsing import MESSAGES
 from polaris.rag.retrieve import MAX_QUERY_CHARS, MAX_RESULTS, SearchMode
@@ -66,6 +67,22 @@ class RuleView(DomainModel):
 
 class RuleList(DomainModel):
     rules: list[RuleView]
+
+
+class McpToolView(DomainModel):
+    name: str
+    audience: Literal["model", "program"]
+    available: bool
+
+
+class McpServerView(DomainModel):
+    name: str
+    state: ServerState
+    tools: list[McpToolView]
+
+
+class McpServerList(DomainModel):
+    servers: list[McpServerView]
 
 
 class SkillView(DomainModel):

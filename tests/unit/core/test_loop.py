@@ -50,7 +50,7 @@ from polaris.model.types import (
     ToolCallComplete,
 )
 from polaris.model.types import TextDelta as ModelText
-from polaris.tools.executor import ToolError, ToolExecutor
+from polaris.tools.executor import ToolError, ToolExecutor, ToolUnavailable
 from polaris.tools.registry import SideEffect, Tool, ToolArgs, ToolContext, ToolRegistry
 
 RUN_ID = UUID(int=7)
@@ -1042,9 +1042,12 @@ async def test_a_retry_whose_arguments_no_longer_fit_stays_unknown() -> None:
     assert "may already have taken effect" in tool_messages(outcome)[0].content
 
 
-async def test_a_definite_failure_of_a_retry_does_not_vouch_for_the_first_attempt() -> None:
+@pytest.mark.parametrize("error", [ToolError, ToolUnavailable])
+async def test_a_definite_failure_of_a_retry_does_not_vouch_for_the_first_attempt(
+    error: type[ToolError],
+) -> None:
     async def fail(args: Args, ctx: ToolContext) -> str:
-        raise ToolError("The server refused.")
+        raise error("The server refused.")
 
     h = Harness()
     loop = AgentLoop(

@@ -1,6 +1,7 @@
 .PHONY: install lint format typecheck test test-integration test-integration-api \
 	test-integration-sse \
-	test-integration-crash test-integration-rest check up down migrate run jaeger
+	test-integration-crash test-integration-rest check up down migrate run \
+	mcp-lock jaeger
 
 install:
 	uv sync --locked
@@ -55,6 +56,11 @@ migrate:
 # The API server. Needs `make up`, `make migrate` and the variables in .env.example.
 run:
 	uv run python -m polaris.api
+
+# Writes config/mcp_tools.lock from what the MCP servers say. Check the diff, then commit it.
+# For some of them only: make mcp-lock SERVERS="fetch"
+mcp-lock:
+	uv run python -m polaris.ext.mcp_host.lock $(SERVERS)
 
 # The trace viewer, on http://127.0.0.1:16686. See "Logs and traces" in the README.
 jaeger:

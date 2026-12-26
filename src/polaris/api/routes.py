@@ -15,6 +15,8 @@ from polaris.api.schemas import (
     DocumentList,
     DocumentView,
     Health,
+    McpServerList,
+    McpServerView,
     MessageList,
     OpenCall,
     RuleList,
@@ -35,6 +37,7 @@ from polaris.api.sse import EventStream, parse_event_id, run_events
 from polaris.core.events import InvocationStatus, RunStatus
 from polaris.core.messages import TOOL_NAME_PATTERN
 from polaris.core.sessions import SessionRecord
+from polaris.ext.mcp_host.config import SERVER_NAME
 from polaris.rag.parsing import MAX_FILE_BYTES, MESSAGES, DocumentError
 from polaris.security.rules import Rule
 
@@ -52,6 +55,8 @@ def get_user(request: Request) -> str:
 App = Annotated[Service, Depends(get_service)]
 User = Annotated[str, Depends(get_user)]
 ToolName = Annotated[str, Path(pattern=TOOL_NAME_PATTERN)]
+# Or all tools of one MCP server. No other pattern: it would be unclear which rule counts.
+RuleName = Annotated[str, Path(pattern=rf"{TOOL_NAME_PATTERN}|^mcp__{SERVER_NAME}__\*$")]
 Limit = Annotated[int, Query(ge=1, le=200)]
 
 public = APIRouter()
@@ -194,14 +199,25 @@ async def list_rules(app: App, user: User) -> RuleList:
 
 
 @router.put("/permissions/{tool_name}")
-async def set_rule(tool_name: ToolName, body: RuleSet, app: App, user: User) -> RuleView:
-    """``deny`` always holds. ``allow`` stops holding once a run has read untrusted content."""
+async def set_rule(tool_name: RuleName, body: RuleSet, app: App, user: User) -> RuleView:
+    """``deny`` always holds. ``allow`` stops holding once a run has read untrusted content.
+
+    ``mcp__{server}__*`` is a rule for all tools of an MCP server, also for those that its
+    configuration does not declare, and for later ones. A rule for one tool goes before it.
+    """
     return _rule(app, await app.rules.set(tool_name, body.permission, user_id=user))
 
 
 @router.delete("/permissions/{tool_name}", status_code=204)
-async def remove_rule(tool_name: ToolName, app: App, user: User) -> None:
+async def remove_rule(tool_name: RuleName, app: App, user: User) -> None:
     await app.rules.remove(tool_name, user_id=user)
+
+
+@router.get("/mcp/servers")
+async def list_mcp_servers(app: App) -> McpServerList:
+    """The configured MCP servers. They are the same for every user."""
+    servers = app.mcp.status if app.mcp else []
+    return McpServerList(servers=[McpServerView.model_validate(asdict(s)) for s in servers])
 
 
 @router.get("/skills")
@@ -251,7 +267,10 @@ async def stream_events(
 
 
 def _rule(app: Service, rule: Rule) -> RuleView:
-    registered = app.registry.get(rule.tool_name) is not None
+    names = set(app.registry.names)
+    if rule.tool_name.endswith("*"):
+        names = {tool.server.prefix for tool in app.mcp.tools if tool.server} if app.mcp else set()
+    registered = rule.tool_name in names
     return RuleView(registered=registered, **rule.model_dump())
 
 

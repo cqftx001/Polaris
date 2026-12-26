@@ -118,6 +118,60 @@ skills that you have read.
 Two come with Polaris: `interview-concept` and `coding-problem`, for interview questions with
 answers in Chinese and English. `GET /v1/skills` lists what is loaded.
 
+## MCP servers
+
+Tools can come from other programs that speak the [Model Context Protocol](https://modelcontextprotocol.io)
+over stdin and stdout. Adding one takes no code:
+
+1. Describe it in `config/mcp_servers.toml`:
+
+   ```toml
+   [servers.notes]
+   command = "uvx"
+   args = ["notes-mcp==1.2.3"]     # an exact version
+   env = ["NOTES_TOKEN"]           # only names; the values are in the environment
+   default_permission = "allow"    # allow, ask or deny; for the tools declared below
+   send_identity = false           # true: tell it the ids of the user, run and call
+
+   [servers.notes.tools.search]
+   side_effect = "none"            # none, local (your own server, data on this computer) or external
+   data_egress = false             # does it send data out?
+   retry_safe = true               # may the same call run twice?
+   untrusted_output = true         # can its answer hold text by others?
+   audience = "model"              # "program": the model cannot call it
+   timeout_s = 10
+   ```
+
+   What you leave out counts as dangerous: external, sends data out, not to be repeated,
+   untrusted. What the server says about itself has no effect.
+2. Run `make mcp-lock` (or `make mcp-lock SERVERS="notes"`). It starts the servers and writes
+   their tools to `config/mcp_tools.lock`.
+3. Read the diff of that file, commit both files and restart Polaris.
+
+The model sees the tool as `mcp__notes__search`. It only ever gets the descriptions in the lock
+file. If a server describes a tool differently later, that tool is switched off and the log says so.
+A server that stops is started again; meanwhile its tools answer that they are not available.
+`GET /v1/mcp/servers` shows the state of each.
+
+A rule for `mcp__notes__*` covers all tools of a server, also undeclared and later ones:
+
+```bash
+curl -s -X PUT "$API/permissions/mcp__notes__*" -H "$AUTH" --json '{"permission": "ask"}'
+```
+
+`deny` wins wherever it is set. Otherwise a rule for one tool goes before a rule for its server,
+and that before `default_permission`.
+
+Before you add a server, keep in mind:
+
+- It runs as you, so it can read your files. It does not get Polaris's keys or its database
+  address, only `PATH`, `HOME` and the like, and what `env` names. Only add servers you trust.
+- `mcp-server-fetch` is configured already; `uvx` downloads it at the first start. It refuses
+  addresses inside your own network, and pages that `robots.txt` closes to programs. An address can
+  still carry data out, so it asks before each call, unless you set a rule. Behind a proxy, add
+  `env = ["HTTPS_PROXY"]`: a server does not see that variable otherwise.
+- What a server prints to stderr is only shown by `make mcp-lock`.
+
 ## Permissions
 
 Tools that only read, or write locally, run without asking. Tools that change something

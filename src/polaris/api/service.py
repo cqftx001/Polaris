@@ -20,6 +20,7 @@ from polaris.core.loop import AgentLoop
 from polaris.core.sessions import Sessions
 from polaris.core.worker import Worker
 from polaris.db import schema_problem
+from polaris.ext.mcp_host.host import McpHost
 from polaris.ext.skills import Skill, skill_index, skill_tool
 from polaris.model.embedding import EmbeddingGateway
 from polaris.rag.documents import DocumentRecord, Documents
@@ -55,6 +56,7 @@ class Service:
         approval_ttl: timedelta = timedelta(hours=24),
         embeddings: EmbeddingGateway | None = None,
         skills: Sequence[Skill] = (),
+        mcp: McpHost | None = None,
     ):
         self._engine = engine
         self.broadcaster = Broadcaster()
@@ -65,6 +67,9 @@ class Service:
         tools: list[Tool[Any]] = [search_tool(self.retriever), read_tool(ToolResults(engine))]
         if skills:
             tools.append(skill_tool(skills))
+        self.mcp = mcp
+        if mcp:
+            tools.extend(mcp.tools)
         loop = loop.with_tools(*tools, skills=skill_index(skills))
         self.registry = loop.registry
         self.sessions = Sessions(engine, self.journal)
@@ -80,6 +85,8 @@ class Service:
         """Raises if this process cannot become the worker, so that it does not start."""
         if problem := await schema_problem(self._engine):
             raise CannotStart(problem)
+        if self.mcp:
+            await self.mcp.start()
         self._task = asyncio.create_task(self.worker.run())
         ready = asyncio.create_task(self.worker.ready.wait())
         try:
@@ -98,6 +105,8 @@ class Service:
             for task in tasks:
                 task.cancel()
             await asyncio.wait(tasks)
+        if self.mcp:
+            await self.mcp.stop()
 
     @property
     def worker_running(self) -> bool:

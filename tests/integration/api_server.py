@@ -20,6 +20,7 @@ from polaris.api.app import Server, create_app
 from polaris.api.service import Service
 from polaris.api.sse import StreamOptions
 from polaris.core.loop import AgentLoop
+from polaris.ext.mcp_host.host import McpHost
 from polaris.ext.skills import Skill
 from polaris.model.embedding import EmbeddingGateway
 from polaris.model.gateway import ModelGateway, RetryPolicy
@@ -53,6 +54,18 @@ SCRIPTS: dict[str, list[Turn]] = {
         [ToolCall("load_skill", {"name": "explain"})],
         [ToolCall("load_skill", {"name": "explain", "file": "more/x.md"})],
         [ToolCall("mail", {"to": "ann"})],
+        [Text("Ok.")],
+    ],
+    "mcp echo": [[ToolCall("mcp__test__echo", {"text": "hi"})], [Text("Ok.")]],
+    "mcp echo twice": [
+        [ToolCall("mcp__test__echo", {"text": "hi"})],
+        [ToolCall("mcp__test__echo", {"text": "again"})],
+        [Text("Ok.")],
+    ],
+    "mcp grade": [[ToolCall("mcp__test__grade", {"score": 1})], [Text("Ok.")]],
+    "mcp write": [[ToolCall("mcp__test__write", {"text": "x"})], [Text("Ok.")]],
+    "mcp crash": [
+        [ToolCall("mcp__test__write", {"text": "x", "how": "die after"})],
         [Text("Ok.")],
     ],
     "refused": [[Fail(ModelErrorKind.FATAL, "secret provider message")]],
@@ -113,6 +126,7 @@ def build_app(
     approval_ttl: timedelta = timedelta(hours=1),
     embeddings: EmbeddingGateway | None = None,
     skills: Sequence[Skill] = (),
+    mcp: McpHost | None = None,
 ) -> FastAPI:
     registry = ToolRegistry(
         [
@@ -140,6 +154,7 @@ def build_app(
         approval_ttl=approval_ttl,
         embeddings=embeddings,
         skills=skills,
+        mcp=mcp,
         on_stop=provider.aclose,
     )
 
@@ -307,10 +322,11 @@ async def running_server(
     approval_ttl: timedelta = timedelta(hours=1),
     embeddings: EmbeddingGateway | None = None,
     skills: Sequence[Skill] = (),
+    mcp: McpHost | None = None,
 ) -> AsyncIterator[Running]:
     provider = ScriptedProvider()
     app = build_app(
-        database_url, provider, options or StreamOptions(), approval_ttl, embeddings, skills
+        database_url, provider, options or StreamOptions(), approval_ttl, embeddings, skills, mcp
     )
     port = free_port()
     server = Server(app, "127.0.0.1", port)

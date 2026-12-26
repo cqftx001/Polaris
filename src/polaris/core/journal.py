@@ -86,7 +86,7 @@ from polaris.db import (
 from polaris.observability import tracing
 from polaris.security import permissions
 from polaris.security.permissions import ApprovalStatus, AskReason, Permission
-from polaris.security.rules import rule_for
+from polaris.security.rules import rules_for
 from polaris.tools.executor import ToolErrorCode
 from polaris.tools.registry import SideEffect, ToolRegistry
 
@@ -554,8 +554,8 @@ class Journal:
             run = (await conn.execute(query.where(runs.c.id == run_id))).one()
             if run.cancel_requested:  # a pause now would last until the user cancels again
                 return Started(Start.CANCELLED)
-            rule = await rule_for(conn, run.user_id, call.name)
-            verdict = permissions.decide(tool, rule, tainted=run.tainted)
+            rule, prefix = await rules_for(conn, run.user_id, tool)
+            verdict = permissions.decide(tool, rule, prefix=prefix, tainted=run.tainted)
             tracing.permission(verdict.permission, verdict.reason)
             if verdict.permission is Permission.DENY:
                 return Started(Start.REFUSED, "The user's rules do not allow this tool.")
