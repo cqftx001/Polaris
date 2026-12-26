@@ -111,6 +111,12 @@ class Episodes(MemoryRows[Episode]):
             raise EpisodeNotFound(f"episode {episode_id} does not exist")
         return found[0]
 
+    async def mark_learned(self, episode_id: UUID, *, user_id: str) -> None:
+        """Facts were learned from it, so it is not used for that again."""
+        own = (episodes.c.id == episode_id, episodes.c.user_id == user_id)
+        async with self._engine.begin() as conn:
+            await conn.execute(update(episodes).where(*own).values(learned_at=func.now()))
+
     async def list_by_day(self, day: date, *, user_id: str) -> list[Episode]:
         """Oldest first."""
         return await self._load(

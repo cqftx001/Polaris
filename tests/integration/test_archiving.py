@@ -47,12 +47,15 @@ RETRYABLE, REJECTED = ModelErrorKind.RETRYABLE, ModelErrorKind.REJECTED
 
 class Memory(Setup):
     """``written``: what the model answers for episodes and daily notes. SUMMARY or NOTE if
-    there is nothing in it."""
+    there is nothing in it. ``learned``: the same for facts, usually none are found."""
 
     def __init__(self, engine: Any, embedder: MockEmbedder | None = None):
         super().__init__(engine)
         self.written: list[Turn] = []
         self.asked: list[str] = []
+        self.learned: list[Turn] = []
+        self.questions: list[str] = []
+        self.pause_learning: Callable[[], Any] | None = None
         self.pause: Callable[[], Any] | None = None  # awaited during the call
         self.episodes = Episodes(engine)
         self.facts = Facts(engine)
@@ -86,6 +89,14 @@ class Memory(Setup):
     async def stream(self, request: ModelRequest) -> AsyncGenerator[ModelEvent, None]:
         system = request.messages[0]
         assert isinstance(system, SystemMessage)
+        if "what a personal assistant knows" in system.content:
+            self.questions.append(request.messages[1].content)
+            if self.pause_learning:
+                await self.pause_learning()
+            turn = self.learned.pop(0) if self.learned else [Text("[]")]
+            async for event in MockProvider([turn]).stream(request):
+                yield event
+            return
         kinds = {"long-term memory": SUMMARY, "study diary": NOTE}
         for words, usual in kinds.items():
             if words in system.content:
@@ -653,8 +664,8 @@ async def test_traces_have_numbers_and_no_content(
         "polaris.archive.plain_episodes": 0,
     }
     assert {"write_daily_note", "embed_memories"} <= set(found)
-    chats = [span for span in spans() if span["name"].startswith("chat")][-2:]
-    assert [span["attributes"]["gen_ai.usage.output_tokens"] for span in chats] == [7, 8]
+    chats = [span for span in spans() if span["name"].startswith("chat")][1:]
+    assert [span["attributes"]["gen_ai.usage.output_tokens"] for span in chats] == [7, 0, 8]
     assert "50 input and 7 output tokens" in caplog.text
     for text in ("secret", "They talked", "MVCC"):
         assert text not in str(spans()) + caplog.text
@@ -683,6 +694,7 @@ def scripts(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(writing, "untrusted", lambda text, source: f"write {source}")
     monkeypatch.setitem(SCRIPTS, "write conversation", [SUMMARY])
     monkeypatch.setitem(SCRIPTS, "write day", [NOTE])
+    monkeypatch.setitem(SCRIPTS, "write summary", [[Text("[]")]])
 
 
 async def closed_session(server: Running) -> str:

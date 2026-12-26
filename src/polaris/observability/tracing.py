@@ -12,7 +12,8 @@ restart or a crash. Each execution is a root span:
 
 Processing an uploaded document leaves a trace of its own, with the document's id: an
 ``ingest_document`` span for each attempt. So does archiving a session outside of a run,
-with the id of the session. Daily notes, and the vectors of memories, have traces with random ids.
+with the id of the session, and learning facts, with that of the episode. Daily notes, and the
+vectors of memories, have traces with random ids.
 
 A step or call that is only read back from the journal gets no span, but a ``replayed`` event
 in the execution that reads it. So the trace is complete even though a crash loses the spans
@@ -32,7 +33,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from decimal import Decimal
@@ -498,6 +499,19 @@ def daily_note(episodes: int) -> Iterator[None]:
     attributes: dict[str, Attribute] = {"polaris.daily_note.episodes": episodes}
     with _root(uuid4(), is_run=False), _span("write_daily_note", attributes):
         yield
+
+
+@contextmanager
+def learning(episode_id: UUID) -> Iterator[None]:
+    """In a trace with the id of the episode."""
+    attributes: dict[str, Attribute] = {"polaris.episode.id": str(episode_id)}
+    with _root(episode_id, is_run=False), _span("learn_facts", attributes):
+        yield
+
+
+def learned(counts: Mapping[str, int]) -> None:
+    """``counts``: how many candidates had which outcome."""
+    _set(_current.get(), {f"polaris.facts.{name}": count for name, count in counts.items()})
 
 
 @contextmanager

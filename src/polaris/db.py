@@ -53,7 +53,7 @@ metadata = MetaData(
 
 
 # The newest migration, which this code needs. A test compares it with migrations/.
-SCHEMA_REVISION = "0009"
+SCHEMA_REVISION = "0010"
 
 
 def create_engine(database_url: str) -> AsyncEngine:
@@ -377,6 +377,7 @@ episodes = Table(
     Column("tsv", TSVECTOR, nullable=False),  # from rag.terms, not to_tsvector
     *_optional_embedding(),
     _timestamp("created_at"),
+    Column("learned_at", DateTime(timezone=True)),  # when facts were learned from it
     CheckConstraint("first_msg_id <= last_msg_id", name="messages"),
     # The user cannot be another one than that of the session.
     ForeignKeyConstraint(
@@ -385,6 +386,13 @@ episodes = Table(
     Index(None, "user_id", "created_at"),
     Index(None, "user_id", "day"),
     Index(None, "session_id"),
+    Index(
+        "ix_episodes_not_learned",
+        "user_id",
+        "day",
+        "last_msg_id",
+        postgresql_where=text("learned_at IS NULL"),
+    ),
     Index("ix_episodes_tsv", "tsv", postgresql_using="gin"),
 )
 
@@ -416,7 +424,8 @@ memory_facts = Table(
     *_optional_embedding(),
     _timestamp("created_at"),
     _timestamp("confirmed_at"),
-    Column("deleted_at", DateTime(timezone=True)),
+    Column("retired_at", DateTime(timezone=True)),  # it no longer holds, but stays traceable
+    Column("deleted_at", DateTime(timezone=True)),  # the user wants it to be forgotten
     _one_of("kind", FactKind),
     UniqueConstraint("id", "user_id"),  # for the foreign keys to this table
     # Checked at the end of the transaction: the old version has to make way before a new one
@@ -433,7 +442,9 @@ memory_facts = Table(
         "user_id",
         "content_hash",
         unique=True,
-        postgresql_where=text("superseded_by IS NULL AND deleted_at IS NULL"),
+        postgresql_where=text(
+            "superseded_by IS NULL AND deleted_at IS NULL AND retired_at IS NULL"
+        ),
     ),
     Index("ix_memory_facts_tsv", "tsv", postgresql_using="gin"),
 )

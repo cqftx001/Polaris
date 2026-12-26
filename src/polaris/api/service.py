@@ -25,6 +25,7 @@ from polaris.ext.skills import Skill, skill_index, skill_tool
 from polaris.memory.archive import EPISODE_TOKENS, HOOK_TIMEOUT_S, Archiver
 from polaris.memory.curator import Curator, MemoryOptions
 from polaris.memory.episodes import Episodes
+from polaris.memory.facts import Facts
 from polaris.memory.writing import Writer
 from polaris.model.embedding import EmbeddingGateway
 from polaris.rag.citations import Citations
@@ -89,6 +90,7 @@ class Service:
         if mcp:
             tools.extend(mcp.tools)
         self.episodes = Episodes(engine)
+        self.facts = Facts(engine)
         self._curator: Curator | None = None
         hooks = loop.hooks.copy()
         if memory:

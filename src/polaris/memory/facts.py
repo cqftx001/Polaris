@@ -5,7 +5,8 @@ the others show where it came from.
 
 ``forget`` leaves a tombstone for every version. Facts are learned in the background from
 episodes that still contain the words, so without it a forgotten fact would come back. Only
-the user's explicit wish removes a tombstone.
+the user's explicit wish removes a tombstone. A fact that no longer holds is retired instead:
+it cannot be found any more, but its history stays, and it may be learned again.
 
 All changes of a user's facts take one lock first. Otherwise one that has looked for
 tombstones just before ``forget`` wrote them would store the fact after all.
@@ -53,6 +54,7 @@ class Fact(DomainModel):
     version: int
     source_episode_ids: tuple[UUID, ...]
     superseded_by: UUID | None
+    retired_at: AwareDatetime | None
     created_at: AwareDatetime
     confirmed_at: AwareDatetime
 
@@ -63,13 +65,26 @@ class Outcome(StrEnum):
     CONFIRMED = "confirmed"  # it was there already
     MERGED = "merged"  # the old fact now points to another one that says the same
     FORGOTTEN = "forgotten"  # nothing was stored: the user wanted this to be forgotten
-    STALE = "stale"  # nothing was stored: the fact is not current any more, read again
+    RETIRED = "retired"  # it no longer holds
+    STALE = "stale"  # nothing was stored: something has changed meanwhile, read again
 
 
 @dataclass(frozen=True)
 class Change:
     outcome: Outcome
     fact: Fact | None  # the current one that has the content; None if nothing was stored
+
+
+@dataclass(frozen=True)
+class Reviewed:
+    """What someone knew who decided about a new fact without the lock.
+
+    The words of a forgotten fact are found by their hash. That another sentence says the same
+    was for them to judge, and they can only have done so for the tombstones they have seen.
+    """
+
+    tombstones: frozenset[UUID]
+    same_meaning: float  # a similarity from which on nobody needs to judge, see ``Embedder``
 
 
 def content_hash(content: str) -> str:
@@ -84,7 +99,11 @@ def content_hash(content: str) -> str:
 
 class Facts(MemoryRows[Fact]):
     def __init__(self, engine: AsyncEngine):
-        current = (facts.c.superseded_by.is_(None), facts.c.deleted_at.is_(None))
+        current = (
+            facts.c.superseded_by.is_(None),
+            facts.c.deleted_at.is_(None),
+            facts.c.retired_at.is_(None),
+        )
         super().__init__(engine, facts, Fact, *current)
 
     # --- changes ---
@@ -98,20 +117,21 @@ class Facts(MemoryRows[Fact]):
         source_episode_ids: Sequence[UUID] = (),
         embedding: Embedding | None = None,
         explicit: bool = False,
+        reviewed: Reviewed | None = None,
     ) -> Change:
-        """ADDED, CONFIRMED (``kind`` stays as it was) or FORGOTTEN.
+        """ADDED, CONFIRMED (``kind`` stays as it was) or FORGOTTEN. With ``reviewed`` also STALE.
 
         ``content`` is a sentence that can be understood alone. ``explicit``: the user asked
         to remember this, which overrides an earlier wish to forget it.
         """
         new = await _values(content, user_id, kind, source_episode_ids, embedding)
         async with self._changing(user_id) as conn:
-            allowed = await _allowed(conn, new, explicit)
+            objection = await _objection(conn, new, explicit, reviewed)
             if same := await self._with_content(conn, new):
                 fact = await self._confirm(conn, same, source_episode_ids)
                 return Change(Outcome.CONFIRMED, fact)
-            if not allowed:
-                return Change(Outcome.FORGOTTEN, None)
+            if objection:
+                return Change(objection, None)
             return Change(Outcome.ADDED, await self._insert(conn, new, version=1))
 
     async def supersede(
@@ -124,6 +144,7 @@ class Facts(MemoryRows[Fact]):
         source_episode_ids: Sequence[UUID] = (),
         embedding: Embedding | None = None,
         explicit: bool = False,
+        reviewed: Reviewed | None = None,
     ) -> Change:
         """UPDATED, or MERGED, CONFIRMED, FORGOTTEN, STALE.
 
@@ -135,7 +156,7 @@ class Facts(MemoryRows[Fact]):
             old = await self._current_row(conn, user_id, facts.c.id == fact_id)
             if old is None:
                 return Change(Outcome.STALE, None)
-            allowed = await _allowed(conn, new, explicit)
+            objection = await _objection(conn, new, explicit, reviewed)
             same = await self._with_content(conn, new)
             if same and same["id"] != fact_id:
                 await _point(conn, fact_id, same["id"])
@@ -144,8 +165,8 @@ class Facts(MemoryRows[Fact]):
             if same and same["kind"] == kind:
                 fact = await self._confirm(conn, same, source_episode_ids)
                 return Change(Outcome.CONFIRMED, fact)
-            if not same and not allowed:
-                return Change(Outcome.FORGOTTEN, None)
+            if not same and objection:
+                return Change(objection, None)
             await _point(conn, fact_id, new["id"])
             fact = await self._insert(conn, new, version=old["version"] + 1)
             return Change(Outcome.UPDATED, fact)
@@ -159,6 +180,22 @@ class Facts(MemoryRows[Fact]):
             if row is None:
                 raise _not_found(fact_id)
             return await self._confirm(conn, row, source_episode_ids)
+
+    async def retire(
+        self, fact_id: UUID, *, user_id: str, source_episode_ids: Sequence[UUID] = ()
+    ) -> Change:
+        """RETIRED or STALE. The fact no longer holds, and nothing takes its place."""
+        async with self._changing(user_id) as conn:
+            row = await self._current_row(conn, user_id, facts.c.id == fact_id)
+            if row is None:
+                return Change(Outcome.STALE, None)
+            joined = list(dict.fromkeys([*row["source_episode_ids"], *source_episode_ids]))
+            await conn.execute(
+                update(facts)
+                .where(facts.c.id == fact_id)
+                .values(retired_at=func.now(), source_episode_ids=joined)
+            )
+            return Change(Outcome.RETIRED, None)
 
     async def forget(self, fact_id: UUID, *, user_id: str) -> None:
         """All versions, also newer ones than the one named: it may have been updated since."""
@@ -207,11 +244,63 @@ class Facts(MemoryRows[Fact]):
             raise _not_found(fact_id)
         return found[0]
 
-    async def list_current(self, *, user_id: str, limit: int) -> list[Fact]:
+    async def list_current(
+        self, *, user_id: str, limit: int, offset: int = 0, kind: FactKind | None = None
+    ) -> list[Fact]:
         """Those confirmed last come first."""
-        return await self._load(
-            self._select(user_id).order_by(facts.c.confirmed_at.desc(), facts.c.id).limit(limit)
+        query = self._select(user_id).order_by(facts.c.confirmed_at.desc(), facts.c.id)
+        if kind:
+            query = query.where(facts.c.kind == kind)
+        return await self._load(query.limit(limit).offset(offset))
+
+    async def with_content(self, content: str, *, user_id: str) -> Fact | None:
+        """The current one with these words, as ``content_hash`` compares them."""
+        same = facts.c.content_hash == content_hash(content)
+        found = await self._load(self._select(user_id).where(same))
+        return found[0] if found else None
+
+    async def is_forgotten(
+        self, content: str, embedding: Embedding | None, *, user_id: str, reviewed: Reviewed
+    ) -> bool:
+        """Whether ``add`` would refuse this now, without asking anyone what it means."""
+        new = {
+            "user_id": user_id,
+            "content_hash": content_hash(content),
+            **(embedding.columns() if embedding else {}),
+        }
+        async with self._engine.connect() as conn:
+            return await _is_forgotten(conn, new, reviewed)
+
+    async def tombstones(self, *, user_id: str) -> frozenset[UUID]:
+        query = select(tombstones.c.id).where(tombstones.c.user_id == user_id)
+        async with self._engine.connect() as conn:
+            return frozenset((await conn.execute(query)).scalars())
+
+    async def forgotten_like(
+        self, embedding: Embedding, *, user_id: str, similarity: float, limit: int
+    ) -> list[str]:
+        """The words of forgotten facts, only to recognize them, and the nearest first."""
+        distance = tombstones.c.embedding.cosine_distance(list(embedding.vector))
+        query = (
+            select(facts.c.content)
+            .join(tombstones, tombstones.c.fact_id == facts.c.id)
+            .where(
+                tombstones.c.user_id == user_id,
+                tombstones.c.embedding_model == embedding.model,
+                distance <= 1 - similarity,
+            )
+            .order_by(distance, tombstones.c.id)
+            .limit(limit)
         )
+        async with self._engine.connect() as conn:
+            return list((await conn.execute(query)).scalars())
+
+    async def set_tombstone_vector(self, id: UUID, embedding: Embedding, *, user_id: str) -> bool:
+        """False if the user wants the fact back meanwhile."""
+        own = (tombstones.c.id == id, tombstones.c.user_id == user_id)
+        async with self._engine.begin() as conn:
+            result = await conn.execute(update(tombstones).where(*own).values(embedding.columns()))
+        return bool(result.rowcount)
 
     async def history(self, fact_id: UUID, *, user_id: str) -> list[Fact]:
         """All versions, the current one first, whichever of them is named."""
@@ -287,17 +376,37 @@ async def _values(
     }
 
 
-async def _allowed(conn: AsyncConnection, new: dict[str, Any], explicit: bool) -> bool:
-    """False if the user wanted it to be forgotten, unless they now ask for it."""
-    same = (
-        tombstones.c.user_id == new["user_id"],
-        tombstones.c.content_norm_hash == new["content_hash"],
-    )
+async def _objection(
+    conn: AsyncConnection, new: dict[str, Any], explicit: bool, reviewed: Reviewed | None
+) -> Outcome | None:
+    """FORGOTTEN if the user wanted that, unless they now ask for it. STALE if they have
+    forgotten something since the review."""
+    own = tombstones.c.user_id == new["user_id"]
     if explicit:
-        await conn.execute(delete(tombstones).where(*same))
-        return True
-    found = await conn.execute(select(tombstones.c.id).where(*same).limit(1))
-    return found.first() is None
+        same = tombstones.c.content_norm_hash == new["content_hash"]
+        await conn.execute(delete(tombstones).where(own, same))
+        return None
+    if await _is_forgotten(conn, new, reviewed):
+        return Outcome.FORGOTTEN
+    if reviewed:
+        unseen = tombstones.c.id.not_in(reviewed.tombstones)
+        if (await conn.execute(select(tombstones.c.id).where(own, unseen).limit(1))).first():
+            return Outcome.STALE
+    return None
+
+
+async def _is_forgotten(
+    conn: AsyncConnection, new: dict[str, Any], reviewed: Reviewed | None
+) -> bool:
+    same = tombstones.c.content_norm_hash == new["content_hash"]
+    if reviewed and "embedding" in new:
+        distance = tombstones.c.embedding.cosine_distance(new["embedding"])
+        same |= (tombstones.c.embedding_model == new["embedding_model"]) & (
+            distance <= 1 - reviewed.same_meaning
+        )
+    own = tombstones.c.user_id == new["user_id"]
+    found = await conn.execute(select(tombstones.c.id).where(own, same).limit(1))
+    return found.first() is not None
 
 
 async def _point(conn: AsyncConnection, old: UUID, new: UUID) -> None:

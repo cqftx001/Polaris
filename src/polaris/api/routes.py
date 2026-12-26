@@ -16,6 +16,7 @@ from polaris.api.schemas import (
     Decision,
     DocumentList,
     DocumentView,
+    FactList,
     Health,
     McpServerList,
     McpServerView,
@@ -43,6 +44,7 @@ from polaris.core.messages import TOOL_NAME_PATTERN, AssistantMessage
 from polaris.core.sessions import SessionRecord
 from polaris.ext.mcp_host.config import SERVER_NAME
 from polaris.memory.episodes import DailyNote
+from polaris.memory.kinds import FactKind
 from polaris.rag.parsing import MAX_FILE_BYTES, MESSAGES, DocumentError
 from polaris.security.rules import Rule
 from polaris.tools.notes import Note
@@ -428,3 +430,22 @@ async def get_daily_note(day: date, app: App, user: User) -> DailyNote:
     if note is None:
         raise ApiError(404, "not_found", "There is no note for this day.")
     return note
+
+
+@router.get("/facts")
+async def list_facts(
+    app: App,
+    user: User,
+    kind: FactKind | None = None,
+    limit: Limit = 50,
+    offset: Annotated[int, Query(ge=0, le=10**6)] = 0,
+) -> FactList:
+    """What Polaris has learned about you and holds now. Those confirmed last come first."""
+    found = await app.facts.list_current(user_id=user, limit=limit, offset=offset, kind=kind)
+    return FactList(facts=found)
+
+
+@router.get("/facts/{fact_id}/history")
+async def get_fact_history(fact_id: UUID, app: App, user: User) -> FactList:
+    """All versions of a fact, the latest first, whichever of them is named."""
+    return FactList(facts=await app.facts.history(fact_id, user_id=user))

@@ -1,4 +1,4 @@
-"""Asks the model for a text about earlier conversations: an episode or a daily note.
+"""Asks the model about earlier conversations: for an episode, a daily note or facts.
 
 These calls do not belong to a run, so they are not in the budget of one. The log has their
 tokens.
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 
 from polaris.context.compaction import THINKING_TOKENS, usable_text
 from polaris.core.messages import SystemMessage, UserMessage
@@ -31,7 +32,19 @@ class Writer:
         self._gateway = gateway
 
     async def write(self, instructions: str, text: str, source: str, *, tokens: int) -> str | None:
-        """At most about ``tokens`` of text. None if the model cannot write about this.
+        """At most about ``tokens`` of text. None if the model cannot write about this."""
+        return await self.ask(instructions, text, source, tokens=tokens, read=str)
+
+    async def ask[Answer](
+        self,
+        instructions: str,
+        text: str,
+        source: str,
+        *,
+        tokens: int,
+        read: Callable[[str], Answer],
+    ) -> Answer | None:
+        """``read`` raises ValueError if the text is not what was asked for.
 
         Raises ModelProviderError, IncompleteResponse and TimeoutError if it may work later.
         """
@@ -51,21 +64,24 @@ class Writer:
                     tracing.model_gave_no_answer("model_error", error.kind)
                     if error.kind not in _ABOUT_THE_CONTENT:
                         raise
-                    logger.warning("the model does not write about a %s: %s", source, error.kind)
+                    logger.warning("the model gives no answer about the %s: %s", source, error.kind)
                     return None
                 tracing.model_answered(
                     usage=response.usage, finish_reason=response.finish_reason, cost_usd=None
                 )
             logger.info(
-                "wrote about a %s with %d input and %d output tokens",
+                "answer about the %s with %d input and %d output tokens",
                 source,
                 response.usage.input_tokens,
                 response.usage.output_tokens,
             )
             written = str(storable(response.content)).strip()
             if not response.tool_calls and usable_text(written, response.finish_reason, tokens):
-                return written
-            logger.warning("the text about a %s cannot be used", source)
+                try:
+                    return read(written)
+                except ValueError:
+                    pass  # the message could quote the text
+            logger.warning("the answer about the %s cannot be used", source)
             if response.finish_reason == "content_filter":
                 return None
         return None

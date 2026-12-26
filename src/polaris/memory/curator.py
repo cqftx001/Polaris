@@ -1,8 +1,8 @@
 """Looks after the memory in the background, for all users, one thing at a time (T3.2).
 
 - Archives sessions that the user has ended, or that were quiet for 30 minutes.
-- Gives episodes and facts their vectors. Nothing else does, so that storing them never
-  depends on the embedding service.
+- Gives episodes, facts and tombstones the vectors they lack.
+- Learns facts about the user from the episodes.
 - Writes a note about each day that is over, and again if more of that day was archived.
 
 All state is in the database, so a crash only costs the call that was in progress. What fails is
@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
@@ -25,11 +25,20 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from polaris.context.tokens import estimate_tokens
 from polaris.core.sessions import active_run
-from polaris.db import daily_notes, episodes, memory_facts, messages, runs, sessions
+from polaris.db import (
+    daily_notes,
+    episodes,
+    memory_facts,
+    memory_tombstones,
+    messages,
+    runs,
+    sessions,
+)
 from polaris.memory.archive import Archiver
 from polaris.memory.episodes import MAX_NOTE_CHARS, Episode, Episodes
 from polaris.memory.facts import Facts
-from polaris.memory.rows import Embedding, MemoryRows
+from polaris.memory.learning import Learner
+from polaris.memory.rows import Embedding
 from polaris.memory.writing import Writer
 from polaris.model.embedding import EmbeddingGateway
 from polaris.model.types import ModelErrorKind, ModelProviderError
@@ -89,6 +98,7 @@ class Curator:
         self._now = now
         self._episodes = Episodes(engine)
         self._facts = Facts(engine)
+        self._learner = Learner(self._episodes, self._facts, writer, embeddings)
         self._later = Postponed(clock)
         self._wanted = asyncio.Event()
 
@@ -108,7 +118,12 @@ class Curator:
 
     async def round(self) -> None:
         """Everything that is due now."""
-        for work in (self._archive_sessions, self._add_vectors, self._write_daily_notes):
+        for work in (
+            self._archive_sessions,
+            self._add_vectors,
+            self._learn,
+            self._write_daily_notes,
+        ):
             try:
                 await work()
             except Exception:  # most likely the database
@@ -147,23 +162,30 @@ class Curator:
         if self._embeddings is None:
             return
         current = memory_facts.c.superseded_by.is_(None) & memory_facts.c.deleted_at.is_(None)
-        for rows, table, text, shown in (
-            (self._episodes, episodes, episodes.c.summary, true()),
-            (self._facts, memory_facts, memory_facts.c.content, current),
+        forgotten = memory_tombstones.c.fact_id == memory_facts.c.id
+        for store, table, text, shown in (
+            (self._episodes.set_vector, episodes, episodes.c.summary, true()),
+            (self._facts.set_vector, memory_facts, memory_facts.c.content, current),
+            (
+                self._facts.set_tombstone_vector,
+                memory_tombstones,
+                memory_facts.c.content,
+                forgotten,
+            ),
         ):
             missing = (
                 select(table.c.id, table.c.user_id, text)
                 .where(shown, table.c.embedding_model.is_distinct_from(self._embeddings.model))
-                .order_by(table.c.created_at, table.c.id)
+                .order_by(table.c.get("created_at", table.c.id), table.c.id)
                 .limit(_VECTORS)
             )
             with self._later.unless_waiting(table.name) as due:
                 while due and (
                     found := await self._rows(missing.where(table.c.id.not_in(self._later.ids())))
                 ):
-                    await self._embed(rows, found)
+                    await self._embed(store, found)
 
-    async def _embed(self, rows: MemoryRows[Any], found: list[Any]) -> None:
+    async def _embed(self, store: Callable[..., Awaitable[bool]], found: list[Any]) -> None:
         assert self._embeddings
         texts = [text for _, _, text in found]
         with tracing.memory_vectors(len(texts)):
@@ -174,14 +196,29 @@ class Curator:
                     raise
                 if len(found) > 1:  # find out which one it is
                     for one in found:
-                        await self._embed(rows, [one])
+                        await self._embed(store, [one])
                     return
                 logger.warning("a memory gets no vector: %s", error.kind)
                 self._later.postpone(found[0][0])
                 return
         for (id_, user_id, _), vector in zip(found, vectors, strict=True):
             embedding = Embedding(self._embeddings.model, vector)
-            await rows.set_vector(id_, embedding, user_id=user_id)
+            await store(id_, embedding, user_id=user_id)
+
+    # --- facts ---
+
+    async def _learn(self) -> None:
+        """In the order in which the user said it, because a later statement takes the place of
+        an earlier one. If one fails, the later ones of this user wait with it."""
+        query = (
+            select(episodes.c.id, episodes.c.user_id)
+            .where(episodes.c.learned_at.is_(None))
+            .order_by(episodes.c.user_id, episodes.c.day, episodes.c.last_msg_id)
+        )
+        for episode_id, user_id in await self._rows(query):
+            with self._later.unless_waiting(("learn", user_id)) as due:
+                if due:
+                    await self._learner.learn(episode_id, user_id=user_id)
 
     # --- daily notes ---
 
