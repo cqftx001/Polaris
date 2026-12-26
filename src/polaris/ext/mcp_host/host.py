@@ -217,6 +217,8 @@ def _output(result: types.CallToolResult, side_effect: SideEffect) -> ToolOutput
     refused = (
         side_effect is SideEffect.LOCAL and isinstance(data, dict) and data.get("applied") is False
     )
+    if refused and data and data.get("retryable") is True:
+        raise ToolUnavailable(text)
     if side_effect is SideEffect.NONE or refused:
         raise ToolError(text)
     raise OutcomeUnknown(f"The tool reported an error: {text}")

@@ -40,6 +40,7 @@ _TRANSIENT = {
     ToolErrorCode.TIMEOUT.value,
     ToolErrorCode.INTERNAL_ERROR.value,
     ToolErrorCode.UNAVAILABLE.value,
+    ToolErrorCode.INTERRUPTED.value,  # its process died too often. Another run may do better
 }
 
 

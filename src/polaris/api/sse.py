@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -33,6 +34,7 @@ from uuid import UUID
 from starlette.responses import StreamingResponse
 from starlette.types import Send
 
+from polaris.api.schemas import WorkflowView
 from polaris.core.broadcast import Broadcaster
 from polaris.core.events import RunStatus, RunStatusChanged
 from polaris.core.journal import Journal
@@ -108,6 +110,25 @@ async def run_events(
             pause = read_at + options.interval_s(broadcaster.reader_count) - clock()
             if pause > 0 and not broadcaster.closing:
                 await asyncio.sleep(pause)
+
+
+async def workflow_events(
+    changes: AsyncGenerator[WorkflowView | None, None], options: StreamOptions
+) -> AsyncGenerator[str, None]:
+    """None is for nothing new. Without ids: each event has the whole state."""
+    clock = asyncio.get_running_loop().time
+    last_sent = clock()
+    ended = False
+    async with aclosing(changes):
+        async for view in changes:
+            if view is not None:
+                yield _format("state", view.model_dump_json())
+                last_sent, ended = clock(), view.status.ended
+            elif clock() - last_sent >= options.heartbeat_s:
+                yield ": heartbeat\n\n"
+                last_sent = clock()
+    if ended:
+        yield _format("end", "{}")
 
 
 def _format(event: str, data: str, seq: int | None = None) -> str:

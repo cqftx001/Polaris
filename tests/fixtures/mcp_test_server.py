@@ -38,10 +38,10 @@ def write(text: str, how: str = "") -> CallToolResult:
     """Write something down."""
     if how == "die first":
         os._exit(1)
-    if how == "refuse":
+    if how in {"refuse", "refuse for now"}:
         return CallToolResult(
             content=[TextContent(type="text", text="a conflict")],
-            structured_content={"applied": False},
+            structured_content={"applied": False, "retryable": how != "refuse"},
             is_error=True,
         )
     note("written", text)

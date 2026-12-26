@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from dataclasses import asdict
 from datetime import date
 from typing import Annotated
@@ -7,6 +9,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
+from pydantic import JsonValue
 from starlette.datastructures import UploadFile
 
 from polaris.api.errors import ApiError
@@ -37,9 +40,14 @@ from polaris.api.schemas import (
     SessionList,
     SkillList,
     SkillView,
+    WorkflowAnswer,
+    WorkflowList,
+    WorkflowStart,
+    WorkflowSummary,
+    WorkflowView,
 )
 from polaris.api.service import Service
-from polaris.api.sse import EventStream, parse_event_id, run_events
+from polaris.api.sse import EventStream, parse_event_id, run_events, workflow_events
 from polaris.core.events import InvocationStatus, RunStatus
 from polaris.core.messages import TOOL_NAME_PATTERN, AssistantMessage
 from polaris.core.sessions import SessionRecord
@@ -50,6 +58,7 @@ from polaris.memory.kinds import FactKind
 from polaris.rag.parsing import MAX_FILE_BYTES, MESSAGES, DocumentError
 from polaris.security.rules import Rule
 from polaris.tools.notes import Note
+from polaris.workflow.manager import WorkflowRecord
 
 
 def get_service(request: Request) -> Service:
@@ -306,9 +315,12 @@ async def stream_events(
 
 
 def _rule(app: Service, rule: Rule) -> RuleView:
-    names = set(app.registry.names)
+    # A rule holds for the tools of programs too, though the model does not have them.
+    programs = app.mcp.program_tools if app.mcp else ()
+    names = {*app.registry.names, *(tool.name for tool in programs)}
     if rule.tool_name.endswith("*"):
-        names = {tool.server.prefix for tool in app.mcp.tools if tool.server} if app.mcp else set()
+        servers = [*(app.mcp.tools if app.mcp else ()), *programs]
+        names = {tool.server.prefix for tool in servers if tool.server}
     registered = rule.tool_name in names
     return RuleView(registered=registered, **rule.model_dump())
 
@@ -476,3 +488,80 @@ async def forget_fact(fact_id: UUID, app: App, user: User) -> None:
     """Forgets all versions of it. Summaries of conversations that mention it are not used until
     they are written again without it. The messages themselves stay in their sessions."""
     await app.forget_fact(fact_id, user_id=user)
+
+
+@router.post("/workflows", status_code=202)
+async def start_workflow(
+    body: WorkflowStart,
+    app: App,
+    user: User,
+    idempotency_key: Annotated[str | None, Header(min_length=1, max_length=200)] = None,
+) -> WorkflowView:
+    """With an Idempotency-Key, repeating the request returns the same workflow."""
+    app.require_worker()
+    if body.name not in app.workflows.names:
+        raise ApiError(404, "not_found", "This server has no such workflow.")
+    workflow_id = await app.workflows.start(
+        body.name, body.input, user_id=user, key=idempotency_key
+    )
+    return await _workflow(app, workflow_id, user)
+
+
+@router.get("/workflows")
+async def list_workflows(
+    app: App, user: User, limit: Limit = 50, offset: Annotated[int, Query(ge=0, le=10**6)] = 0
+) -> WorkflowList:
+    """Newest first."""
+    found = await app.workflows.list_recent(user_id=user, limit=limit, offset=offset)
+    fields = set(WorkflowSummary.model_fields)
+    return WorkflowList(
+        available=app.workflows.names,
+        workflows=[WorkflowSummary(**record.model_dump(include=fields)) for record in found],
+    )
+
+
+@router.get("/workflows/{workflow_id}")
+async def get_workflow(workflow_id: UUID, app: App, user: User) -> WorkflowView:
+    return await _workflow(app, workflow_id, user)
+
+
+@router.post("/workflows/{workflow_id}/answers", status_code=202)
+async def answer_workflow(
+    workflow_id: UUID, body: WorkflowAnswer, app: App, user: User
+) -> WorkflowView:
+    """Answer one of its ``questions``. The same answer again changes nothing; another one, or
+    one that it does not wait for, gets a 409."""
+    app.require_worker()
+    await app.workflows.answer(workflow_id, body.about, body.answer, user_id=user)
+    return await _workflow(app, workflow_id, user)
+
+
+@router.post("/workflows/{workflow_id}/cancel", status_code=202)
+async def cancel_workflow(workflow_id: UUID, app: App, user: User) -> WorkflowView:
+    """Harmless if it has ended. What it has done until then stays."""
+    await app.workflows.cancel(workflow_id, user_id=user)
+    return await _workflow(app, workflow_id, user)
+
+
+@router.get("/workflows/{workflow_id}/events", response_class=EventStream)
+async def stream_workflow(workflow_id: UUID, app: App, user: User) -> Response:
+    """A ``state`` with what GET returns, now and after each change, and an ``end``. There is
+    nothing to resume: a new connection begins with the present state."""
+    await app.workflows.get(workflow_id, user_id=user)
+
+    async def views() -> AsyncGenerator[WorkflowView | None, None]:
+        async with aclosing(app.workflows.watch(workflow_id, user_id=user)) as changes:
+            async for change in changes:
+                yield _workflow_view(*change) if change else None
+
+    return EventStream(workflow_events(views(), app.stream_options))
+
+
+async def _workflow(app: Service, workflow_id: UUID, user_id: str) -> WorkflowView:
+    record = await app.workflows.get(workflow_id, user_id=user_id)
+    return _workflow_view(record, await app.workflows.view(record))
+
+
+def _workflow_view(record: WorkflowRecord, progress: dict[str, JsonValue]) -> WorkflowView:
+    fields = set(WorkflowView.model_fields) - {"progress"}
+    return WorkflowView(**record.model_dump(include=fields), progress=progress)

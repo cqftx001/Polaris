@@ -72,6 +72,7 @@ class ApiSettings:
     context_tokens: int = 64_000
     skills_dir: Path = Path("skills")  # there may be none
     mcp_config: Path = Path("config/mcp_servers.toml")  # there may be none
+    workflows_config: Path = Path("config/workflows.toml")  # there may be none
     memory: bool = True
     timezone: ZoneInfo | None = None  # None: the one of this computer
 
@@ -103,6 +104,7 @@ def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
         context_tokens=_context_tokens(source.get("POLARIS_CONTEXT_TOKENS") or default_context),
         skills_dir=_skills_dir(source.get("POLARIS_SKILLS_DIR")),
         mcp_config=mcp_config_path(source),
+        workflows_config=_file(source, "POLARIS_WORKFLOWS_CONFIG", "config/workflows.toml"),
         memory=_on(source, "POLARIS_MEMORY"),
         timezone=_timezone(source.get("POLARIS_TIMEZONE")),
     )
@@ -134,10 +136,15 @@ def _skills_dir(value: str | None) -> Path:
 
 def mcp_config_path(env: Mapping[str, str] | None = None) -> Path:
     """The lock file is next to it. ``/dev/null`` is a way to have no servers."""
-    value = (os.environ if env is None else env).get("POLARIS_MCP_CONFIG")
+    source = os.environ if env is None else env
+    return _file(source, "POLARIS_MCP_CONFIG", "config/mcp_servers.toml")
+
+
+def _file(source: Mapping[str, str], name: str, default: str) -> Path:
+    value = source.get(name)
     if value and (not Path(value).exists() or Path(value).is_dir()):
-        raise ValueError("POLARIS_MCP_CONFIG is not a file")
-    return Path(value or "config/mcp_servers.toml")
+        raise ValueError(f"{name} is not a file")
+    return Path(value or default)
 
 
 # One tool result can take 20,000 of them, and it must fit beside the rest.

@@ -42,6 +42,7 @@ from polaris.memory.kinds import FactKind
 from polaris.rag.parsing import Format
 from polaris.rag.status import DocumentStatus
 from polaris.security.permissions import ApprovalStatus, AskReason, Permission
+from polaris.workflow.status import WorkflowStatus
 
 metadata = MetaData(
     naming_convention={
@@ -55,7 +56,7 @@ metadata = MetaData(
 
 
 # The newest migration, which this code needs. A test compares it with migrations/.
-SCHEMA_REVISION = "0012"
+SCHEMA_REVISION = "0013"
 
 # Made by a migration, but not in the models below: only the code of LangGraph uses them.
 _LANGGRAPH_TABLES = {
@@ -500,4 +501,23 @@ memory_tombstones = Table(
     _timestamp("deleted_at"),
     ForeignKeyConstraint(["fact_id", "user_id"], ["memory_facts.id", "memory_facts.user_id"]),
     Index(None, "user_id", "content_norm_hash"),
+)
+
+workflows = Table(
+    "workflows",
+    metadata,
+    Column("id", Uuid, primary_key=True),  # also the thread of LangGraph
+    Column("user_id", Text, nullable=False),
+    Column("name", Text, nullable=False),
+    Column("input", JSONB, nullable=False),
+    Column("status", Text, nullable=False, server_default="running"),
+    Column("reason", Text),
+    Column("cancel_requested", Boolean, nullable=False, server_default=text("false")),
+    Column("questions", JSONB, nullable=False, server_default=text("'[]'")),
+    Column("answers", JSONB, nullable=False, server_default=text("'{}'")),  # by question
+    Column("result", JSONB),  # once it has ended: the state of LangGraph is deleted then
+    _timestamp("created_at"),
+    _timestamp("updated_at"),
+    _one_of("status", WorkflowStatus),
+    Index(None, "user_id", "created_at"),
 )

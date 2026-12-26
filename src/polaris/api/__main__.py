@@ -23,6 +23,7 @@ from polaris.observability import export, logs
 from polaris.tools.executor import ToolExecutor
 from polaris.tools.registry import ToolRegistry
 from polaris.tools.sandbox import Sandbox
+from polaris.workflow.definition import load_workflows
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,8 @@ def main() -> int:
     logs.configure(log_settings.format, log_settings.level)
     try:
         mcp = load_host(settings.mcp_config) if settings.mcp_config.exists() else None
+        path = settings.workflows_config
+        workflows = load_workflows(path) if path.exists() else []
     except ValueError as error:
         print(f"polaris: {error}", file=sys.stderr)
         return 2
@@ -83,6 +86,7 @@ def main() -> int:
         mcp=mcp,
         sandbox=Sandbox(),  # without Docker the tool says that it is not available
         memory=MemoryOptions(settings.timezone) if settings.memory else None,
+        workflows=workflows,
         on_stop=stop,
     )
     Server(app, settings.host, settings.port).run()  # exits with 3 if the app cannot start

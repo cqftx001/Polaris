@@ -183,11 +183,13 @@ DECLARED = {
         ("retry_safe", "hang", "timeout", 1),
         ("retry_safe", "fail", "internal_error", 1),
         ("retry_safe", "refuse", "tool_failed", 0),
+        ("retry_safe", "refuse for now", "unavailable", 0),
         ("external", "die first", "outcome_unknown", 0),
         ("external", "die after", "outcome_unknown", 1),
         ("external", "hang", "outcome_unknown", 1),
         ("external", "fail", "outcome_unknown", 1),
         ("external", "refuse", "outcome_unknown", 0),  # only our own servers are believed
+        ("external", "refuse for now", "outcome_unknown", 0),
     ],
 )
 async def test_every_failure_after_the_call_was_sent(
@@ -201,9 +203,9 @@ async def test_every_failure_after_the_call_was_sent(
         result = await call(running, "mcp__test__write", text="x", how=how)
         assert (result.status, result.error_code) == ("error", code)
         assert ("may already have taken effect" in result.content) == (
-            declared != "none" and code != "tool_failed"
+            declared != "none" and code not in {"tool_failed", "unavailable"}
         )
-        if how in {"fail", "refuse"}:  # the words of the server
+        if how == "fail" or how.startswith("refuse"):  # the words of the server
             assert ("Error executing" if how == "fail" else "a conflict") in result.content
     assert len(setup.read("written")) == written
 

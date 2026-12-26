@@ -79,7 +79,7 @@ select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "SIM", "RUF"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["src", "tests", "eval"]
+files = ["src", "tests", "eval", "packs"]
 mypy_path = "src"
 
 [[tool.mypy.overrides]]
