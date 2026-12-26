@@ -34,8 +34,8 @@ from polaris.ext.mcp_host.connection import connect, locked
 
 
 async def read_tools(name: str, config: ServerConfig) -> dict[str, types.Tool]:
-    # What the server prints to stderr is shown here, to find out why it does not start.
-    async with connect(name, config, errlog=sys.stderr, on_end=lambda: None) as (_, tools):
+    # What the server prints to stderr is shown, to find out why it does not start.
+    async with connect(name, config, errlog=None, on_end=lambda: None) as (_, tools):
         return tools
 
 

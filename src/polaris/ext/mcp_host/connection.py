@@ -14,7 +14,7 @@ from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager
 from enum import StrEnum
 from types import TracebackType
-from typing import Any, TextIO
+from typing import Any
 
 import anyio
 import mcp_types as types
@@ -82,7 +82,7 @@ class _Watched:
 
 @asynccontextmanager
 async def connect(
-    name: str, config: ServerConfig, *, errlog: TextIO | int, on_end: Callable[[], None]
+    name: str, config: ServerConfig, *, errlog: int | None, on_end: Callable[[], None]
 ) -> AsyncGenerator[tuple[ClientSession, dict[str, types.Tool]]]:
     """Start the server, and stop it at the end, by force after about four seconds.
 
@@ -96,7 +96,7 @@ async def connect(
         args=list(config.args),
         env={key: os.environ[key] for key in config.env if key in os.environ},
     )
-    # The SDK only passes ``errlog`` on to the new process, which takes a number as well.
+    # The SDK only passes ``errlog`` on to the new process. None: the same stderr as ours.
     async with (
         stdio_client(params, errlog) as (read, write),  # type: ignore[arg-type]
         ClientSession(_Watched(read, on_end), write) as session,
