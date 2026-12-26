@@ -185,11 +185,38 @@ curl -s $API/facts/$ID/history -H "$AUTH"         # all versions
 `POLARIS_TIMEZONE` says when a day ends. Without it, it is the time zone of the computer, which in a
 container is often UTC.
 
-Nothing reads this memory in a conversation yet.
+At the start of each run, the model is told what fits your question: up to 8 preferences and
+circumstances, those confirmed last first, and up to 5 other facts or earlier conversations that are
+about the question. This takes at most about 1,500 tokens. Without an answer from the embedding
+service within 2 seconds, only words count. To see what a run was told:
+
+```bash
+curl -s $API/runs/$RUN/memories -H "$AUTH"
+```
+
+You can also say "remember that ..." or "forget that ...". Or forget a fact yourself:
+
+```bash
+curl -s -X DELETE $API/facts/$ID -H "$AUTH"
+```
+
+The fact is gone from then on, and so are summaries and daily notes that may mention it, until the
+model has written them again without it. If it cannot, they stay out of use. The messages themselves
+are not changed: they are still in their session, and continuing that session shows them to the
+model again. The database also keeps the words of the fact, to recognize it if it comes up again.
+
+A fact or a conversation that may contain what a document or a web page said counts as untrusted. A
+run that is told one asks before it sends anything out, also for tools you have allowed, and before
+it forgets something. If you have read such a fact (`"tainted": true` in `/v1/facts`) and it is
+right, say so, and it no longer has this effect:
+
+```bash
+curl -s -X POST $API/facts/$ID/confirm -H "$AUTH"
+```
 
 What it costs: one call to the model for each archived part of up to about 20,000 tokens, up to two
-to learn facts from it (more if an answer cannot be used or a fact has just changed), and one for
-each daily note. A short conversation took about 700 tokens in and 500 out, its note 500 and 1,100,
+to learn facts from it (more if an answer cannot be used or a fact has just changed), one for each
+daily note, and one for each summary that may mention something you have forgotten. A short conversation took about 700 tokens in and 500 out, its note 500 and 1,100,
 the two calls for facts 1,300 and 1,200. They are sent to the provider that answers, are not in the
 budget of a run, and the log has their tokens. At the first start, all earlier conversations are
 archived too. If the model refuses a conversation, only your questions are kept. Runs it had already
