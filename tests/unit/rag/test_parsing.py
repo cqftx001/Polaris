@@ -57,6 +57,32 @@ def test_embedded_pictures_are_left_out() -> None:
     assert block == "![x](data:image/png;base64,...) after"
 
 
+def test_what_a_reader_does_not_see_is_left_out() -> None:
+    text = (
+        '# One\n\ntext\n\n---\n\n<a id="x"></a><!-- topic: x -->\n<a id="y"></a>\n\n'
+        "<!-- a\n\ncomment -->\n\n# Two\n\n<!-- c --> seen\n\n<b>bold</b>\n\n"
+        "<details><summary>More</summary>\n\n![](a.png)\n\n`<a>`\n\n```\n---\n```\n"
+    )
+    parsed = parse(text.encode(), Format.MARKDOWN)
+    assert outline(parsed) == [
+        ((), None, []),
+        (("One",), None, ["text"]),
+        (
+            ("Two",),
+            None,
+            [
+                "<!-- c --> seen",
+                "<b>bold</b>",
+                "<details><summary>More</summary>",
+                "![](a.png)",
+                "`<a>`",
+                "```\n---\n```",
+            ],
+        ),
+    ]
+    assert reason(b"<!-- only this -->\n", Format.MARKDOWN) is DocumentError.NO_TEXT
+
+
 def test_pdf() -> None:
     data = pdf(
         ["第一章 索引", "范围查询要用的数据结构是一棵树，它的叶子节", "点按顺序链接。", "End."],
