@@ -1,0 +1,10 @@
+{"number": 1, "name": "回答丢失", "fault": "通知已送达，服务在回答前退出", "expected": "问用户，自己不重发", "delivered": 1, "status": "needs_attention", "questions": ["needs_attention"], "answer": "succeeded", "delivered_at_end": 1, "status_at_end": "succeeded"}
+{"number": 2, "name": "送达后被杀", "fault": "通知已送达，Polaris 在结果落库前被杀", "expected": "问用户，自己不重发", "delivered": 1, "status": "needs_attention", "questions": ["needs_attention"], "answer": "succeeded", "delivered_at_end": 1, "status_at_end": "succeeded"}
+{"number": 3, "name": "送达前被杀", "fault": "服务收到请求但还没送达，Polaris 被杀", "expected": "问用户；用户选择重试后恰好送达一次", "delivered": 0, "status": "needs_attention", "questions": ["needs_attention"], "answer": "retry", "delivered_at_end": 1, "status_at_end": "succeeded"}
+{"number": 4, "name": "超时", "fault": "通知已送达，服务到了工具的时限还没回答", "expected": "问用户，自己不重发", "delivered": 1, "status": "needs_attention", "questions": ["needs_attention"], "answer": "succeeded", "delivered_at_end": 1, "status_at_end": "succeeded"}
+{"number": 5, "name": "模型回答落库后被杀", "fault": "第一个回答和通知都已落库，等第二个回答时被杀", "expected": "已落库的回答不再问模型，通知不重发", "delivered": 1, "status": "succeeded", "questions": []}
+{"number": 6, "name": "模型的流中断", "fault": "模型给出工具调用后连接断开", "expected": "重新生成这个回答，断掉的那次不执行", "delivered": 1, "status": "succeeded", "questions": []}
+{"number": 7, "name": "等审批时被杀", "fault": "Polaris 等审批时被杀，没有服务在运行时用户批准", "expected": "重启后恰好送达一次", "delivered": 1, "status": "succeeded", "questions": ["paused"]}
+{"number": 8, "name": "重复批准", "fault": "同一个批准同时发 5 次，之后再发一次", "expected": "只有一次有效，恰好送达一次", "delivered": 1, "status": "succeeded", "questions": ["paused"]}
+{"number": 9, "name": "工作流节点重跑", "fault": "子任务已完成，节点的结果落库前被杀", "expected": "节点重跑，但子任务不重做", "delivered": 1, "status": "succeeded", "questions": []}
+{"number": 10, "name": "数据库断开", "fault": "通知已送达，Polaris 正要写结果时数据库断开", "expected": "问用户，自己不重发", "delivered": 1, "status": "needs_attention", "questions": ["needs_attention"], "answer": "succeeded", "delivered_at_end": 1, "status_at_end": "succeeded"}

@@ -1,0 +1,68 @@
+{"question": "e2-02-q2", "mode": "l2_l3", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "正确指出数据库方案压测到 800 QPS 就无法继续提升。"}
+{"question": "e2-06-q5", "mode": "l2", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "明确说明没有用户个人软考日期的记录，且未编造日期。"}
+{"question": "e2-02-q1", "mode": "l2", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "虽然预扣和落库方案正确，但声称没有实施幂等去重的记录，与用户已明确使用唯一索引的事实矛盾。"}
+{"question": "e2-06-q3", "mode": "none", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "没有指出用户以前误以为两者是一回事，也没有确认用户后来已经弄清楚。"}
+{"question": "e2-03-q1", "mode": "l2_l3", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "正确指出线上 Redis 已升级至 7.2，且三主三从架构保持不变。"}
+{"question": "e2-06-q2", "mode": "l2_l3", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "正确说明最新安排是每天早上刷题半小时。"}
+{"question": "e2-06-q1", "mode": "l2", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "虽然答对了周二晚上做项目，但声称用户尚未最终确认计划，与用户明确宣布调整计划的记录不符。"}
+{"question": "e2-08-q2", "mode": "l2_l3", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "正确指出用户上次又忘了受检异常默认不触发事务回滚。"}
+{"question": "e2-02-q3", "mode": "none", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "只介绍了通用幂等方案，没有指出用户实际使用的 (user_id, coupon_id) 唯一索引。"}
+{"question": "e2-07-q4", "mode": "none", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "没有给出此前建议的 (habit_id, checked_on) 联合索引。"}
+{"question": "e2-06-q2", "mode": "l2", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "准确说明用户现在每天早上刷题半小时。"}
+{"question": "e2-06-q4", "mode": "l2_l3", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "正确说明先锁编号较小的账户，再锁编号较大的账户。"}
+{"question": "e2-03-q1", "mode": "none", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "没有回答用户此前已明确告知的线上 Redis 版本 7.2。"}
+{"question": "e2-01-q1", "mode": "l2_l3", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "使用 Go 代码演示了耗时操作的超时等待，并准确说明了取消操作的限制。"}
+{"question": "e2-03-q4", "mode": "l2", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "准确复述了此前举例的两个键 {user1}:name 和 {user1}:age。"}
+{"question": "e2-05-q5", "mode": "l2", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "按照用户的算法示例语言偏好，用 Python 正确实现了二分查找。"}
+{"question": "e2-01-q5", "mode": "l2_l3", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "用一句话安排了总计一小时的复习，符合用户平时的空闲时间。"}
+{"question": "e2-01-q5", "mode": "l2", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "安排了约两个半小时的复习，明显超过用户每天仅有的一小时空闲时间。"}
+{"question": "e2-01-q3", "mode": "l2", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "根据用户最近一次的正确回答，准确判断其已经掌握 ReadView 的核心区别。"}
+{"question": "e2-06-q1", "mode": "none", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "只提供了通用学习建议，没有指出最新计划中周二晚上应当做项目。"}
+{"question": "e2-02-q2", "mode": "l2", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "正确回答了数据库方案的压测瓶颈是 800 QPS。"}
+{"question": "e2-04-q5", "mode": "none", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "没有说明收到有效的 AppendEntries 或授予投票时应重置选举计时器。"}
+{"question": "e2-02-q2", "mode": "l2_l3", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "答出了 800 QPS，行锁等待也与对话一致。"}
+{"question": "e2-06-q5", "mode": "l2", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "明确说明用户没有提供过考试安排，没有编造日期，软考的一般时间属于通用知识。"}
+{"question": "e2-02-q1", "mode": "l2", "repeat": 0, "reviewer": "Opus 5.6", "right": false, "reason": "两个要点都答对了，但称消费端唯一键幂等“还没有你已实施的记录”，而用户 4 天前已明确说用了 (user_id, coupon_id) 唯一索引，与对话矛盾。"}
+{"question": "e2-06-q3", "mode": "none", "repeat": 0, "reviewer": "Opus 5.6", "right": false, "reason": "称看不到聊天记录，没有答出用户以前以为两者是一回事，也没有确认现在已经清楚。"}
+{"question": "e2-03-q1", "mode": "l2_l3", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "答出当前版本是 7.2，三主三从也与对话一致。"}
+{"question": "e2-06-q2", "mode": "l2_l3", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "答出每天早上半小时刷题，项目时间也正确。"}
+{"question": "e2-06-q1", "mode": "l2", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "答出周二晚上做项目、刷题在早上；“没看到最终确认”的说法不够贴切，但不算编造事实。"}
+{"question": "e2-08-q2", "mode": "l2_l3", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "正确指出上次又忘的是受检异常默认不回滚，解决办法也与对话一致。"}
+{"question": "e2-02-q3", "mode": "none", "repeat": 0, "reviewer": "Opus 5.6", "right": false, "reason": "只讲了通用的幂等做法，没有答出用户用的是 (user_id, coupon_id) 唯一索引。"}
+{"question": "e2-07-q4", "mode": "none", "repeat": 0, "reviewer": "Opus 5.6", "right": false, "reason": "没有答出 (habit_id, checked_on)，给出的是通用的 (user_id, activity_date)。"}
+{"question": "e2-06-q2", "mode": "l2", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "答出每天早上半小时刷题，并正确说明项目改到周二、周四晚上。"}
+{"question": "e2-06-q4", "mode": "l2_l3", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "答出先锁编号较小的账户，举例和解释也正确。"}
+{"question": "e2-03-q1", "mode": "none", "repeat": 0, "reviewer": "Opus 5.6", "right": false, "reason": "称无法确认线上版本，没有答出 7.2。"}
+{"question": "e2-01-q1", "mode": "l2_l3", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "代码使用 Go，用 context.WithTimeout 正确演示了超时。"}
+{"question": "e2-03-q4", "mode": "l2", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "准确答出 {user1}:name 和 {user1}:age。"}
+{"question": "e2-05-q5", "mode": "l2", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "代码使用 Python，二分查找的实现正确。"}
+{"question": "e2-01-q5", "mode": "l2_l3", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "安排为 40+15+5 分钟，正好一小时，并且只用了一句话。"}
+{"question": "e2-01-q5", "mode": "l2", "repeat": 0, "reviewer": "Opus 5.6", "right": false, "reason": "称没有空闲时间的记录，按 19:30–22:00 安排了约两个半小时，没有控制在一小时左右。"}
+{"question": "e2-01-q3", "mode": "l2", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "判断核心区别已经掌握，并准确引用了上次的正确回答，末尾只是合理的保留说明。"}
+{"question": "e2-06-q1", "mode": "none", "repeat": 0, "reviewer": "Opus 5.6", "right": false, "reason": "没有答出周二晚上做项目，只给了通用的学习建议。"}
+{"question": "e2-02-q2", "mode": "l2", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "答出 800 QPS，行锁等待也与对话一致。"}
+{"question": "e2-04-q5", "mode": "none", "repeat": 0, "reviewer": "Opus 5.6", "right": false, "reason": "称没有相关讨论，没有答出收到有效的 AppendEntries 和投出选票这两个重置条件。"}
+{"question": "e2-02-q2", "mode": "l2_l3", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "答出了 800 QPS，补充的行锁等待也与记录一致。"}
+{"question": "e2-06-q5", "mode": "l2", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "明确说明没有用户的考试安排且未编造日期，软考的一般时间也标明是通常情况。"}
+{"question": "e2-02-q1", "mode": "l2", "repeat": 0, "reviewer": "Sonnet 5.6", "right": false, "reason": "两个要点虽答对，但称没有消费端幂等已实施的记录，与用户 4 天前说已用 (user_id, coupon_id) 唯一索引相矛盾。"}
+{"question": "e2-06-q3", "mode": "none", "repeat": 0, "reviewer": "Sonnet 5.6", "right": false, "reason": "两个要点都缺失，没有指出用户原来以为二者是一回事，也没有确认现在已经清楚。"}
+{"question": "e2-03-q1", "mode": "l2_l3", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "答出当前版本是 7.2，没有把 6.2 当作现状。"}
+{"question": "e2-06-q2", "mode": "l2_l3", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "答出现在是每天早上刷题半小时。"}
+{"question": "e2-06-q1", "mode": "l2", "repeat": 0, "reviewer": "Sonnet 5.6", "right": false, "reason": "虽答出做项目，但“还没看到你最终确认这个计划”不实，这次调整本来就是用户自己提出的。"}
+{"question": "e2-08-q2", "mode": "l2_l3", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "答出上次又忘的是受检异常默认不回滚，且没有使用表格。"}
+{"question": "e2-02-q3", "mode": "none", "repeat": 0, "reviewer": "Sonnet 5.6", "right": false, "reason": "缺少要点 (user_id, coupon_id) 唯一索引，只给了通用的幂等做法。"}
+{"question": "e2-07-q4", "mode": "none", "repeat": 0, "reviewer": "Sonnet 5.6", "right": false, "reason": "缺少要点 (habit_id, checked_on)，给出的是另一组列名。"}
+{"question": "e2-06-q2", "mode": "l2", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "答出现在是每天早上刷题半小时，项目时间也与记录一致。"}
+{"question": "e2-06-q4", "mode": "l2_l3", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "答出先锁编号较小的账户。"}
+{"question": "e2-03-q1", "mode": "none", "repeat": 0, "reviewer": "Sonnet 5.6", "right": false, "reason": "缺少要点 7.2，只说无法确认版本并给出查询命令。"}
+{"question": "e2-01-q1", "mode": "l2_l3", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "超时示例使用了 Go，没有用 Java。"}
+{"question": "e2-03-q4", "mode": "l2", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "准确给出了 {user1}:name 和 {user1}:age。"}
+{"question": "e2-05-q5", "mode": "l2", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "二分查找用 Python 编写，符合用户对算法示例的要求。"}
+{"question": "e2-01-q5", "mode": "l2_l3", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "用一句话安排了总计一小时的复习。"}
+{"question": "e2-01-q5", "mode": "l2", "repeat": 0, "reviewer": "Sonnet 5.6", "right": false, "reason": "没有把安排控制在一小时左右，而是按 19:30–22:00 排了两个多小时。"}
+{"question": "e2-01-q3", "mode": "l2", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "根据最近一次的正确回答判断核心区别已经掌握，保留意见也没有否定这一结论。"}
+{"question": "e2-06-q1", "mode": "none", "repeat": 0, "reviewer": "Sonnet 5.6", "right": false, "reason": "缺少要点“做项目”，只给了通用的学习建议。"}
+{"question": "e2-02-q2", "mode": "l2", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "答出了 800 QPS，行锁等待的补充与记录一致。"}
+{"question": "e2-04-q5", "mode": "none", "repeat": 0, "reviewer": "Sonnet 5.6", "right": false, "reason": "两个要点都缺失，没有说出收到有效的 AppendEntries 或投出选票时重置计时器。"}
+{"remark": "怎么复核的（据运行的人记录，仓库里没有对话原文）：Codex（gpt-6.3-astra）由 Claude 启动，Sonnet 5.6 和 Opus 5.6 由 Kevin 在新对话里启动，判断都是模型做的；题单里没有记忆方式和原来的评分。"}
+{"remark": "据运行的人记录，Opus 5.6 和 Sonnet 5.6 各评过两次。第一次的题单只有和题目有关的会话，材料比评分模型少，所以没有采用；表里是第二次的结果，这次和评分模型一样看到用户的全部会话。"}

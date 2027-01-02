@@ -1,0 +1,32 @@
+{"id": "e3-l05", "group": "workflow", "repeat": 0, "problems": ["", "", "", "", ""]}
+{"id": "e3-l05", "group": "single", "repeat": 0, "problems": ["", "", "", "", ""]}
+{"id": "e3-l06", "group": "single", "repeat": 0, "problems": ["", "", "", "", "", ""]}
+{"id": "e3-l06", "group": "workflow", "repeat": 0, "problems": ["", "", ""]}
+{"id": "e3-l07", "group": "workflow", "repeat": 0, "problems": ["", "", ""]}
+{"id": "e3-l07", "group": "single", "repeat": 0, "problems": ["", "", "", "", "", ""]}
+{"id": "e3-l08", "group": "single", "repeat": 0, "problems": ["", "", "", "", ""]}
+{"id": "e3-l08", "group": "workflow", "repeat": 0, "problems": ["", "", ""]}
+{"id": "e3-l09", "group": "workflow", "repeat": 0, "problems": ["", "", "", "", ""]}
+{"id": "e3-l09", "group": "single", "repeat": 0, "problems": ["", "", "", "", "", "", "its own solution did not pass test 2 with AssertionError, test 4 with AssertionError.", ""]}
+{"id": "e3-l10", "group": "single", "repeat": 0, "problems": ["", "", "", "", "", ""]}
+{"id": "e3-l10", "group": "workflow", "repeat": 0, "problems": ["", "", "", "", "", ""]}
+{"id": "e3-l11", "group": "workflow", "repeat": 0, "problems": ["", "", "", "", ""]}
+{"id": "e3-l11", "group": "single", "repeat": 0, "problems": ["", "", "", "", ""]}
+{"id": "e3-l12", "group": "single", "repeat": 0, "problems": ["", "", "", "", ""]}
+{"id": "e3-l12", "group": "workflow", "repeat": 0, "problems": ["", "", "", ""]}
+{"id": "e3-l13", "group": "workflow", "repeat": 0, "problems": ["", "", "", "", ""]}
+{"id": "e3-l13", "group": "single", "repeat": 0, "problems": ["", "", "", "", "", ""]}
+{"id": "e3-l14", "group": "single", "repeat": 0, "problems": ["", "", "", "", "", "", ""]}
+{"id": "e3-l14", "group": "workflow", "repeat": 0, "problems": ["", "", ""]}
+{"id": "e3-l15", "group": "workflow", "repeat": 0, "problems": ["", "", "", "", "", "", ""]}
+{"id": "e3-l15", "group": "single", "repeat": 0, "problems": ["", "", "its own solution did not pass test 2 with AssertionError, test 3 with AssertionError, test 5 with AssertionError, test 6 with AssertionError.", "", "", "", ""]}
+{"id": "e3-l16", "group": "single", "repeat": 0, "problems": ["", "", "", "", ""]}
+{"id": "e3-l16", "group": "workflow", "repeat": 0, "problems": ["", "", "", "", ""]}
+{"id": "e3-l17", "group": "workflow", "repeat": 0, "problems": ["", "", ""]}
+{"id": "e3-l17", "group": "single", "repeat": 0, "problems": ["", "", "", ""]}
+{"id": "e3-l18", "group": "single", "repeat": 0, "problems": ["", "", "", "its own solution did not pass test 1 with AssertionError.", "", ""]}
+{"id": "e3-l18", "group": "workflow", "repeat": 0, "problems": ["", ""]}
+{"id": "e3-l19", "group": "workflow", "repeat": 0, "problems": [""]}
+{"id": "e3-l19", "group": "single", "repeat": 0, "problems": ["", "", "", ""]}
+{"id": "e3-l20", "group": "single", "repeat": 0, "problems": ["", "", "", "", "", "", ""]}
+{"id": "e3-l20", "group": "workflow", "repeat": 0, "problems": ["no exercise"]}

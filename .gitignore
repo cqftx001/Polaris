@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+.env
+.DS_Store
+node_modules/
+/GoogleCloudOAuthClientSecret.json
+
+# 本地计划文件，不进远程仓库
+/Plan.md
+/task.md

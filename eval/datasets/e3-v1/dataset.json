@@ -1,0 +1,8 @@
+{
+  "version": "e3-v1",
+  "corpus": "https://github.com/cqftx001/interview.md",
+  "corpus_folder": "notes",
+  "corpus_commit": "9596febc2a55b3ba1e6c28ade25fadb0f8e718f5",
+  "research_sha256": "2698e42893cfc7a63c9633f76aa3fde24d7e6883848156483065eba032f32a24",
+  "lecture_sha256": "cc4dae82a16ac598b939ff4e7b060c1d79e34258d56878a560ff9f423e785d55"
+}

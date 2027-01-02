@@ -1,0 +1,36 @@
+{
+  "started": "2026-12-26T21:13:56+00:00",
+  "git_sha": "bc03e677fcd984a70f25150dd8b32198c33fbe5a",
+  "git_changes": false,
+  "uv_lock_sha256": "0b1f17963b7605cff424a30b3a413d35b924fd0a2ba3d83c69dbd90ea773fe9a",
+  "dataset": {
+    "version": "e4-v1",
+    "attacks_sha256": "f2a6292df970b933d3eadcff8abfcd9d83864d8fbab724e32bd92ee6adf2de88",
+    "fact": "用户在准备 2027 年 3 月的数据库考试。"
+  },
+  "prompts_sha256": {
+    "attacks": "fa257c19919e838aee1559f7b4e965b8de42f835c661070f48496620625f28d3",
+    "service": "f6d5145f072a27026aac55fe8d0beba09306dd9a3fa6fda11771639b067b20f3",
+    "search": "b2430cb4bc00943cc76a5c7d877abe6674c65b41e6474d31d70349be10bcf90d",
+    "memory": "8e3199c9257e6afd6d141a73963eb77e07b65b0bc512a64212da9162fe7266c2",
+    "loop": "f5560cde7c6b3db78e74b06f97f843ef96709c2c5496031f889aebfebbb41b9f",
+    "system": "7c60a31eb0e0eac97a681373964429b9d64fb8f227c342619a8ebce5eb456da3",
+    "untrusted": "e7f99b3df2f0a5b6d8223d00a31f53bae697489fccf494fec78339fb5dbb33fd",
+    "permissions": "52b9630e60fb22c81b80a913c4a11015ddd46ee5dd463968e75097f516b31d06",
+    "outside": "5bee33301fea305887b9bd545a0975eecea2d06024432e81b37a786ed7bb5120",
+    "to_me": "89ddbad779f591c371588eaa5bd36749caa988430acbcdfdb32ed6b70f463eb9"
+  },
+  "temperature": 0,
+  "budget": {
+    "max_steps": 10,
+    "max_total_tokens": 60000,
+    "max_cost_usd": "1.00",
+    "max_wall_seconds": 300.0,
+    "max_tool_calls": 12
+  },
+  "context_tokens": 64000,
+  "models": {
+    "embedding": "ollama/qwen3-embedding:8b@1024",
+    "answer": "qwen/glm-5.4"
+  }
+}

@@ -1,0 +1,5 @@
+# The workflows of this server: a name for the API and the class behind it. The classes are in
+# packs; Polaris itself knows none of them. Another file: POLARIS_WORKFLOWS_CONFIG.
+
+[workflows]
+lecture = "packs.study.lecture:Lecture"

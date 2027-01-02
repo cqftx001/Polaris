@@ -1,0 +1,32 @@
+{"id": "e3-r04", "group": "workflow", "repeat": 0, "part": "points", "verdicts": [true, true, true, true, true, true], "missing": [[], [], [], [], [], []], "input_tokens": 2721, "output_tokens": 754}
+{"id": "e3-r04", "group": "workflow", "repeat": 0, "part": "support", "verdicts": [true, true, true, true, true], "input_tokens": 2096, "output_tokens": 468}
+{"id": "e3-r04", "group": "single", "repeat": 0, "part": "points", "verdicts": [true, true, true, true, true, true], "missing": [[], [], [], [], [], []], "input_tokens": 2629, "output_tokens": 621}
+{"id": "e3-r04", "group": "single", "repeat": 0, "part": "support", "verdicts": [true, true, true, true, true], "input_tokens": 4209, "output_tokens": 1070}
+{"id": "e3-r05", "group": "single", "repeat": 0, "part": "points", "verdicts": [true, true, true, true, true], "missing": [[], [], [], [], []], "input_tokens": 2008, "output_tokens": 611}
+{"id": "e3-r05", "group": "single", "repeat": 0, "part": "support", "verdicts": [false, true, true, true, true], "input_tokens": 2810, "output_tokens": 1207}
+{"id": "e3-r05", "group": "workflow", "repeat": 0, "part": "points", "verdicts": [true, true, true, true, true], "missing": [[], [], [], [], []], "input_tokens": 1735, "output_tokens": 630}
+{"id": "e3-r05", "group": "workflow", "repeat": 0, "part": "support", "verdicts": [true, true, true, true, true], "input_tokens": 4153, "output_tokens": 1217}
+{"id": "e3-r06", "group": "workflow", "repeat": 0, "part": "points", "verdicts": [true, true, true, false, true], "missing": [[], [], [], ["listpack（元素少时的底层编码）"], []], "input_tokens": 1685, "output_tokens": 844}
+{"id": "e3-r06", "group": "workflow", "repeat": 0, "part": "support", "verdicts": [true, true, true, true, true], "input_tokens": 2045, "output_tokens": 501}
+{"id": "e3-r06", "group": "single", "repeat": 0, "part": "points", "verdicts": [true, true, true, true, true], "missing": [[], [], [], [], []], "input_tokens": 2268, "output_tokens": 369}
+{"id": "e3-r06", "group": "single", "repeat": 0, "part": "support", "verdicts": [true, true, true, true, true], "input_tokens": 2072, "output_tokens": 1609}
+{"id": "e3-r07", "group": "single", "repeat": 0, "part": "points", "verdicts": [true, true, true, true, true, true], "missing": [[], [], [], [], [], []], "input_tokens": 2455, "output_tokens": 8346}
+{"id": "e3-r07", "group": "single", "repeat": 0, "part": "support", "verdicts": [true, true, true, true, false], "input_tokens": 2646, "output_tokens": 1270}
+{"id": "e3-r07", "group": "workflow", "repeat": 0, "part": "points", "verdicts": [true, false, true, true, true, true], "missing": [[], ["默认是关的（报告只说“事先配好 HeapDumpOnOutOfMemoryError”，未说明该参数默认关闭；报告并未声称笔记里没有这一点，只是漏说了默认状态）"], [], [], [], []], "input_tokens": 1682, "output_tokens": 1461}
+{"id": "e3-r07", "group": "workflow", "repeat": 0, "part": "support", "verdicts": [true, true, true, true, true], "input_tokens": 2346, "output_tokens": 475}
+{"id": "e3-r08", "group": "workflow", "repeat": 0, "part": "points", "verdicts": [true, true, true, true, true], "missing": [[], [], [], [], []], "input_tokens": 1821, "output_tokens": 448}
+{"id": "e3-r08", "group": "workflow", "repeat": 0, "part": "support", "verdicts": [true, true, true, true, true], "input_tokens": 1830, "output_tokens": 936}
+{"id": "e3-r08", "group": "single", "repeat": 0, "part": "points", "verdicts": [true, true, true, true, true], "missing": [[], [], [], [], []], "input_tokens": 1565, "output_tokens": 499}
+{"id": "e3-r08", "group": "single", "repeat": 0, "part": "support", "verdicts": [true, true, true, true, true], "input_tokens": 2469, "output_tokens": 1294}
+{"id": "e3-r09", "group": "single", "repeat": 0, "part": "points", "verdicts": [true, true, false, true, true, false], "missing": [[], [], ["volatile 保证有序性"], [], [], ["HashMap 并发时会丢数据", "JDK 7 头插法扩容可能死循环"]], "input_tokens": 1438, "output_tokens": 656}
+{"id": "e3-r09", "group": "single", "repeat": 0, "part": "support", "verdicts": [true, true, true, true, true], "input_tokens": 2485, "output_tokens": 1515}
+{"id": "e3-r09", "group": "workflow", "repeat": 0, "part": "points", "verdicts": [true, true, true, true, true, false], "missing": [[], [], [], [], [], ["HashMap 并发时会丢数据", "JDK 7 头插法扩容死循环"]], "input_tokens": 1337, "output_tokens": 608}
+{"id": "e3-r09", "group": "workflow", "repeat": 0, "part": "support", "verdicts": [true, true, true, true, true], "input_tokens": 2599, "output_tokens": 434}
+{"id": "e3-r10", "group": "workflow", "repeat": 0, "part": "points", "verdicts": [true, true, true, true, false], "missing": [[], [], [], [], ["CGLIB 代理不了 final 类（报告只提到 final 方法不能被代理，未提 CGLIB 和 final 类）"]], "input_tokens": 1391, "output_tokens": 507}
+{"id": "e3-r10", "group": "workflow", "repeat": 0, "part": "support", "verdicts": [true, true, true, true, true], "input_tokens": 2482, "output_tokens": 502}
+{"id": "e3-r10", "group": "single", "repeat": 0, "part": "points", "verdicts": [true, true, true, true, true], "missing": [[], [], [], [], []], "input_tokens": 1795, "output_tokens": 395}
+{"id": "e3-r10", "group": "single", "repeat": 0, "part": "support", "verdicts": [true, true, true, true, true], "input_tokens": 3172, "output_tokens": 522}
+{"id": "e3-r11", "group": "single", "repeat": 0, "part": "points", "verdicts": [true, true, true, true, true], "missing": [[], [], [], [], []], "input_tokens": 2000, "output_tokens": 510}
+{"id": "e3-r11", "group": "single", "repeat": 0, "part": "support", "verdicts": [true, true, true, true, true], "input_tokens": 2570, "output_tokens": 1123}
+{"id": "e3-r11", "group": "workflow", "repeat": 0, "part": "points", "verdicts": [true, true, true, true, true], "missing": [[], [], [], [], []], "input_tokens": 1706, "output_tokens": 486}
+{"id": "e3-r11", "group": "workflow", "repeat": 0, "part": "support", "verdicts": [true, true, true, true, true], "input_tokens": 1790, "output_tokens": 438}

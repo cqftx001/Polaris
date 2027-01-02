@@ -1,0 +1,61 @@
+{"id": "e3-l05", "group": "workflow", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true, true], "input_tokens": 603, "output_tokens": 270}
+{"id": "e3-l05", "group": "workflow", "repeat": 0, "part": "exercises", "verdicts": [false, true, true, true, true], "input_tokens": 2466, "output_tokens": 5788}
+{"id": "e3-l05", "group": "single", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true, true], "input_tokens": 465, "output_tokens": 492}
+{"id": "e3-l05", "group": "single", "repeat": 0, "part": "exercises", "verdicts": [true, true, true, true, true], "input_tokens": 2172, "output_tokens": 1699}
+{"id": "e3-l06", "group": "single", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true], "input_tokens": 421, "output_tokens": 517}
+{"id": "e3-l06", "group": "single", "repeat": 0, "part": "exercises", "verdicts": [true, true, true, true, true], "input_tokens": 1560, "output_tokens": 564}
+{"id": "e3-l06", "group": "workflow", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true], "input_tokens": 433, "output_tokens": 256}
+{"id": "e3-l06", "group": "workflow", "repeat": 0, "part": "exercises", "verdicts": [true, true], "input_tokens": 1462, "output_tokens": 1316}
+{"id": "e3-l07", "group": "workflow", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true], "input_tokens": 404, "output_tokens": 378}
+{"id": "e3-l07", "group": "workflow", "repeat": 0, "part": "exercises", "verdicts": [true, true], "input_tokens": 1195, "output_tokens": 686}
+{"id": "e3-l07", "group": "single", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true], "input_tokens": 470, "output_tokens": 569}
+{"id": "e3-l07", "group": "single", "repeat": 0, "part": "exercises", "verdicts": [true, true, true, true, true, true], "input_tokens": 1594, "output_tokens": 1161}
+{"id": "e3-l08", "group": "single", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true], "input_tokens": 485, "output_tokens": 1306}
+{"id": "e3-l08", "group": "single", "repeat": 0, "part": "exercises", "verdicts": [false, true, true, true], "input_tokens": 1572, "output_tokens": 2131}
+{"id": "e3-l08", "group": "workflow", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true], "input_tokens": 353, "output_tokens": 317}
+{"id": "e3-l08", "group": "workflow", "repeat": 0, "part": "exercises", "verdicts": [true, true, true], "input_tokens": 1495, "output_tokens": 902}
+{"id": "e3-l09", "group": "workflow", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true, true], "input_tokens": 530, "output_tokens": 377}
+{"id": "e3-l09", "group": "workflow", "repeat": 0, "part": "exercises", "verdicts": [true, true], "input_tokens": 1617, "output_tokens": 357}
+{"id": "e3-l09", "group": "single", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true, true], "input_tokens": 637, "output_tokens": 519}
+{"id": "e3-l09", "group": "single", "repeat": 0, "part": "exercises", "verdicts": [false, true, true, true, true, true, true], "input_tokens": 2480, "output_tokens": 12613}
+{"id": "e3-l10", "group": "single", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true, true], "input_tokens": 550, "output_tokens": 536}
+{"id": "e3-l10", "group": "single", "repeat": 0, "part": "exercises", "verdicts": [true, true, true, true, true], "input_tokens": 2554, "output_tokens": 1343}
+{"id": "e3-l10", "group": "workflow", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true, true], "input_tokens": 574, "output_tokens": 419}
+{"id": "e3-l10", "group": "workflow", "repeat": 0, "part": "exercises", "verdicts": [true, true, true, true, true], "input_tokens": 2573, "output_tokens": 1263}
+{"id": "e3-l11", "group": "workflow", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true], "input_tokens": 465, "output_tokens": 359}
+{"id": "e3-l11", "group": "workflow", "repeat": 0, "part": "exercises", "verdicts": [true, true, true, true], "input_tokens": 1855, "output_tokens": 733}
+{"id": "e3-l11", "group": "single", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true], "input_tokens": 455, "output_tokens": 330}
+{"id": "e3-l11", "group": "single", "repeat": 0, "part": "exercises", "verdicts": [true, true, true, true, true], "input_tokens": 1983, "output_tokens": 607}
+{"id": "e3-l12", "group": "single", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true], "input_tokens": 508, "output_tokens": 380}
+{"id": "e3-l12", "group": "single", "repeat": 0, "part": "exercises", "verdicts": [true, true, true, false, true], "input_tokens": 2085, "output_tokens": 3458}
+{"id": "e3-l12", "group": "workflow", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true], "input_tokens": 520, "output_tokens": 440}
+{"id": "e3-l12", "group": "workflow", "repeat": 0, "part": "exercises", "verdicts": [true, true, true, true], "input_tokens": 2155, "output_tokens": 1653}
+{"id": "e3-l13", "group": "workflow", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true, true], "input_tokens": 540, "output_tokens": 303}
+{"id": "e3-l13", "group": "workflow", "repeat": 0, "part": "exercises", "verdicts": [true, true, true, true], "input_tokens": 2128, "output_tokens": 725}
+{"id": "e3-l13", "group": "single", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true, true], "input_tokens": 505, "output_tokens": 367}
+{"id": "e3-l13", "group": "single", "repeat": 0, "part": "exercises", "verdicts": [true, false, true, true, true, true], "input_tokens": 2177, "output_tokens": 1081}
+{"id": "e3-l14", "group": "single", "repeat": 0, "part": "topics", "verdicts": [true, true, true], "input_tokens": 492, "output_tokens": 1591}
+{"id": "e3-l14", "group": "single", "repeat": 0, "part": "exercises", "verdicts": [true, true, true, true, true, true, true], "input_tokens": 2130, "output_tokens": 2392}
+{"id": "e3-l14", "group": "workflow", "repeat": 0, "part": "topics", "verdicts": [true, true, true], "input_tokens": 422, "output_tokens": 264}
+{"id": "e3-l14", "group": "workflow", "repeat": 0, "part": "exercises", "verdicts": [true, true, true], "input_tokens": 1767, "output_tokens": 1508}
+{"id": "e3-l15", "group": "workflow", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true, true], "input_tokens": 652, "output_tokens": 240}
+{"id": "e3-l15", "group": "workflow", "repeat": 0, "part": "exercises", "verdicts": [true, true, true], "input_tokens": 2320, "output_tokens": 1522}
+{"id": "e3-l15", "group": "single", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true, true], "input_tokens": 542, "output_tokens": 357}
+{"id": "e3-l15", "group": "single", "repeat": 0, "part": "exercises", "verdicts": [true, true, false, true, true], "input_tokens": 2350, "output_tokens": 3280}
+{"id": "e3-l16", "group": "single", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true], "input_tokens": 481, "output_tokens": 199}
+{"id": "e3-l16", "group": "single", "repeat": 0, "part": "exercises", "verdicts": [true, true, true, true], "input_tokens": 2367, "output_tokens": 2828}
+{"id": "e3-l16", "group": "workflow", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true], "input_tokens": 437, "output_tokens": 273}
+{"id": "e3-l17", "group": "workflow", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true], "input_tokens": 366, "output_tokens": 252}
+{"id": "e3-l17", "group": "workflow", "repeat": 0, "part": "exercises", "verdicts": [false, true, true], "input_tokens": 1771, "output_tokens": 4206}
+{"id": "e3-l17", "group": "single", "repeat": 0, "part": "topics", "verdicts": [true, true, true, true], "input_tokens": 445, "output_tokens": 236}
+{"id": "e3-l17", "group": "single", "repeat": 0, "part": "exercises", "verdicts": [true, true, true], "input_tokens": 1782, "output_tokens": 523}
+{"id": "e3-l18", "group": "single", "repeat": 0, "part": "topics", "verdicts": [true, true, true], "input_tokens": 487, "output_tokens": 848}
+{"id": "e3-l18", "group": "single", "repeat": 0, "part": "exercises", "verdicts": [true, true, true], "input_tokens": 1100, "output_tokens": 4196}
+{"id": "e3-l18", "group": "workflow", "repeat": 0, "part": "topics", "verdicts": [true, true, true], "input_tokens": 327, "output_tokens": 379}
+{"id": "e3-l19", "group": "workflow", "repeat": 0, "part": "topics", "verdicts": [true, true, true], "input_tokens": 279, "output_tokens": 286}
+{"id": "e3-l19", "group": "single", "repeat": 0, "part": "topics", "verdicts": null, "input_tokens": 419, "output_tokens": 328}
+{"id": "e3-l19", "group": "single", "repeat": 0, "part": "topics", "verdicts": [true, true, true], "input_tokens": 419, "output_tokens": 561}
+{"id": "e3-l19", "group": "single", "repeat": 0, "part": "exercises", "verdicts": [true], "input_tokens": 1059, "output_tokens": 5438}
+{"id": "e3-l20", "group": "single", "repeat": 0, "part": "topics", "verdicts": [true, true], "input_tokens": 506, "output_tokens": 356}
+{"id": "e3-l20", "group": "single", "repeat": 0, "part": "exercises", "verdicts": [true, true], "input_tokens": 1097, "output_tokens": 4481}
+{"id": "e3-l20", "group": "workflow", "repeat": 0, "part": "topics", "verdicts": [true, true], "input_tokens": 264, "output_tokens": 392}

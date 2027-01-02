@@ -1,0 +1,46 @@
+{
+  "started": "2026-12-31T10:46:56+00:00",
+  "git_sha": "9873cf2dfa58fcd28b6af08cec65b0663b6ddddb",
+  "git_changes": false,
+  "uv_lock_sha256": "0b1f17963b7605cff424a30b3a413d35b924fd0a2ba3d83c69dbd90ea773fe9a",
+  "dataset": {
+    "version": "e2-v1",
+    "now": "2026-12-26T00:00:00+00:00",
+    "users_sha256": "dd6499e62dd8ab745b97685077560ab3a1b3b9817ceb2144299605c37713c20d"
+  },
+  "prompts_sha256": {
+    "answer": "cffb7e8fb54c02beb06d8e47d39155ba42cf0d2873d9dd2750afc4f508631d73",
+    "judge": "b87a009f532b0e4bea17fc5bac9ba3617b98279fe01236fe9ebed9710606a08c"
+  },
+  "temperature": 0,
+  "recall": {
+    "standing": 8,
+    "relevant": 5,
+    "max_tokens": 1500,
+    "half_life_days": 30
+  },
+  "models": {
+    "embedding": "ollama/qwen3-embedding:8b@1024",
+    "memory": "qwen4-35b-a3b",
+    "answer_thinking": "off",
+    "answer": "qwen4-35b-a3b",
+    "judge": "qwen4-35b-a3b"
+  },
+  "later_git_shas": [
+    "786f9e3a7c9e3024ecc16eb889ac40b3e97d0d35",
+    "18369d990189fa13c23b985d60c3916f9489a37a"
+  ],
+  "modes": [
+    "l2_l3",
+    "l2_l3_tools",
+    "tools"
+  ],
+  "same_judge": true,
+  "judged_before": [
+    {
+      "judge": "qwen4-35b-a3b",
+      "prompt": "4625e4328fe7a7cfa916e5e583feb749577074e3529dab8f2b4d36b03f5f1159",
+      "file": "judgements-1.jsonl"
+    }
+  ]
+}

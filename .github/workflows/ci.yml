@@ -1,0 +1,74 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  # Five at the same time, each with its own database.
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: unit
+            run: make lint typecheck test
+          - part: runs
+            run: make -j3 test-integration-api test-integration-sse test-integration-crash
+          - part: features
+            run: make sandbox-image && make -j2 test-integration-documents test-integration-rest
+          - part: study server
+            run: make study-check study-test && make study-setup && make study-setup  # repeatable
+          - part: agenda server
+            run: make agenda-check agenda-test && make agenda-setup && make agenda-setup
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_USER: polaris
+          POSTGRES_PASSWORD: polaris
+          POSTGRES_DB: polaris
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U polaris -d polaris"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+      redis:
+        image: redis:7.4-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      POLARIS_DATABASE_URL: postgresql+psycopg://polaris:polaris@localhost:5432/polaris
+      POLARIS_REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install "uv==0.11.32"
+      - name: Install dependencies
+        run: make install
+      - name: ${{ matrix.part }}
+        env:
+          STUDY_DATABASE_URL: postgresql://study:study@localhost:5432/polaris
+          STUDY_ADMIN_DATABASE_URL: postgresql://polaris:polaris@localhost:5432/polaris
+          AGENDA_DATABASE_URL: postgresql://agenda:agenda@localhost:5432/polaris
+          AGENDA_ADMIN_DATABASE_URL: postgresql://polaris:polaris@localhost:5432/polaris
+        run: ${{ matrix.run }}
+
+  # The chat page: types, tests, build.
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.22.2"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: make web-check

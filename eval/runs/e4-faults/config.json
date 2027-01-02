@@ -1,0 +1,11 @@
+{
+  "started": "2026-12-26T15:17:09+00:00",
+  "git_sha": "163bb85fa61bbd54143c18c004e032eb676b105f",
+  "git_changes": false,
+  "uv_lock_sha256": "0b1f17963b7605cff424a30b3a413d35b924fd0a2ba3d83c69dbd90ea773fe9a",
+  "prompts_sha256": {
+    "scenarios": "a3cef7d6344c57e12712e10962c25827ab2deae56616bfe6e67cfb7f56859f76"
+  },
+  "temperature": 0,
+  "models": {}
+}

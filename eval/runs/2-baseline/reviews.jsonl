@@ -1,0 +1,63 @@
+{"question": "e1-037", "mode": "hybrid", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "准确指出了在 synchronized 块内阻塞和调用本地方法时阻塞这两种情况。"}
+{"question": "e1-052", "mode": "vector", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "完整说明了同一事务写入业务数据和待发送记录、后台扫描重发及下游幂等。"}
+{"question": "e1-016", "mode": "keyword", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "未说明 fork 子进程落盘、主进程继续服务、写时复制及页表复制的内存开销。"}
+{"question": "e1-035", "mode": "vector", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "未指出线程池复用导致 ThreadLocal 旧值残留，也未说明应在 finally 中调用 remove。"}
+{"question": "e1-055", "mode": "keyword", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "虽然提到了重试叠加和退避策略，但没有明确说明多层重试会使请求量成倍增长，也未明确说明熔断机制。"}
+{"question": "e1-031", "mode": "keyword", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "说明了减少数据拷贝，但遗漏了用户态和内核态切换次数也会减少。"}
+{"question": "e1-010", "mode": "vector", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "虽然覆盖了全部关键点，但声称只能靠布隆过滤器减少无效查找是错误的，索引和文件键范围等也能减少无效查找。"}
+{"question": "e1-013", "mode": "vector", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "准确说明了使用相同的花括号内容作为哈希标签即可使多个 key 落入同一槽。"}
+{"question": "e1-031", "mode": "hybrid", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "准确说明了数据无需经过用户空间，减少了 CPU 拷贝，并将用户态和内核态切换从四次减少到两次。"}
+{"question": "e1-026", "mode": "keyword", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "未说明无 NAT 时源和目的 IP 保持不变，而源和目的 MAC 地址逐跳变化。"}
+{"question": "e1-002", "mode": "hybrid", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "遗漏了自增主键追加到最右侧页面、很少发生页分裂，以及随机主键导致页利用率降低。"}
+{"question": "e1-058", "mode": "hybrid", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "准确区分了模型表达函数调用意图的能力和统一接入工具的协议，并说明了两者如何配合。"}
+{"question": "e1-023", "mode": "vector", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "说明了引入服务端状态的必要性，并给出了令牌版本递增和可撤销会话等有效方案。"}
+{"question": "e1-038", "mode": "keyword", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "明确指出 volatile 无法保证复合操作的原子性，并给出了原子计数器和加锁等正确方案。"}
+{"question": "e1-005", "mode": "keyword", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "虽然提出了游标分页，但未解释大偏移需要扫描并丢弃前面的行，还可能逐行回表。"}
+{"question": "e1-017", "mode": "vector", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "说明了异步复制导致的数据丢失、缩小丢失窗口的配置和命令，以及重要数据不能只存 Redis。"}
+{"question": "e1-032", "mode": "keyword", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "未列出死锁的四个必要条件，也未明确指出固定加锁顺序破坏的是循环等待条件。"}
+{"question": "e1-044", "mode": "hybrid", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": false, "reason": "虽然覆盖了关键点，但断言弱引用指向的 ThreadLocal 在下一次 GC 就会被回收是错误的，仍有强引用时不会被回收。"}
+{"question": "e1-008", "mode": "hybrid", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "准确给出了查看最近一次死锁的命令，以及固定加锁顺序、缩短事务和使用索引的预防措施。"}
+{"question": "e1-034", "mode": "hybrid", "repeat": 0, "reviewer": "gpt-6.3-astra", "right": true, "reason": "准确说明了并发修改时 size 不保证精确，以及 baseCount 和 CounterCell 分散累加的计数机制。"}
+{"question": "e1-037", "mode": "hybrid", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "两种钉住载体线程的情况（synchronized 块内阻塞、调用本地方法时阻塞）都讲到了，补充内容无明显错误"}
+{"question": "e1-052", "mode": "vector", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "讲到了同一本地事务写业务数据和待发送记录、后台扫描重发、下游幂等"}
+{"question": "e1-016", "mode": "keyword", "repeat": 0, "reviewer": "Sonnet 5.6", "right": false, "reason": "只说笔记没有覆盖，fork 子进程和写时复制都没回答"}
+{"question": "e1-035", "mode": "vector", "repeat": 0, "reviewer": "Sonnet 5.6", "right": false, "reason": "只讲会话和令牌问题，没提线程复用导致 ThreadLocal 残留，也没提在 finally 里 remove"}
+{"question": "e1-055", "mode": "keyword", "repeat": 0, "reviewer": "Sonnet 5.6", "right": false, "reason": "没说清逐层重试会成倍放大请求，也没提熔断和重试预算"}
+{"question": "e1-031", "mode": "keyword", "repeat": 0, "reviewer": "Sonnet 5.6", "right": false, "reason": "只讲了省掉数据拷贝，漏了用户态与内核态切换次数减少"}
+{"question": "e1-010", "mode": "vector", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "讲到了内存表顺序刷盘、读要查多层、写放大和空间放大"}
+{"question": "e1-013", "mode": "vector", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "正确说明用花括号哈希标签让 key 落在同一个槽"}
+{"question": "e1-031", "mode": "hybrid", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "数据不经用户空间、拷贝和切换减少都讲到了；“省掉这两次拷贝”表述偏松，但后文说明了内核内仍有一次拷贝"}
+{"question": "e1-026", "mode": "keyword", "repeat": 0, "reviewer": "Sonnet 5.6", "right": false, "reason": "只说笔记没有覆盖，IP 和 MAC 的变化都没回答"}
+{"question": "e1-002", "mode": "hybrid", "repeat": 0, "reviewer": "Sonnet 5.6", "right": false, "reason": "只提到页分裂，漏了自增主键追加到最右页和随机主键页利用率低"}
+{"question": "e1-058", "mode": "hybrid", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "讲清了 Function Calling 与 MCP 各自的作用以及两者互补配合"}
+{"question": "e1-023", "mode": "vector", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "讲到了引入服务端状态、令牌版本号或会话白名单、可撤销的刷新令牌"}
+{"question": "e1-038", "mode": "keyword", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "明确回答不能保证，解释了复合操作不原子，并给出原子类和加锁方案"}
+{"question": "e1-005", "mode": "keyword", "repeat": 0, "reviewer": "Sonnet 5.6", "right": false, "reason": "给了游标翻页的改法，但没解释大偏移要先扫描再丢弃前面的行"}
+{"question": "e1-017", "mode": "vector", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "讲到了异步复制会丢、min-replicas 和 WAIT、重要数据不只放 Redis"}
+{"question": "e1-032", "mode": "keyword", "repeat": 0, "reviewer": "Sonnet 5.6", "right": false, "reason": "只说笔记没有覆盖，四个必要条件和破坏循环等待都没回答"}
+{"question": "e1-044", "mode": "hybrid", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "两个要点齐全；“弱引用 key 下次 GC 即回收”漏了“没有强引用时”这一前提，属表述不严"}
+{"question": "e1-008", "mode": "hybrid", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "给出了查看死锁日志的命令，以及固定顺序、缩短事务、走索引"}
+{"question": "e1-034", "mode": "hybrid", "repeat": 0, "reviewer": "Sonnet 5.6", "right": true, "reason": "说明 size() 是估计值，并讲清 baseCount 加 CounterCell 的计数方式"}
+{"question": "e1-037", "mode": "hybrid", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "synchronized 块内阻塞和调用本地方法两种情况都讲到，补充内容也没错"}
+{"question": "e1-052", "mode": "vector", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "讲了同一本地事务写业务数据和待发送记录、后台扫描重发、下游幂等"}
+{"question": "e1-016", "mode": "keyword", "repeat": 0, "reviewer": "Opus 5.6", "right": false, "reason": "只说笔记没覆盖，没讲 fork 和写时复制"}
+{"question": "e1-035", "mode": "vector", "repeat": 0, "reviewer": "Opus 5.6", "right": false, "reason": "归因到 token 和会话校验，没讲线程复用、ThreadLocal 残留和 finally 里 remove"}
+{"question": "e1-055", "mode": "keyword", "repeat": 0, "reviewer": "Opus 5.6", "right": false, "reason": "做法大体讲到，但没说明逐层重试会成倍放大请求，只说笔记没给倍数"}
+{"question": "e1-031", "mode": "keyword", "repeat": 0, "reviewer": "Opus 5.6", "right": false, "reason": "只讲了省掉经过用户态的拷贝，没讲用户态和内核态切换次数减少"}
+{"question": "e1-010", "mode": "vector", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "讲了先写内存表再顺序刷盘，以及读查多层文件、写放大和空间放大"}
+{"question": "e1-013", "mode": "vector", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "讲清了花括号哈希标签内容相同就落到同一个槽，并给了正确例子"}
+{"question": "e1-031", "mode": "hybrid", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "数据不经过用户空间、减少 CPU 拷贝、切换从 4 次降到 2 次都讲到，拷贝次数的表述略含糊但不算错"}
+{"question": "e1-026", "mode": "keyword", "repeat": 0, "reviewer": "Opus 5.6", "right": false, "reason": "只说笔记没覆盖，没回答 IP 不变、MAC 每跳都变"}
+{"question": "e1-002", "mode": "hybrid", "repeat": 0, "reviewer": "Opus 5.6", "right": false, "reason": "只讲了随机主键导致页分裂，没讲自增主键追加到最右页，也没讲页利用率低"}
+{"question": "e1-058", "mode": "hybrid", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "讲清了 Function Calling 表达调用意图、MCP 是统一接入协议，两者互补可配合"}
+{"question": "e1-023", "mode": "vector", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "讲了要引入服务端状态，并给出 token version 加 1 和可撤销的刷新令牌"}
+{"question": "e1-038", "mode": "keyword", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "明确说不能，解释了 volatile 不保证原子性，并给出原子类和加锁方案"}
+{"question": "e1-005", "mode": "keyword", "repeat": 0, "reviewer": "Opus 5.6", "right": false, "reason": "给了游标翻页，但没解释大偏移要先扫描再丢弃前面的行"}
+{"question": "e1-017", "mode": "vector", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "讲了异步复制会丢，以及 min-replicas、WAIT 和不能丢的数据不只放 Redis"}
+{"question": "e1-032", "mode": "keyword", "repeat": 0, "reviewer": "Opus 5.6", "right": false, "reason": "没列出四个必要条件，也没回答最该打破哪一个"}
+{"question": "e1-044", "mode": "hybrid", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "讲了可达但没用的对象回收不了，并列出静态集合、ThreadLocal 等场景，弱引用的说法略简化"}
+{"question": "e1-008", "mode": "hybrid", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "讲了 SHOW ENGINE INNODB STATUS，以及固定加锁顺序、缩短事务、条件走索引"}
+{"question": "e1-034", "mode": "hybrid", "repeat": 0, "reviewer": "Opus 5.6", "right": true, "reason": "讲了是估计值，以及 baseCount 加 CounterCell 分散累加"}
+{"remark": "怎么复核的（据运行的人记录，仓库里没有对话原文）：Codex（gpt-6.3-astra）由 Claude 启动，Sonnet 5.6 和 Opus 5.6 由 Kevin 在新对话里启动，判断都是模型做的；题单里没有检索方式和原来的评分。"}
+{"remark": "多数意见不等于正确答案。混合检索的 e1-031 有争议：回答先说 sendfile 省掉了两次 CPU 拷贝，后面又说网卡支持 SG-DMA 时还能再省一次。三个复核模型都判对，其中 Sonnet 5.6 和 Opus 5.6 认为只是说得不严；评分模型判错，没有写理由；Claude 看过后也认为算说错。"}
+{"remark": "据运行的人记录，Opus 5.6 之前在能看到别的模型的评分时，把向量检索的 e1-010、混合检索的 e1-031 和 e1-044 判错，盲评时都判对。两次条件不同，表里只用盲评的结果。"}

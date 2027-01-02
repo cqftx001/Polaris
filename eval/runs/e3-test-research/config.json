@@ -1,0 +1,63 @@
+{
+  "started": "2026-12-26T20:49:38+00:00",
+  "git_sha": "5fdf34d5ecb6fd62866df91fb990ddb08aa8b477",
+  "git_changes": false,
+  "uv_lock_sha256": "0b1f17963b7605cff424a30b3a413d35b924fd0a2ba3d83c69dbd90ea773fe9a",
+  "dataset": {
+    "version": "e3-v1",
+    "corpus": "https://github.com/cqftx001/interview.md",
+    "corpus_folder": "notes",
+    "corpus_commit": "9596febc2a55b3ba1e6c28ade25fadb0f8e718f5",
+    "research_sha256": "2698e42893cfc7a63c9633f76aa3fde24d7e6883848156483065eba032f32a24",
+    "lecture_sha256": "cc4dae82a16ac598b939ff4e7b060c1d79e34258d56878a560ff9f423e785d55",
+    "corpus_sha256": "bf7da7ba403b06c352f84eda2e013150744a463412cb79b7344d1b9aef8ed56e"
+  },
+  "prompts_sha256": {
+    "single_research": "90bc96be115696d1e8d31a92717cf6cca688d0d5915004acf58a71fb560f1fbc",
+    "single_lecture": "49f0f72fbad1a001238a147e8bed16103b7eb61fd6502c1445b366df1924e732",
+    "workflow_research": "409b496fbe3074525ad5f2a5d80c4615f3909a784fabf9f4fa4f46d7973ceaf9",
+    "workflow_lecture": "b288edfe8ffedf59d6ede1cb843f5640045a68a3e307e046f0a0ff63cac5a6de",
+    "tool_search": "b2430cb4bc00943cc76a5c7d877abe6674c65b41e6474d31d70349be10bcf90d",
+    "tool_python": "92a9caa793a4945694943c77a7d86e45a4be5ce0365a216a6bdb5e82842cbc22",
+    "summary": "c3d0d086e71570aed84ae97b064eb45287bb5d39fe694d36191e1f7c2cce893e",
+    "judge": "265afd49fd12caebdda18c49080da75950e85770fd2de21d8e1d8029e3bd6afc"
+  },
+  "temperature": 0,
+  "budgets": {
+    "research": {
+      "max_steps": 80,
+      "max_total_tokens": 300000,
+      "max_cost_usd": "1.00",
+      "max_wall_seconds": 1800.0,
+      "max_tool_calls": 80
+    },
+    "lecture": {
+      "max_steps": 300,
+      "max_total_tokens": 1500000,
+      "max_cost_usd": "5",
+      "max_wall_seconds": 7200.0,
+      "max_tool_calls": 200
+    }
+  },
+  "tools": {
+    "research": [
+      "search_documents",
+      "read_tool_result"
+    ],
+    "lecture": [
+      "search_documents",
+      "run_python"
+    ]
+  },
+  "context_tokens": 64000,
+  "sample": {
+    "seed": 20261226,
+    "sentences": 5
+  },
+  "models": {
+    "embedding": "ollama/qwen3-embedding:8b@1024",
+    "answer": "qwen/deepseek-v4.1-flash-1214",
+    "answer_thinking": "off",
+    "judge": "qwen/glm-5.4"
+  }
+}

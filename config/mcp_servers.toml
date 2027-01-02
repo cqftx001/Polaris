@@ -1,0 +1,124 @@
+# The MCP servers that Polaris starts, see "MCP servers" in docs/guide.md. After a change here run
+# `make mcp-lock`, read the diff of mcp_tools.lock and commit both files.
+
+# Third party (github.com/modelcontextprotocol/servers): reads a web page as text.
+# It refuses private addresses, but an address can carry data out, so you are asked before each call.
+[servers.fetch]
+command = "uvx"
+# Both the server and what it depends on stay as they were on this day. Not the newest release:
+# a bad one is mostly found within some days.
+# Without the option it runs `npm install` on the first call, which nothing here pins.
+args = [
+    "--exclude-newer",
+    "2026-12-19T00:00:00Z",
+    "mcp-server-fetch==2026.12.18",
+    "--no-readability-js",
+]
+default_permission = "ask"
+
+[servers.fetch.tools.fetch]
+side_effect = "none"
+data_egress = true       # an address can carry data out
+retry_safe = true
+untrusted_output = true
+timeout_s = 60           # its own limit is 30 seconds, for each read
+
+# Our own, in servers/agenda_mcp: events and todos, and what was found in mail. See "The agenda and
+# mail" in docs/guide.md. A program of its own reads the mailbox; these two only use the database.
+[servers.agenda]
+command = "uv"
+args = ["run", "--project", "servers/agenda_mcp", "--locked", "--no-dev", "agenda-mcp"]
+env = ["AGENDA_DATABASE_URL", "AGENDA_DEFAULT_USER", "AGENDA_TIMEZONE"]
+default_permission = "allow"
+send_identity = true
+
+[servers.agenda.tools.list_agenda]
+side_effect = "none"
+data_egress = false
+retry_safe = true
+untrusted_output = true  # titles and quotes come from mail
+timeout_s = 10
+
+[servers.agenda.tools.get_briefing]
+side_effect = "none"
+data_egress = false
+retry_safe = true
+untrusted_output = true
+timeout_s = 10
+
+# You approve every change, and see it before it is made.
+[servers.agenda.tools.add_items]
+permission = "ask"
+side_effect = "local"
+data_egress = false
+retry_safe = true        # the same item is not added twice
+untrusted_output = true
+timeout_s = 10
+
+[servers.agenda.tools.update_item]
+permission = "ask"
+side_effect = "local"
+data_egress = false
+retry_safe = true
+untrusted_output = true
+timeout_s = 10
+
+[servers.agenda.tools.review_suggestion]
+permission = "ask"
+side_effect = "local"
+data_egress = false
+retry_safe = true
+untrusted_output = true
+timeout_s = 10
+
+[servers.mail]
+command = "uv"
+args = ["run", "--project", "servers/agenda_mcp", "--locked", "--no-dev", "agenda-mail-mcp"]
+env = ["AGENDA_DATABASE_URL", "AGENDA_DEFAULT_USER", "AGENDA_TIMEZONE"]
+default_permission = "allow"
+send_identity = true
+
+[servers.mail.tools.list_mails]
+side_effect = "none"
+data_egress = false
+retry_safe = true
+untrusted_output = true
+timeout_s = 10
+
+# Our own, in servers/study_mcp: what you have learned and when to review it. It needs its own
+# database account, see "The study server" in docs/guide.md; without it, its tools say so.
+[servers.study]
+command = "uv"
+args = ["run", "--project", "servers/study_mcp", "--locked", "--no-dev", "study-mcp"]
+env = ["STUDY_DATABASE_URL", "STUDY_DEFAULT_USER"]
+default_permission = "allow"
+send_identity = true     # whose data it is, and which run, so that a repeated call counts once
+
+[servers.study.tools.record_attempt]
+side_effect = "local"
+data_egress = false
+retry_safe = true
+untrusted_output = false # only numbers and times, never a title
+audience = "program"     # the lecture workflow records quiz results
+timeout_s = 10
+
+[servers.study.tools.record_review]
+side_effect = "local"
+data_egress = false
+retry_safe = true
+untrusted_output = true  # a title can come from a lecture that somebody else wrote
+timeout_s = 10
+
+[servers.study.tools.list_due_reviews]
+side_effect = "none"
+data_egress = false
+retry_safe = true
+untrusted_output = true
+timeout_s = 10
+
+[servers.study.tools.get_mastery]
+side_effect = "none"
+data_egress = false
+retry_safe = true
+untrusted_output = true
+timeout_s = 10

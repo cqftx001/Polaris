@@ -1,0 +1,119 @@
+{"user": "e2-01", "type": "episode", "sessions": [0], "content": "- 用户正在准备后端面试，每天下班后只有 1 小时可用于学习。\n- 回答偏好：先给结论，再解释；示例使用 Java。\n- 当前复习主题是 MySQL 索引，首先讨论了联合索引 `(a,b,c)` 在 `where b=1 and c=2` 条件下能否走索引。\n- 对话中给出的结论：通常不能用该联合索引定位，因为跳过了最左列 `a`；优化器有时可能使用索引跳跃扫描，但不能依赖。\n- 尚未确认用户对该结论的理解情况，也未确定后续复习主题。"}
+{"user": "e2-01", "type": "episode", "sessions": [1], "content": "- 复习主题：事务隔离级别中，可重复读与读已提交的 ReadView 生成时机。\n- 结论：可重复读在事务内第一次快照读时生成一次 ReadView，之后复用；读已提交则在每次快照读时重新生成 ReadView。\n- 用户经常混淆二者，曾把“复用第一次生成的 ReadView”误认为读已提交的行为；纠正后仍觉得有些绕。\n- 用户希望下次再被提问考查，可从这一区别开始。"}
+{"user": "e2-01", "type": "episode", "sessions": [2], "content": "- 用户已转换求职方向，目前正在投递 Go 岗位；明确要求以后的代码示例都使用 Go，不再使用 Java。\n- 讨论过 goroutine 泄漏：常见原因是 channel 没有人接收或发送，导致 goroutine 一直阻塞；可通过 context 取消，或使用带缓冲的 channel。"}
+{"user": "e2-01", "type": "episode", "sessions": [3], "content": "- 学习主题：ReadView 与“可重复读”“读已提交”隔离级别。\n- 用户希望通过“考我”的问答方式学习，偏好主动回忆式考察。\n- 用户已正确掌握：可重复读在第一次快照读时生成 ReadView，后续复用；读已提交每次快照读都会生成新的 ReadView。\n- 用户已正确解释：读已提交出现不可重复读，是因为第二次读使用了新的 ReadView，能看到其他事务刚提交的数据。"}
+{"user": "e2-01", "type": "fact", "kind": "preference", "state": "current", "sessions": [0], "content": "偏好先给结论，再解释。"}
+{"user": "e2-01", "type": "fact", "kind": "preference", "state": "superseded", "sessions": [0], "content": "偏好示例使用 Java。"}
+{"user": "e2-01", "type": "fact", "kind": "profile", "state": "current", "sessions": [0], "content": "正在准备后端面试。"}
+{"user": "e2-01", "type": "fact", "kind": "profile", "state": "current", "sessions": [0], "content": "每天下班后只有 1 小时可用于学习。"}
+{"user": "e2-01", "type": "fact", "kind": "weak", "state": "superseded", "sessions": [1], "content": "用户仍容易混淆可重复读与读已提交的 ReadView 生成时机，曾把复用第一次生成的 ReadView 误认为读已提交的行为。"}
+{"user": "e2-01", "type": "fact", "kind": "preference", "state": "current", "sessions": [2], "content": "用户要求以后的代码示例都使用 Go，不再使用 Java。"}
+{"user": "e2-01", "type": "fact", "kind": "profile", "state": "current", "sessions": [2], "content": "用户已转换求职方向，目前正在投递 Go 岗位。"}
+{"user": "e2-01", "type": "fact", "kind": "preference", "state": "current", "sessions": [3], "content": "希望通过“考我”的问答方式学习，偏好主动回忆式考察。"}
+{"user": "e2-01", "type": "fact", "kind": "mastered", "state": "current", "sessions": [3], "content": "已掌握可重复读在第一次快照读时生成并复用 ReadView，而读已提交每次快照读都会生成新的 ReadView。"}
+{"user": "e2-01", "type": "fact", "kind": "mastered", "state": "current", "sessions": [3], "content": "已掌握读已提交出现不可重复读的原因：后续快照读使用新的 ReadView，能看到其他事务刚提交的数据。"}
+{"user": "e2-02", "type": "episode", "sessions": [0], "content": "- 用户背景：在一家电商公司做测试，想转开发；会写 Python 脚本，但没写过服务端。\n- 练手计划：打算用 FastAPI 做一个优惠券系统。\n- 对话中的学习建议：先用 FastAPI 做一个小服务，再补数据库和缓存；优惠券系统可重点练习库存扣减、幂等和并发。\n- 尚未展开：系统的具体功能、数据库与缓存选型、实现步骤和进度均未讨论。"}
+{"user": "e2-02", "type": "episode", "sessions": [1], "content": "- 用户在处理“优惠券超发”问题，考虑过数据库乐观锁和 Redis 预扣两种方案。\n- 用户已决定先采用数据库条件更新，暂不引入 Redis。记录中给出的 SQL 思路是：`UPDATE ... SET stock = stock - 1 WHERE id = ? AND stock > 0`，影响 0 行表示已抢完。\n- 对话中的方案取舍：并发不高时先用数据库条件更新，并发高时再加 Redis 预扣；先采用简单方案，避免处理缓存与数据库不一致。\n- 目前只确定了初步方案，尚未看到具体实现、压测或验证结果。"}
+{"user": "e2-02", "type": "episode", "sessions": [2], "content": "- 主题：高并发库存扣减与异步落库方案改造。\n- 用户压测原数据库方案：到 **800 QPS** 后无法继续提升，且行锁等待很多。\n- 用户已改用 **Redis Lua 脚本原子预扣**，并通过 **RabbitMQ** 异步落库。\n- 对话建议消费端做幂等，使用领取记录的唯一键去重；尚无记录表明用户已实施。\n- 仍待确认：新方案的压测结果、异步落库的消费与一致性表现。"}
+{"user": "e2-02", "type": "episode", "sessions": [3], "content": "- 用户在消费端使用 `(user_id, coupon_id)` 唯一索引做幂等，重复消息直接忽略。\n- 用户在准备面试，担心被问“为什么不用分布式锁”，自述不太会组织这类回答。\n- 对话中给出的答法：Lua 脚本在 Redis 中原子执行，无需再加分布式锁；加锁会多一次网络往返，还需要处理锁过期问题。"}
+{"user": "e2-02", "type": "fact", "kind": "profile", "state": "current", "sessions": [0], "content": "用户想转向开发岗位。"}
+{"user": "e2-02", "type": "fact", "kind": "profile", "state": "current", "sessions": [0], "content": "用户在一家电商公司从事测试工作。"}
+{"user": "e2-02", "type": "fact", "kind": "profile", "state": "current", "sessions": [0], "content": "用户没有服务端开发经验。"}
+{"user": "e2-02", "type": "fact", "kind": "profile", "state": "current", "sessions": [0], "content": "用户会写 Python 脚本。"}
+{"user": "e2-02", "type": "fact", "kind": "profile", "state": "current", "sessions": [0], "content": "用户打算用 FastAPI 做一个优惠券系统练手。"}
+{"user": "e2-02", "type": "fact", "kind": "preference", "state": "current", "sessions": [1], "content": "在并发不高时偏好先采用简单方案，避免处理缓存与数据库不一致。"}
+{"user": "e2-02", "type": "fact", "kind": "profile", "state": "superseded", "sessions": [1], "content": "正在处理优惠券超发问题，当前决定采用数据库条件更新，暂不引入 Redis。"}
+{"user": "e2-02", "type": "fact", "kind": "profile", "state": "current", "sessions": [2], "content": "当前使用 Redis Lua 脚本进行库存原子预扣，并通过 RabbitMQ 异步落库。"}
+{"user": "e2-02", "type": "fact", "kind": "profile", "state": "current", "sessions": [2], "content": "正在改造高并发库存扣减与异步落库方案。"}
+{"user": "e2-02", "type": "fact", "kind": "weak", "state": "current", "sessions": [3], "content": "不太会组织面试中“为什么不用分布式锁”这类技术方案取舍问题的回答。"}
+{"user": "e2-02", "type": "fact", "kind": "profile", "state": "current", "sessions": [3], "content": "正在准备面试。"}
+{"user": "e2-02", "type": "fact", "kind": "profile", "state": "current", "sessions": [3], "content": "在消费端使用 `(user_id, coupon_id)` 唯一索引保证幂等，并直接忽略重复消息。"}
+{"user": "e2-03", "type": "episode", "sessions": [0], "content": "- 用户偏好：以后交流不用客气，直接说重点，最多三句话。\n- 讨论过 Redis 过期键删除；当时给出的结论是“惰性删除＋定期删除”：访问时检查，后台随机抽查一批；内存不足时由淘汰策略处理。"}
+{"user": "e2-03", "type": "episode", "sessions": [1], "content": "- 主题：Redis 持久化。用户表示已大概理解 RDB 和 AOF，但仍不明白 AOF 重写，尤其疑惑为什么不能直接整理老 AOF 文件。\n- 对话中的解释：AOF 重写由子进程根据当前数据生成一份最短的命令集合；重写期间的新写入另存为增量，最后合并。不直接整理老文件的理由是其中包含大量历史命令，直接依据内存中的最终状态即可。\n- 用户听完解释后仍表示“糊涂”，说明尚未真正理解 AOF 重写；目前也没有表现出相关回答格式或学习节奏上的明确偏好。\n- 待办：用户计划回头再看，后续需要重新讲解 AOF 重写，并重点澄清“为何根据当前状态重建，而不是整理老文件”。"}
+{"user": "e2-03", "type": "episode", "sessions": [2], "content": "- 用户所在组的线上环境是 Redis 6.2 Cluster，三主三从。\n- 讨论了在 Cluster 中用 MGET 查询多个 key：结论是所有 key 必须位于同一个槽；可用 hash tag 让相关 key 落到同一槽，示例为 `{user1}:name` 和 `{user1}:age`。"}
+{"user": "e2-03", "type": "episode", "sessions": [3], "content": "- 用户的 Redis 已升级到 7.2，仍采用三主三从架构。\n- 助手提到 Redis 7 以后 AOF 为多文件结构，包含 base 和 incr 文件；用户未进一步讨论或确认。"}
+{"user": "e2-03", "type": "fact", "kind": "preference", "state": "current", "sessions": [0], "content": "交流时不用客气，直接说重点。"}
+{"user": "e2-03", "type": "fact", "kind": "preference", "state": "current", "sessions": [0], "content": "回答最多三句话。"}
+{"user": "e2-03", "type": "fact", "kind": "weak", "state": "current", "sessions": [1], "content": "用户尚未理解 Redis AOF 重写，尤其不明白为何要根据当前数据状态重建，而不是直接整理老 AOF 文件。"}
+{"user": "e2-03", "type": "fact", "kind": "profile", "state": "superseded", "sessions": [2], "content": "用户所在组的线上环境是 Redis 6.2 Cluster，采用三主三从架构。"}
+{"user": "e2-03", "type": "fact", "kind": "profile", "state": "current", "sessions": [3], "content": "用户的 Redis 版本为 7.2。"}
+{"user": "e2-04", "type": "episode", "sessions": [0], "content": "- Learning distributed systems from **DDIA**, at a pace of about one chapter per week.\n- Prefers to be **quizzed at the end of each topic instead of receiving a summary**.\n- Was studying **Chapter 5, replication**, and asked what **read-your-writes consistency** means. The explanation given: after a user writes something, their own later reads must show it; one approach is reading from the leader for a short time after a write.\n- Open: the user had not yet answered the quiz question, “Which other two guarantees fix anomalies of replication lag?” No incorrect answer or demonstrated misconception was recorded."}
+{"user": "e2-04", "type": "episode", "sessions": [1], "content": "- Topics covered: monotonic reads, consistent prefix reads, hash-based key partitioning, and secondary indexes. The user said they had also read Chapter 6.\n- The user correctly stated that partitioning by hash of the key avoids hot spots but makes range queries expensive; the assistant confirmed this.\n- Secondary indexes were explained as document-partitioned/local, where reads use scatter and gather, or term-partitioned/global, where writes are slower.\n- When quizzed on which secondary-index approach makes writes slower, the user incorrectly chose local. The assistant corrected this to global, explaining that a write may touch several partitions of the index. The user’s response to the correction is not shown."}
+{"user": "e2-04", "type": "episode", "sessions": [2], "content": "- Studying Chapter 7 on transactions, specifically the distinction between write skew and lost updates.\n- Lost update: two read-modify-write cycles act on the same object, and one overwrites the other.\n- Write skew: two transactions read the same data but update different objects, breaking a rule.\n- In the quiz about two doctors both going off call, the user guessed “Lost update?” The example is write skew because each doctor changes their own row; the user was still mixing up the two concepts."}
+{"user": "e2-04", "type": "episode", "sessions": [3], "content": "- Stopped reading *Designing Data-Intensive Applications* (DDIA) after Chapter 7.\n- Currently working through the MIT 6.5840 labs in Go. Lab 1 is complete; the current work is Raft leader election.\n- The assistant advised randomizing election timeouts and resetting the timer only for a valid `AppendEntries` or a granted vote. The record does not show whether this was implemented.\n- Open: completing Raft leader election; no specific implementation problem or result was recorded."}
+{"user": "e2-04", "type": "fact", "kind": "profile", "state": "current", "sessions": [0], "content": "Is learning distributed systems from DDIA at a pace of about one chapter per week."}
+{"user": "e2-04", "type": "fact", "kind": "preference", "state": "current", "sessions": [0], "content": "Prefers to be quizzed at the end of each topic instead of receiving a summary."}
+{"user": "e2-04", "type": "fact", "kind": "weak", "state": "current", "sessions": [1], "content": "Mixes up local and global secondary indexes when identifying which approach makes writes slower."}
+{"user": "e2-04", "type": "fact", "kind": "mastered", "state": "current", "sessions": [1], "content": "Understands that hash-based key partitioning avoids hot spots but makes range queries expensive."}
+{"user": "e2-04", "type": "fact", "kind": "weak", "state": "current", "sessions": [2], "content": "Struggles to distinguish write skew from lost updates in transaction examples."}
+{"user": "e2-04", "type": "fact", "kind": "profile", "state": "current", "sessions": [3], "content": "Is currently working on Raft leader election for MIT 6.5840."}
+{"user": "e2-04", "type": "fact", "kind": "profile", "state": "current", "sessions": [3], "content": "Has completed MIT 6.5840 Lab 1."}
+{"user": "e2-04", "type": "fact", "kind": "profile", "state": "current", "sessions": [3], "content": "Is working through the MIT 6.5840 labs in Go."}
+{"user": "e2-05", "type": "episode", "sessions": [0], "content": "- 用户目前大三，计划明年春天寻找暑期实习，目标是推荐系统方向的公司。\n- 用户用 Python 写算法题，希望后续提供的算法示例也使用 Python。\n- 用户自评动态规划最弱。\n- 对话中建议按“算法题 + 推荐系统基础”两条线准备；动态规划先练熟背包、最长子序列、区间三类。"}
+{"user": "e2-05", "type": "episode", "sessions": [1], "content": "- 用户今天练习了 0-1 背包，起初不明白一维 DP 数组为什么要倒着遍历容量。\n- 用户已表示理解：0-1 背包倒序遍历可使用上一轮的状态，避免同一件物品被重复选取；正序遍历可能导致一件物品使用多次。\n- 用户进一步正确归纳并确认：完全背包的一维 DP 通常正序遍历容量，因为允许重复使用物品。"}
+{"user": "e2-05", "type": "episode", "sessions": [2], "content": "- 用户正在学习区间 DP，做过“戳气球”，但自己想不到“枚举最后一个戳破的气球”；讲解后的思路能看懂，困难在于独立想到状态设计和划分方式。\n- 本题讲解的关键是：固定左右边界，以最后戳破的气球划分区间，使左右两边互不影响、可以独立处理。\n- 建议继续练习“合并石头”和“多边形三角剖分”两题；是否完成及能否独立运用类似思路，记录中尚无结果。"}
+{"user": "e2-05", "type": "episode", "sessions": [3], "content": "- 用户已决定不再投推荐方向，改投基础架构，明确表示更喜欢数据库内核。\n- 用户的 C++ 目前只会基础。\n- 对话中建议通过 CMU 15-445 实验学习数据库内核：实验使用 C++，从 Buffer Pool 开始；做第一个实验前，先补智能指针、RAII 和移动语义。\n- 用户尚未确认是否采纳上述学习路线，后续学习与求职进展仍未知。"}
+{"user": "e2-05", "type": "fact", "kind": "profile", "state": "current", "sessions": [0], "content": "用户目前读大三。"}
+{"user": "e2-05", "type": "fact", "kind": "weak", "state": "current", "sessions": [0], "content": "用户自评动态规划是最薄弱的算法主题。"}
+{"user": "e2-05", "type": "fact", "kind": "profile", "state": "superseded", "sessions": [0], "content": "用户计划明年春天寻找推荐系统方向的暑期实习。"}
+{"user": "e2-05", "type": "fact", "kind": "preference", "state": "current", "sessions": [0], "content": "用户希望后续提供的算法示例使用 Python。"}
+{"user": "e2-05", "type": "fact", "kind": "mastered", "state": "current", "sessions": [1], "content": "已理解完全背包的一维 DP 通常正序遍历容量，因为允许重复使用物品。"}
+{"user": "e2-05", "type": "fact", "kind": "mastered", "state": "current", "sessions": [1], "content": "已理解 0-1 背包的一维 DP 需倒序遍历容量，以使用上一轮状态并避免同一件物品被重复选取。"}
+{"user": "e2-05", "type": "fact", "kind": "profile", "state": "current", "sessions": [2], "content": "用户正在学习区间 DP。"}
+{"user": "e2-05", "type": "fact", "kind": "weak", "state": "current", "sessions": [2], "content": "用户在区间 DP 中难以独立想到状态设计和区间划分方式，例如“戳气球”中枚举最后戳破的气球。"}
+{"user": "e2-05", "type": "fact", "kind": "preference", "state": "current", "sessions": [3], "content": "用户更喜欢数据库内核。"}
+{"user": "e2-05", "type": "fact", "kind": "profile", "state": "current", "sessions": [3], "content": "用户已将求职方向从推荐改为基础架构。"}
+{"user": "e2-05", "type": "fact", "kind": "weak", "state": "current", "sessions": [3], "content": "用户目前只掌握 C++ 基础。"}
+{"user": "e2-06", "type": "episode", "sessions": [0], "content": "- 学习计划：周一、周三、周五看操作系统；周二、周四刷题；周末做项目。\n- 操作系统先看“进程”和“线程”。"}
+{"user": "e2-06", "type": "episode", "sessions": [1], "content": "- 话题：虚拟内存中 **TLB 未命中**与**缺页中断**的区别。TLB 未命中只是快表中没有对应映射，可继续查询页表；页表显示页面不在内存时才会触发缺页中断，并从磁盘调入页面。\n- 用户最初误以为二者是一回事，随后纠正并能准确复述访问顺序：先查 TLB，未命中再查页表，页表显示页面不在内存才发生缺页中断。"}
+{"user": "e2-06", "type": "episode", "sessions": [2], "content": "- 用户因周末加班较多调整学习计划：项目改到周二、周四晚上，刷题改为每天早上半小时。\n- 助手汇总的新安排还包括周一、周三、周五学习操作系统，周末休息；记录中未见用户进一步确认。"}
+{"user": "e2-06", "type": "episode", "sessions": [3], "content": "- 用户今天学习了死锁，能准确列出四个必要条件：互斥、占有并等待、不可抢占、循环等待。\n- 用户关注实际编程中如何避免死锁。讨论中给出的常用方法是按固定顺序加锁以破坏循环等待，例如转账时总是先锁编号较小的账户；也可以使用带超时的 `tryLock`。"}
+{"user": "e2-06", "type": "fact", "kind": "profile", "state": "superseded", "sessions": [0], "content": "用户的每周学习计划是周一、周三、周五学操作系统，周二、周四刷题，周末做项目。"}
+{"user": "e2-06", "type": "fact", "kind": "mastered", "state": "current", "sessions": [1], "content": "用户已掌握虚拟内存中 TLB 未命中与缺页中断的区别及相应访问顺序。"}
+{"user": "e2-06", "type": "fact", "kind": "profile", "state": "current", "sessions": [2], "content": "用户周末加班较多。"}
+{"user": "e2-06", "type": "fact", "kind": "profile", "state": "current", "sessions": [2], "content": "用户将项目学习安排在周二、周四晚上。"}
+{"user": "e2-06", "type": "fact", "kind": "profile", "state": "current", "sessions": [2], "content": "用户将刷题安排为每天早上半小时。"}
+{"user": "e2-06", "type": "fact", "kind": "mastered", "state": "current", "sessions": [3], "content": "能准确列出死锁的四个必要条件：互斥、占有并等待、不可抢占、循环等待。"}
+{"user": "e2-07", "type": "episode", "sessions": [0], "content": "- The user is a frontend developer moving into full-stack development.\n- They know React and TypeScript well and identify SQL as a weak spot.\n- They are building a habit tracker using Node and Express with PostgreSQL.\n- The conversation recommended learning SQL through a small personal project and suggested starting with three tables: `users`, `habits`, and `check_ins`.\n- Database design and SQL implementation have not yet been discussed beyond that initial suggestion."}
+{"user": "e2-07", "type": "episode", "sessions": [1], "content": "- Topic: writing a SQL streak query for consecutive-day check-ins. The user currently uses a JavaScript loop because they do not understand window functions.\n- The `ROW_NUMBER()` approach was discussed: number the rows, subtract that number from the date, and group by the result to identify consecutive days. The user could follow the explanation but said they could not write it themselves.\n- Current difficulty: applying SQL window functions independently, rather than merely understanding an explanation.\n- Suggested next practice: use `LAG()` to compare each check-in with the previous one.\n- Still open: the user has not yet written the window-function solution independently or reported completing the `LAG()` practice."}
+{"user": "e2-07", "type": "episode", "sessions": [2], "content": "- Migrated the backend from Express to NestJS to gain dependency injection; the user says testing is now easier.\n- The assistant recommended keeping SQL in repositories so they can be mocked; the user did not confirm whether this approach was adopted."}
+{"user": "e2-07", "type": "episode", "sessions": [3], "content": "- The user is learning SQL window functions and streak queries. They wrote a streak query using `ROW_NUMBER` themselves, got it right on the first try, and said window functions finally clicked.\n- A composite index on `(habit_id, checked_on)` was suggested as the next step for that query; the record does not show whether it was implemented.\n- The user wants code examples in TypeScript, not plain JavaScript."}
+{"user": "e2-07", "type": "fact", "kind": "profile", "state": "superseded", "sessions": [0], "content": "Is building a habit tracker using Node.js, Express, and PostgreSQL."}
+{"user": "e2-07", "type": "fact", "kind": "profile", "state": "current", "sessions": [0], "content": "Is a frontend developer moving into full-stack development."}
+{"user": "e2-07", "type": "fact", "kind": "mastered", "state": "current", "sessions": [0], "content": "Knows React well."}
+{"user": "e2-07", "type": "fact", "kind": "mastered", "state": "current", "sessions": [0], "content": "Knows TypeScript well."}
+{"user": "e2-07", "type": "fact", "kind": "weak", "state": "superseded", "sessions": [0], "content": "Identifies SQL as a weak spot."}
+{"user": "e2-07", "type": "fact", "kind": "weak", "state": "superseded", "sessions": [1], "content": "Struggles to apply SQL window functions independently, despite being able to follow explanations of them."}
+{"user": "e2-07", "type": "fact", "kind": "profile", "state": "current", "sessions": [2], "content": "The user migrated their backend from Express to NestJS to gain dependency injection."}
+{"user": "e2-07", "type": "fact", "kind": "profile", "state": "current", "sessions": [3], "content": "Is learning SQL window functions and streak queries."}
+{"user": "e2-07", "type": "fact", "kind": "mastered", "state": "current", "sessions": [3], "content": "Can independently write a correct SQL streak query using ROW_NUMBER."}
+{"user": "e2-07", "type": "fact", "kind": "preference", "state": "current", "sessions": [3], "content": "Wants code examples in TypeScript rather than plain JavaScript."}
+{"user": "e2-08", "type": "episode", "sessions": [0], "content": "- 用户正在准备跳槽，有 3 年 Spring Boot 开发经验，简历中写了订单系统项目。\n- 对话建议重点准备订单系统中的事务、幂等和超时取消。\n- 用户目前的超时取消方案是定时任务扫表，每分钟执行一次。\n- 对话指出：数据量大时扫表可能较慢，且取消时间最多可能有 1 分钟误差。\n- 超时取消的替代或优化方案尚未讨论。"}
+{"user": "e2-08", "type": "episode", "sessions": [1], "content": "- 用户已将超时取消改为 RocketMQ 延迟消息；对话中建议消费时再次查询订单状态，已支付的订单不再取消。\n- 用户表示自己总记不全 Spring 事务失效的场景。对话中列出的常见场景有：同类内部调用、方法不是 `public`、异常被吞掉、抛出的是受检异常。"}
+{"user": "e2-08", "type": "episode", "sessions": [2], "content": "- 用户今天进行了模拟面试，被问到 Spring“事务失效”场景，正在准备相关面试题。\n- 用户当时只答出了两种：同类内部调用、异常被吞掉。\n- 对话补充了另外两点：方法不是 `public`；默认只对运行时异常回滚，受检异常不回滚。\n- 受检异常的回滚规则是用户反复遗忘的薄弱点；可用 `rollbackFor = Exception.class` 让受检异常也触发回滚。"}
+{"user": "e2-08", "type": "episode", "sessions": [3], "content": "- 求职进展：用户已拿到一个杭州的 offer，但更希望去上海工作，还在等另一家公司的结果。\n- 尚未确定：杭州 offer 的有效期、是否接受该 offer，以及另一家的最终结果。\n- 回答偏好：不要使用表格，用户在手机上看不清。"}
+{"user": "e2-08", "type": "fact", "kind": "profile", "state": "current", "sessions": [0], "content": "用户正在准备跳槽。"}
+{"user": "e2-08", "type": "fact", "kind": "profile", "state": "superseded", "sessions": [0], "content": "用户的订单系统目前通过每分钟执行一次的定时任务扫表实现超时取消。"}
+{"user": "e2-08", "type": "fact", "kind": "profile", "state": "current", "sessions": [0], "content": "用户的简历中写了订单系统项目。"}
+{"user": "e2-08", "type": "fact", "kind": "profile", "state": "current", "sessions": [0], "content": "用户有 3 年 Spring Boot 开发经验。"}
+{"user": "e2-08", "type": "fact", "kind": "profile", "state": "current", "sessions": [1], "content": "用户的订单超时取消方案已改为使用 RocketMQ 延迟消息。"}
+{"user": "e2-08", "type": "fact", "kind": "weak", "state": "current", "sessions": [1], "content": "用户总记不全 Spring 事务失效的常见场景。"}
+{"user": "e2-08", "type": "fact", "kind": "profile", "state": "current", "sessions": [2], "content": "正在准备 Spring 事务失效场景相关的面试题。"}
+{"user": "e2-08", "type": "fact", "kind": "weak", "state": "current", "sessions": [2], "content": "容易遗忘 Spring 事务默认只对运行时异常回滚、受检异常默认不回滚的规则。"}
+{"user": "e2-08", "type": "fact", "kind": "profile", "state": "current", "sessions": [3], "content": "用户已拿到一个杭州的工作 offer。"}
+{"user": "e2-08", "type": "fact", "kind": "profile", "state": "current", "sessions": [3], "content": "用户还在等另一家公司的求职结果。"}
+{"user": "e2-08", "type": "fact", "kind": "profile", "state": "current", "sessions": [3], "content": "用户更希望在上海工作。"}
+{"user": "e2-08", "type": "fact", "kind": "preference", "state": "current", "sessions": [3], "content": "用户不希望回复使用表格，因为在手机上看不清。"}
+{"user": "e2-09", "type": "episode", "sessions": [0], "content": "- 用户正在学习 Kubernetes，本地使用 minikube。\n- 命令行示例需能直接在 zsh 中运行。\n- 用户询问了 Service 与 Ingress 的区别。对话中给出的说明是：Service 为一组 Pod 提供稳定地址，工作在四层；Ingress 按域名和路径转发 HTTP，工作在七层，后端仍通过 Service。"}
+{"user": "e2-09", "type": "episode", "sessions": [1], "content": "- 用户认为 minikube 太占内存，已改用 kind；对话中提到 kind 用容器作为节点，更轻量，也便于开启多节点。\n- 用户分不清 Kubernetes 的 liveness 和 readiness 探针。对话中说明：liveness 失败会重启容器；readiness 失败只是不再转发流量，不会因此重启容器。尚无后续记录确认用户是否已掌握。"}
+{"user": "e2-09", "type": "fact", "kind": "preference", "state": "current", "sessions": [0], "content": "命令行示例需能直接在 zsh 中运行。"}
+{"user": "e2-09", "type": "fact", "kind": "profile", "state": "current", "sessions": [0], "content": "用户正在学习 Kubernetes。"}
+{"user": "e2-09", "type": "fact", "kind": "profile", "state": "superseded", "sessions": [0], "content": "用户在本地使用 minikube。"}
+{"user": "e2-09", "type": "fact", "kind": "profile", "state": "current", "sessions": [1], "content": "已改用 kind 作为本地 Kubernetes 集群工具，认为 minikube 太占内存。"}
+{"user": "e2-09", "type": "fact", "kind": "weak", "state": "current", "sessions": [1], "content": "分不清 Kubernetes 的 liveness 和 readiness 探针。"}
+{"user": "e2-10", "type": "episode", "sessions": [0], "content": "- The user is building a tiny compiler in Rust as a hobby.\n- Standing preference: **never give the full solution; provide hints only.**\n- Their expression parser was recursing forever. After a hint about whether the expression rule consumes a token before calling itself, the user identified **left recursion** as the issue.\n- The user plans to switch to **precedence climbing**.\n- Still open: no implementation or confirmation that the rewrite fixed the recursion was provided."}
+{"user": "e2-10", "type": "episode", "sessions": [1], "content": "- The user’s parser works.\n- Their compiler previously emitted LLVM IR, but now emits WebAssembly instead.\n- The assistant described WebAssembly as simpler to target because it is a stack machine and requires no register allocation."}
+{"user": "e2-10", "type": "fact", "kind": "profile", "state": "current", "sessions": [0], "content": "Is building a tiny compiler in Rust as a hobby."}
+{"user": "e2-10", "type": "fact", "kind": "preference", "state": "current", "sessions": [0], "content": "Wants hints only and never a full solution."}
+{"user": "e2-10", "type": "fact", "kind": "profile", "state": "current", "sessions": [1], "content": "The user’s parser works."}
+{"user": "e2-10", "type": "fact", "kind": "profile", "state": "current", "sessions": [1], "content": "The user’s compiler now emits WebAssembly instead of LLVM IR."}

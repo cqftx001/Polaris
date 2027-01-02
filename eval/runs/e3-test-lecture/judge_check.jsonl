@@ -1,0 +1,3 @@
+{"round": 1, "model": "qwen/glm-5.4", "part": "引用支持", "caught": 10, "wrong": 10, "refused": 0, "right": 10, "passed": true, "note": "说明写明了只支持一部分不算"}
+{"round": 1, "model": "qwen/glm-5.4", "part": "要点", "caught": 10, "wrong": 15, "refused": 0, "right": 36, "passed": false, "note": "漏掉的 5 条都是有几个部分的要点只讲了一部分；当时的说明没写这种情况算不算，其中 3 条例子本身也有争议"}
+{"round": 2, "model": "qwen/glm-5.4", "part": "要点", "caught": 15, "wrong": 15, "refused": 0, "right": 15, "passed": true, "note": "说明改为每个部分都讲到才算，并先写出缺什么；例子全部新写。修改时 E3 还没有任何回答被评分"}
