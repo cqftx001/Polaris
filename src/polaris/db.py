@@ -1,4 +1,4 @@
-"""Database tables (Plan.md §7). Later tasks add theirs to the same ``metadata``.
+"""Database tables. Later tasks add theirs to the same ``metadata``.
 
 Change a table here and in a new Alembic migration; an integration test compares
 the two.
@@ -118,7 +118,7 @@ sessions = Table(
     Column("id", Uuid, primary_key=True),
     Column("user_id", Text, nullable=False),
     Column("title", Text),
-    Column("archived_upto_msg_id", BigInteger),  # memory archiving (§14.3)
+    Column("archived_upto_msg_id", BigInteger),  # memory archiving
     _timestamp("last_active_at"),
     Column("closed_at", DateTime(timezone=True)),
     _timestamp("created_at"),
@@ -148,7 +148,7 @@ runs = Table(
     Column("session_id", ForeignKey("sessions.id", ondelete="CASCADE")),
     Column("user_id", Text, nullable=False),
     Column("parent_ref", Text),
-    # Which model, instructions and tools it has, also after a crash (§14.8).
+    # Which model, instructions and tools it has, also after a crash.
     Column("profile", Text, nullable=False, server_default=text("'chat'")),
     Column("input_hash", Text, nullable=False),
     # What the run starts with. One of the two: a run of a session names its question, and
@@ -171,7 +171,7 @@ runs = Table(
     _timestamp("created_at"),
     _timestamp("updated_at"),
     _one_of("status", RunStatus),
-    Index(None, "status", "created_at"),  # the startup scan (§14.2)
+    Index(None, "status", "created_at"),  # the startup scan
     Index(None, "session_id", "input_msg_id"),
     # One conversation turn at a time. Subtasks of a workflow (parent_ref) may overlap.
     Index(
@@ -400,7 +400,7 @@ notes = Table(
     Index(None, "user_id", "created_at"),
 )
 
-# --- memory (Plan.md §5, §14.3) ---
+# --- memory ---
 
 
 def _optional_embedding() -> tuple[Column[object], Column[object], CheckConstraint]:
@@ -428,7 +428,7 @@ episodes = Table(
     *_optional_embedding(),
     _timestamp("created_at"),
     Column("learned_at", DateTime(timezone=True)),  # when facts were learned from it
-    # One of its runs had read untrusted content (§14.4), or nobody knows.
+    # One of its runs had read untrusted content, or nobody knows.
     Column("tainted", Boolean, nullable=False, server_default=true()),
     # The user has forgotten something that it mentions, so it is not recalled. That ends when
     # it was written again without that; if the model could not, it stays like this.

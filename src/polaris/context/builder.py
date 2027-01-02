@@ -1,4 +1,4 @@
-"""What the model gets to see (Plan.md §6.4, T2.3).
+"""What the model gets to see.
 
 The order: rules, tools (sent beside the messages), skills, then the ledger and the summary of
 what was compacted, and the recent messages. What was recalled from the memory is different for

@@ -1,4 +1,4 @@
-"""A run's events as Server-Sent Events, resumable by event id (Plan.md §6.6, T1.7).
+"""A run's events as Server-Sent Events, resumable by event id.
 
 The journal is the only source. A reader asks it for the events after the last one it
 has sent, again and again; the broadcaster only tells it when to look. So replaying and
@@ -11,7 +11,7 @@ readers get their events in larger portions, instead of slowing down the run the
 Nothing is buffered per client. A slow one just asks later, and does not hold a database
 connection while it waits. The server disconnects one that stops reading (app.py).
 This works because there is one process; with several, the
-wake-up would have to go through Redis (Plan.md §3).
+wake-up would have to go through Redis.
 
 Events with an ``id`` are the run's events. Two others have none, because they are not
 stored and a client must not resume from them:

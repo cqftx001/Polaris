@@ -62,7 +62,7 @@ RULES = (None, *Permission)
 def test_every_combination_for_a_tool_of_a_server(
     effect: SideEffect | None, egress: bool, tainted: bool
 ) -> None:
-    """Exact rule, rule for the server, and the server's default (Plan.md §6.3)."""
+    """Exact rule, rule for the server, and the server's default."""
     for exact, prefix, default in product(RULES, RULES, RULES):
         policy = ServerPolicy("s", default, declared=effect is not None)
         tool = Tool(

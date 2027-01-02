@@ -1,4 +1,4 @@
-"""Contract tests against a real PostgreSQL with pgvector (Plan.md §3, §4.4, §7).
+"""Contract tests against a real PostgreSQL with pgvector.
 
 Run with `make up && make test-integration`.
 """

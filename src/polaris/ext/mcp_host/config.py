@@ -1,4 +1,4 @@
-"""Which MCP servers there are, and which of their tools (Plan.md §14.4, §15.4).
+"""Which MCP servers there are, and which of their tools.
 
 Two files, both under version control:
 

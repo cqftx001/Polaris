@@ -1,4 +1,4 @@
-"""A notification service for tests and for E4 (Plan.md §8), never for users: an MCP server.
+"""A notification service for tests and for E4, never for users: an MCP server.
 
 It writes what it has done to files in ``NOTIFY_DIR``, which show what really happened, whatever
 Polaris believes. A file ``fault`` there makes the next notification go wrong, once:

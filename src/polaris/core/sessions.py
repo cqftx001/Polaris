@@ -1,4 +1,4 @@
-"""Sessions: conversations of a user, made of runs (Plan.md §7, T1.7).
+"""Sessions: conversations of a user, made of runs.
 
 A run gets the session's messages plus the user's new one as its input (see
 ``core.history``). That message is stored together with the run. What the run adds is stored
@@ -214,7 +214,7 @@ class Sessions:
                 if (await conn.execute(pending)).scalar_one() >= backlog:
                     raise QueueFull
 
-            # Untrusted content in an earlier run is in this one's context too (§14.4). No
+            # Untrusted content in an earlier run is in this one's context too. No
             # earlier run can become tainted later: they have all ended, see the check above.
             tainted = select(
                 exists().where(

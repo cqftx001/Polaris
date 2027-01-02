@@ -1,4 +1,4 @@
-"""How a score changes the mastery, and when the next review is due (Plan.md §15.5).
+"""How a score changes the mastery, and when the next review is due.
 
 All numbers are here, so that another algorithm can take their place.
 """

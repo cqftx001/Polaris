@@ -1,4 +1,4 @@
-"""The task ledger: what was asked and done in the part that was compacted (Plan.md §6.4).
+"""The task ledger: what was asked and done in the part that was compacted.
 
 The program writes it from the recorded messages. No model does, so it cannot leave out or
 make up a call. It only covers messages that the model no longer sees.

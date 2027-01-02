@@ -208,7 +208,7 @@ DECLARED = {
 async def test_every_failure_after_the_call_was_sent(
     setup: Setup, declared: str, how: str, code: str, written: int
 ) -> None:
-    """The table in Plan.md §15.4. Nothing claims that a write did not happen."""
+    """What each failure after a sent call means. Nothing claims that a write did not happen."""
     await setup.lock(
         server(write=DECLARED[declared] + f"timeout_s = {0.7 if how == 'hang' else 10}\n")
     )

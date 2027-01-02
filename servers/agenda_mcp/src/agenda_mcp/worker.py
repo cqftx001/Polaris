@@ -1,7 +1,7 @@
 """``agenda-mcp-worker``: reads new mail from time to time and writes the briefing at eight.
 
 It is a process of its own because an MCP server only runs while a client uses it, and because
-only this process may have access to the mailbox (Plan.md §15.4, §15.7).
+only this process may have access to the mailbox.
 """
 
 from __future__ import annotations

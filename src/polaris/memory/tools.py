@@ -1,4 +1,4 @@
-"""The tools ``remember`` and ``forget`` (Plan.md §5.2, T3.5)."""
+"""The tools ``remember`` and ``forget``."""
 
 from __future__ import annotations
 

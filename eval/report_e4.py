@@ -1,4 +1,4 @@
-"""The reports of E4, made from stored results and nothing else (Plan.md §8, §14.7)."""
+"""The reports of E4, made from stored results and nothing else."""
 
 from __future__ import annotations
 

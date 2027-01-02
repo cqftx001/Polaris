@@ -1,4 +1,4 @@
-"""One MCP server as a child process: started, watched and restarted (Plan.md §15.4).
+"""One MCP server as a child process: started, watched and restarted.
 
 A task of its own enters and leaves the SDK's context managers, which have to be closed in the
 task that opened them. Calls come from the tasks of the runs.

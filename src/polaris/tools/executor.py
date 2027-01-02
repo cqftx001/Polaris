@@ -1,4 +1,4 @@
-"""Runs one tool call and always answers with a ``ToolResult`` (Plan.md §6.2, T1.3).
+"""Runs one tool call and always answers with a ``ToolResult``.
 
 Anything that goes wrong inside a call (unknown tool, bad arguments, timeout,
 handler failure) becomes an error result the model can react to. Only

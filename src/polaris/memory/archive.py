@@ -1,4 +1,4 @@
-"""Turns finished parts of a conversation into episodes (Plan.md §5.2, §14.3, T3.2).
+"""Turns finished parts of a conversation into episodes.
 
 Three things start it: a compaction (PreCompact hook), the user who ends the session, and 30
 quiet minutes (both in ``curator``). They all archive the messages after the watermark, so it
@@ -87,7 +87,7 @@ class Archiver:
         self._locks: MutableMapping[UUID, asyncio.Lock] = WeakValueDictionary()
 
     async def before_compaction(self, compaction: Compaction) -> Block | None:
-        """The PreCompact hook. An exception blocks the compaction too (§14.6)."""
+        """The PreCompact hook. An exception blocks the compaction too."""
         query = select(runs.c.session_id, runs.c.user_id, runs.c.parent_ref).where(
             runs.c.id == compaction.run_id
         )

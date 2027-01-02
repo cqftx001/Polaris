@@ -1,4 +1,4 @@
-"""Notes that the user asked to keep, and the ``save_note`` tool (Plan.md §6.2, T2.7)."""
+"""Notes that the user asked to keep, and the ``save_note`` tool."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Program runs: one tool call that a program has decided on, not a model (Plan.md §14.8).
+"""Program runs: one tool call that a program has decided on, not a model.
 
 It is a run like any other, so it has the same permissions, approvals, journal and recovery.
 Only what answers in place of the model is fixed: the call, and then a closing sentence.

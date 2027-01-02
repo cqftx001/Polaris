@@ -1,4 +1,4 @@
-"""Research on a topic in the user's documents (Plan.md §4.3, T4.3).
+"""Research on a topic in the user's documents.
 
     plan -> research (one run for each topic) -> cite_check -> write -> END
       ^                                              |

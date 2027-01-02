@@ -1,8 +1,8 @@
-"""Episodes: what a part of a conversation was about, and a note for each day (Plan.md §5.2).
+"""Episodes: what a part of a conversation was about, and a note for each day.
 
 A session remembers up to which message it is archived. An episode is stored together with
 the move of that watermark, so no message is archived twice or left out, also when compaction
-and the scan for idle sessions want the same ones (§14.3).
+and the scan for idle sessions want the same ones.
 """
 
 from __future__ import annotations

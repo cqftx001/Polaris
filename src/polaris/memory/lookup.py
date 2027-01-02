@@ -5,7 +5,7 @@ the rest, in three steps that each cost more: the overview in front of the quest
 numbers, a search gives the beginnings with their ids, and what it reads then comes in full.
 
 They only read. As with ``recall``, what comes back may have words of others: it is marked as
-untrusted, and the run is tainted if one of the memories is (§14.4).
+untrusted, and the run is tainted if one of the memories is.
 """
 
 from __future__ import annotations

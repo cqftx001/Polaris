@@ -1,4 +1,4 @@
-"""E3: one agent against a workflow, for research and for lectures (Plan.md §8, §14.7, T4.5).
+"""E3: one agent against a workflow, for research and for lectures.
 
     uv run python -m eval.e3 index --run NAME --notes ../interview.md/notes
     uv run python -m eval.e3 answer --run NAME --notes ../interview.md/notes --split test

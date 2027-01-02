@@ -1,4 +1,4 @@
-"""When to compact, and the request for the summary (Plan.md §6.4, §14.6, T2.3).
+"""When to compact, and the request for the summary.
 
 First, large results of older tool calls are replaced by a note that says how to read them
 again. If that is not enough, the model writes a summary of the oldest part. ``AgentLoop``

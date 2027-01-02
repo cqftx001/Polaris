@@ -1,4 +1,4 @@
-"""A user's documents in the database (Plan.md §7, T2.1).
+"""A user's documents in the database.
 
 An upload stores the file and a PENDING document in one transaction, so it survives a restart.
 ``Ingester`` takes it from there. The chunks appear in the transaction that makes the document

@@ -1,5 +1,4 @@
-"""The parts of a workflow's state that every workflow has: taint and budget (Plan.md §14.4,
-§14.6).
+"""The parts of a workflow's state that every workflow has: taint and budget.
 
 Whatever a node gets back from a run or a tool, it must return ``result.state`` as well. The
 reducers add it up, also for branches that ran at the same time.

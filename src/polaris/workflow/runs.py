@@ -1,4 +1,4 @@
-"""How a node of a workflow gets work done: by runs of the harness (Plan.md §4.4, §14.1).
+"""How a node of a workflow gets work done: by runs of the harness.
 
 LangGraph runs a node again from its first line after a crash and after every interrupt. So
 a node does nothing itself. It names a run by its place in the workflow, and the same place
@@ -337,7 +337,7 @@ class Runs:
 def _read(
     run: RunRecord, call: InvocationRecord | None, *, has_key: bool
 ) -> tuple[ToolOutcome, str, bool]:
-    """What became of the call (§14.8). The status of the run does not say it: a run in which
+    """What became of the call. The status of the run does not say it: a run in which
     the tool failed has succeeded, and one that ended early may have done its work."""
     if run.status is RunStatus.CANCELLED or run.cancel_requested:  # see ``Runs.run``
         return ToolOutcome.CANCELLED, run.status_reason or "", False

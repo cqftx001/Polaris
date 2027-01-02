@@ -1,4 +1,4 @@
-"""Embeddings: texts to vectors (Plan.md §3, T2.1).
+"""Embeddings: texts to vectors.
 
 ``Embedder`` is to embeddings what ``ModelProvider`` is to answers: it makes one request and
 classifies its errors. ``EmbeddingGateway`` forms the requests, retries them and keeps the

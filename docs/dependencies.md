@@ -35,7 +35,7 @@ Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.
 - `Send(node, arg)` fans out; a reducer such as `Annotated[list, operator.add]` merges results.
 - `interrupt(value)` pauses; `invoke(Command(resume=...), config)` continues.
 - `invoke/ainvoke(..., durability=...)` with `Durability = Literal["sync", "async", "exit"]`. Polaris uses `"sync"` so a checkpoint is written before the next step starts.
-- **On resume, the interrupted node runs again from its first line.** Checked by `tests/contract/test_langgraph_contract.py::test_interrupt_resume_reruns_node_from_the_top`. This is why Plan.md §4.4 / §14.1 require deterministic run IDs for Harness calls made from nodes.
+- **On resume, the interrupted node runs again from its first line.** Checked by `tests/contract/test_langgraph_contract.py::test_interrupt_resume_reruns_node_from_the_top`. This is why Harness calls made from nodes need deterministic run IDs.
 
 **langgraph-checkpoint-postgres 3.3.0**
 - `from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver`; `async with AsyncPostgresSaver.from_conn_string(url) as saver: await saver.setup()`.
@@ -152,8 +152,8 @@ Dev tools: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.8, mypy 2.5.0, uv 0.11.
 
 ## Decisions made in T0.1
 
-1. **psycopg 3 instead of asyncpg.** The LangGraph checkpointer requires psycopg 3. Using it for SQLAlchemy too (`postgresql+psycopg://`) means one PostgreSQL driver instead of two. Plan.md §3 listed asyncpg; this replaces it and adds no component.
-2. **Integration tests use docker compose locally and service containers in CI, not testcontainers.** Same coverage with one less dependency. Plan.md T1.5 mentioned testcontainers; this replaces it.
+1. **psycopg 3 instead of asyncpg.** The LangGraph checkpointer requires psycopg 3. Using it for SQLAlchemy too (`postgresql+psycopg://`) means one PostgreSQL driver instead of two. The first plan listed asyncpg; this replaces it and adds no component.
+2. **Integration tests use docker compose locally and service containers in CI, not testcontainers.** Same coverage with one less dependency. The first plan mentioned testcontainers; this replaces it.
 3. **Only the dependencies the plan already names are declared.** Libraries for later tasks (jieba, PDF/PPTX parsing, Docker SDK, OpenTelemetry) are added in their own tasks, after checking their versions the same way.
 
 ## Decisions made in T1.2

@@ -1,4 +1,4 @@
-"""Model gateway: retries with backoff on top of a provider (Plan.md §6.6, T1.2).
+"""Model gateway: retries with backoff on top of a provider.
 
 Retry rules:
 - FATAL, REJECTED and CONTEXT_TOO_LONG errors are raised at once.

@@ -1,4 +1,4 @@
-"""E1: how well questions about notes are answered, with three ways to search (Plan.md §8, §14.7).
+"""E1: how well questions about notes are answered, with three ways to search.
 
     uv run python -m eval.e1 index --notes ../interview.md/notes
     uv run python -m eval.e1 search --run NAME

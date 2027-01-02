@@ -1,4 +1,4 @@
-"""Search in a user's documents by words and by meaning (Plan.md §5.3, T2.2).
+"""Search in a user's documents by words and by meaning.
 
 Both searches filter by ``user_id`` in SQL. For the words that is all there is to it. An
 HNSW index, however, first finds the nearest vectors of all users and filters them

@@ -254,7 +254,7 @@ async def test_what_is_forgotten_or_of_another_user(memory: LookingUp) -> None:
 
 
 async def test_the_taint_of_what_is_found(memory: LookingUp) -> None:
-    """§14.4. A tool that the user has allowed runs, until something is shown that may be from a
+    """A tool that the user has allowed runs, until something is shown that may be from a
     document."""
     await Rules(memory.engine).set("mail", Permission.ALLOW, user_id=ANN)
     clean = await memory.fact_about("mixes up gap locks", WEAK)

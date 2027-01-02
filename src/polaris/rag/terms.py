@@ -1,4 +1,4 @@
-"""Search terms of mixed Chinese and English text (Plan.md §3, T2.1).
+"""Search terms of mixed Chinese and English text.
 
 The index and the queries (T2.2) must use the same terms, so both call ``terms``. Documents
 have to be read in again after a change here.

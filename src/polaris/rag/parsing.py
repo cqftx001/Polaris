@@ -1,4 +1,4 @@
-"""Files to text with structure: Markdown, PDF and PPTX (Plan.md §11, T2.1).
+"""Files to text with structure: Markdown, PDF and PPTX.
 
 Files are untrusted. ``parse`` only runs in a process of its own, see ``extraction``. It never
 opens a link or an external entity.

@@ -1,4 +1,4 @@
-"""The four tools (Plan.md §15.5). Whose data it is comes from the client, not from the model."""
+"""The four tools. Whose data it is comes from the client, not from the model."""
 
 from __future__ import annotations
 

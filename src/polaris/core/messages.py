@@ -1,4 +1,4 @@
-"""Conversation messages, tool calls and tool results (Plan.md §6, T1.1).
+"""Conversation messages, tool calls and tool results.
 
 Messages form a discriminated union on ``role`` so a list of mixed messages
 round-trips through JSON (the execution journal) without losing its types.

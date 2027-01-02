@@ -1,4 +1,4 @@
-"""One trace per run (Plan.md §3, T1.9).
+"""One trace per run.
 
 The trace id is the run id, so nothing has to be stored or looked up to find a run, and all
 its executions are in one trace, whichever process they ran in: before and after a pause, a

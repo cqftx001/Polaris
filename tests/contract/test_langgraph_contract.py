@@ -1,9 +1,9 @@
 """Contract tests for the LangGraph APIs Polaris relies on (no database needed).
 
-They pin down behaviour the design in Plan.md depends on:
-- ``Send`` fans out to parallel branches and a reducer merges their results (§4.2, §4.3).
-- ``interrupt`` pauses a run and ``Command(resume=...)`` continues it (§4.2).
-- On resume, the interrupted node runs again from its first line (§4.4), which is
+They pin down behaviour the design of Polaris depends on:
+- ``Send`` fans out to parallel branches and a reducer merges their results.
+- ``interrupt`` pauses a run and ``Command(resume=...)`` continues it.
+- On resume, the interrupted node runs again from its first line, which is
   why Harness calls from nodes must be idempotent.
 """
 

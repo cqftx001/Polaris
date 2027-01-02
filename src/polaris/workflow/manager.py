@@ -1,4 +1,4 @@
-"""Runs the workflows of users, and carries them over restarts (Plan.md §14.2, T4.2).
+"""Runs the workflows of users, and carries them over restarts.
 
 A workflow has a row in ``workflows``: whose it is, what it was started with, what it asks and
 what the user has answered. LangGraph has the state of the graph. The row is written first and

@@ -1,4 +1,4 @@
-"""The lecture workflow: from a document to what you know of it (Plan.md §4.2, §14.5, T4.2).
+"""The lecture workflow: from a document to what you know of it.
 
     parse -> plan -> confirm the path -> for each topic at the same time:
         explain -> quiz -> verify -> ask -> grade -> (review -> ask again) -> record
@@ -49,7 +49,7 @@ MAX_TOPICS = 8
 MAX_REPEATS = 2  # of an exercise that turned out to be wrong
 ROUNDS = 2  # how often the user can answer
 PASS_SCORE = 0.6  # as the study server has it
-LATER_SCORE = 0.6  # at most, if the topic had to be explained again (Plan.md §15.5)
+LATER_SCORE = 0.6  # at most, if the topic had to be explained again
 
 MAX_PASSAGES = 400
 _PLAN_CHARS = 24_000  # of the document, for the plan

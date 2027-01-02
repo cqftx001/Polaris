@@ -1,4 +1,4 @@
-"""What a run is told from the memory before its first model call (Plan.md §5.3, T3.4).
+"""What a run is told from the memory before its first model call.
 
 What the user has pinned always comes along, and so do the preferences and circumstances that were
 confirmed last, as they matter whatever the question is about. Everything else has to be about the
@@ -8,7 +8,7 @@ into with the tools of ``lookup`` (T9.1).
 
 The result is stored with the run, so a run that is continued after a crash sees the same words.
 It is text that others may have had a part in: it is marked as untrusted, and if something in it
-comes from a run that had read untrusted content, this run counts as one too (§14.4).
+comes from a run that had read untrusted content, this run counts as one too.
 """
 
 from __future__ import annotations

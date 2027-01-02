@@ -1,4 +1,4 @@
-"""E2: what the long-term memory is good for (Plan.md §5.5, §8, T3.6).
+"""E2: what the long-term memory is good for.
 
     uv run python -m eval.e2 build --run NAME
     uv run python -m eval.e2 answer --run NAME --split test

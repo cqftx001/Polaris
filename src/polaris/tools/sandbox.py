@@ -1,4 +1,4 @@
-"""Runs a Python snippet in a container of its own (Plan.md §3, §6.2, T2.6).
+"""Runs a Python snippet in a container of its own.
 
 ``Sandbox`` can be used without a model; ``sandbox_tool`` puts ``run_python`` on top of it.
 It starts the ``docker`` command as a child process. Nothing is mounted into the container, and

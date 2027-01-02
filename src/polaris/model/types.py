@@ -72,7 +72,7 @@ class ToolCallComplete:
     """A tool call whose arguments have fully arrived.
 
     Providers emit this only after the whole call is received, so a stream that
-    breaks mid-call never produces a half-built tool call (Plan.md §6.6).
+    breaks mid-call never produces a half-built tool call.
     """
 
     call_id: str

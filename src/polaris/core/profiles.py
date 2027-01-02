@@ -1,4 +1,4 @@
-"""What a run works with: the model, the instructions and the tools (Plan.md §14.8, T4.1).
+"""What a run works with: the model, the instructions and the tools.
 
 The name of the profile is stored with the run. The worker looks it up whenever it takes the
 run, so a run that is continued after a crash has the same limits as before.

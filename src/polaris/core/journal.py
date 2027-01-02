@@ -1,4 +1,4 @@
-"""The execution journal: runs, steps, tool invocations and events (Plan.md §6.1, T1.5).
+"""The execution journal: runs, steps, tool invocations and events.
 
 ``run_events`` is append-only and feeds SSE. The other tables hold the current state
 that recovery (T1.6) reads. One ``append`` call is one transaction that writes both,
@@ -108,7 +108,7 @@ _RUN_MOVES: Mapping[RunStatus, frozenset[RunStatus]] = {
             RunStatus.NEEDS_ATTENTION,
         }
     ),
-    # Both go back through the queue once the user has decided (§14.2). A trial of a skill can also
+    # Both go back through the queue once the user has decided. A trial of a skill can also
     # be PAUSED until there are daily tokens again.
     RunStatus.PAUSED: frozenset({RunStatus.QUEUED, RunStatus.CANCELLED}),
     RunStatus.NEEDS_ATTENTION: frozenset({RunStatus.QUEUED, RunStatus.CANCELLED}),
@@ -117,7 +117,7 @@ _RUN_MOVES: Mapping[RunStatus, frozenset[RunStatus]] = {
 # For each new invocation status, the statuses it may follow.
 _INVOCATION_SOURCES: Mapping[InvocationStatus, frozenset[InvocationStatus]] = {
     InvocationStatus.AWAITING_APPROVAL: frozenset({InvocationStatus.PENDING}),
-    # RUNNING again: recovery repeats a call that was interrupted (§6.2).
+    # RUNNING again: recovery repeats a call that was interrupted.
     # Not from AWAITING_APPROVAL: the user's approval makes it PENDING again first.
     InvocationStatus.RUNNING: frozenset({InvocationStatus.PENDING, InvocationStatus.RUNNING}),
     InvocationStatus.SUCCEEDED: frozenset({InvocationStatus.RUNNING}),
@@ -146,7 +146,7 @@ class StaleWorker(JournalError):
 
 
 class IdempotencyConflict(JournalError):
-    """The run id already exists with a different input (§14.1)."""
+    """The run id already exists with a different input."""
 
 
 class RunRecord(DomainModel):
@@ -227,13 +227,13 @@ _DECISIONS: Mapping[RunStatus, _Waiting] = {
 
 
 def content_hash(value: Any) -> str:
-    """SHA-256 of canonical JSON: sorted keys, no extra whitespace, UTF-8 (§14.1)."""
+    """SHA-256 of canonical JSON: sorted keys, no extra whitespace, UTF-8."""
     text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(text.encode()).hexdigest()
 
 
 def run_input_hash(user_id: str, messages: Sequence[Message]) -> str:
-    """Identifies a run's input (§14.1).
+    """Identifies a run's input.
 
     Fields with their default value are left out, so adding a defaulted field to a
     message model later does not change the hash of the same input.
@@ -293,7 +293,7 @@ class Journal:
         The budget is not part of the input hash, because a workflow that replays a
         node may compute a different remaining budget for the same subtask.
 
-        Pass ``tainted`` if the parent is tainted (§14.4). An existing run becomes
+        Pass ``tainted`` if the parent is tainted. An existing run becomes
         tainted too, even a finished one: the caller will use its result in a tainted
         context. Passing False never clears it.
 
@@ -397,7 +397,7 @@ class Journal:
         about: InvocationStatus = InvocationStatus.UNKNOWN,
         retries: int = 0,
     ) -> RunStatus:
-        """Store the user's decision about a call the run is waiting for (§14.2).
+        """Store the user's decision about a call the run is waiting for.
 
         ``about`` says which question the user has answered, so that an answer to the one
         can never count for the other:
@@ -448,7 +448,7 @@ class Journal:
         return status
 
     async def expire_approvals(self) -> list[UUID]:
-        """Deny the calls that nobody decided about in time (§14.2).
+        """Deny the calls that nobody decided about in time.
 
         Returns the runs that can go on, for the worker. Safe to call at any time, also
         by several processes: each approval is checked again under the lock of its run.
@@ -785,7 +785,7 @@ class Journal:
         return True
 
     async def mark_tainted(self, run_id: UUID) -> None:
-        """Untrusted content entered the context. There is no way back (§14.4).
+        """Untrusted content entered the context. There is no way back.
 
         Raises if the run has ended: the session's next run may have read its history.
         """
@@ -807,7 +807,7 @@ class Journal:
             return await load_input(conn, run_id)
 
     async def runs_with_status(self, status: RunStatus) -> list[RunRecord]:
-        """Runs of all users, oldest first. For the worker, not for users (§14.2)."""
+        """Runs of all users, oldest first. For the worker, not for users."""
         query = select(runs).where(runs.c.status == status).order_by(runs.c.created_at, runs.c.id)
         async with self._engine.connect() as conn:
             return [_run_record(row) for row in (await conn.execute(query)).mappings()]
@@ -856,7 +856,7 @@ class Journal:
         return [PendingApproval.model_validate(dict(row)) for row in rows]
 
     async def progress(self, run_id: UUID) -> Progress:
-        """What the agent loop needs to continue the run (§6.1)."""
+        """What the agent loop needs to continue the run."""
         event = run_events.c
         after_reset = (
             select(func.coalesce(func.max(event.seq), 0))
@@ -897,7 +897,7 @@ class Journal:
     async def events_after(
         self, run_id: UUID, seq: int = 0, *, user_id: str | None, limit: int = 1000
     ) -> list[RunEvent]:
-        """Events with a number greater than ``seq``, in order (SSE replay, §6.6)."""
+        """Events with a number greater than ``seq``, in order (SSE replay)."""
         query = (
             select(run_events)
             .where(run_events.c.run_id == run_id, run_events.c.seq > seq)

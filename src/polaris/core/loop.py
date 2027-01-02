@@ -1,9 +1,9 @@
-"""The single-agent ReAct loop: budgets, cancellation, repeat detection (Plan.md §6, T1.4).
+"""The single-agent ReAct loop: budgets, cancellation, repeat detection.
 
 Each step is one model call followed by the tool calls it asked for, in order.
 The loop holds no database code. It reports what happens through an ``EventSink``
 and awaits it, so a sink that persists events (T1.5) has the model response stored
-before any of its tools run (§6.1).
+before any of its tools run.
 
 Whatever ends the run, every tool call in the returned history has an answer.
 Providers reject a history with unanswered calls, so the session can go on.
@@ -117,7 +117,7 @@ class EventSink(Protocol):
         running: ToolInvocationUpdated,
         waiting: ToolInvocationUpdated | None,
     ) -> Started:
-        """Check the permission for ``call`` and record what follows from it (§6.3).
+        """Check the permission for ``call`` and record what follows from it.
 
         The only way to get a call to RUNNING, and so to its execution. Check and record
         are one transaction. If the call needs an approval it does not have, that stores
@@ -511,7 +511,7 @@ class AgentLoop:
             if finished and stop is None and await self._goes_on(run, recorded):
                 continue
             if finished:  # e.g. only the final status was missing
-                return _CANCELLED if cancelled else stop  # §14.2
+                return _CANCELLED if cancelled else stop
         restarted = run.progress.partial_text
         while True:
             if stop := run.stop_before_step():
@@ -543,7 +543,7 @@ class AgentLoop:
         return answered
 
     async def _make_room(self, run: _Run, step_no: int, *, forced: bool = False) -> _Stop | None:
-        """Compact the context if it is due (§6.4). Returns why the run cannot go on."""
+        """Compact the context if it is due. Returns why the run cannot go on."""
         before = run.context.tokens
         if before < run.compact_at and not forced:
             return None
@@ -608,7 +608,7 @@ class AgentLoop:
     async def _summarize(
         self, run: _Run, context: Context, older: Sequence[Entry]
     ) -> Context | _Stop | None:
-        """None if there is no summary: then nothing may be left out (§14.6)."""
+        """None if there is no summary: then nothing may be left out."""
         covered = tuple(entry.message for entry in older)
         asked = asyncio.create_task(self._hooks.pre_compact(Compaction(run.run_id, covered)))
         await self._wait(run, asked)  # they may call a model, which takes a while
@@ -821,7 +821,7 @@ class AgentLoop:
         starts = known.attempts if known else 0
         if known and known.attempts:
             if stop is None and run.cancel.is_set():
-                stop = _CANCELLED  # §14.2: cancelling wins over an unknown outcome here
+                stop = _CANCELLED  # cancelling wins over an unknown outcome here
             elif stop is None and known.status is InvocationStatus.PENDING:
                 stop = run.stop_before_step()  # the user has already been asked
             result, stop = await self._run_again(run, step_no, index, call, known, stop)
@@ -920,7 +920,7 @@ class AgentLoop:
         known: RecordedCall,
         stop: _Stop | None,
     ) -> tuple[ToolResult, _Stop | None]:
-        """Deal with a call that was started before and has no result (§6.2).
+        """Deal with a call that was started before and has no result.
 
         Either the process died while it was running. Then it is executed again, with the
         same invocation id, only if both the declaration stored with it and the current

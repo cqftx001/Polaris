@@ -1,4 +1,4 @@
-"""The users' own rules: one per user and tool, or per user and MCP server (Plan.md §6.3, T1.8)."""
+"""The users' own rules: one per user and tool, or per user and MCP server."""
 
 from __future__ import annotations
 

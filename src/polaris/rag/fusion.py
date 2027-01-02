@@ -1,4 +1,4 @@
-"""Reciprocal rank fusion (Plan.md §5.3, T2.2). Also for the memory recall in T3.4."""
+"""Reciprocal rank fusion. Also for the memory recall."""
 
 from __future__ import annotations
 

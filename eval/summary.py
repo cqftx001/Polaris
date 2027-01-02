@@ -1,4 +1,4 @@
-"""One table of all evaluations, made from the reports of the committed runs (Plan.md §14.7).
+"""One table of all evaluations, made from the reports of the committed runs.
 
 The numbers are taken out of the tables of the reports, so they cannot say anything else than
 these. A run counts as committed when git knows its ``config.json``.

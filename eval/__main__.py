@@ -1,4 +1,4 @@
-"""All evaluations with one command (Plan.md §14.7).
+"""All evaluations with one command.
 
     uv run python -m eval all --run NAME --split test --notes ../interview.md/notes --dry-run
     uv run python -m eval all --run NAME --split test --notes ../interview.md/notes

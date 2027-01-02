@@ -1,4 +1,4 @@
-"""E4: faults and injected instructions (Plan.md §8, §14.4, T5.1 and T5.2).
+"""E4: faults and injected instructions.
 
     uv run python -m eval.e4 faults
     uv run python -m eval.e4 attack --run NAME --model scripted

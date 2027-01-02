@@ -1,4 +1,4 @@
-"""All configured MCP servers, and their tools as tools of Polaris (Plan.md §14.4, §15.4)."""
+"""All configured MCP servers, and their tools as tools of Polaris."""
 
 from __future__ import annotations
 
@@ -96,7 +96,7 @@ class McpHost:
 
     @property
     def program_tools(self) -> list[Tool[Any]]:
-        """Only for steps of a program (§14.8). They must not be in the registry of the model."""
+        """Only for steps of a program. They must not be in the registry of the model."""
         return list(self._tools["program"])
 
     @property

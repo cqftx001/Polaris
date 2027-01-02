@@ -1,5 +1,4 @@
-"""Citations: marks such as ``[c41]`` in an answer, for the passage with the chunk id 41
-(Plan.md §4.3, T2.7).
+"""Citations: marks such as ``[c41]`` in an answer, for the passage with the chunk id 41.
 
 The model writes them, so it can invent them. What counts is what the conversation was really
 shown: the stored results of ``search_documents`` in this run and in the earlier runs of its

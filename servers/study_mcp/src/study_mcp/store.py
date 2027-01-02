@@ -1,4 +1,4 @@
-"""The tables, and the one write that must count exactly once (Plan.md §14.5).
+"""The tables, and the one write that must count exactly once.
 
 Every query filters by the user. A call uses a connection of its own: calls are rare, and so
 there is nothing to repair after the database was restarted.

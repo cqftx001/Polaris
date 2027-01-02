@@ -1,4 +1,4 @@
-"""Learns facts about the user from episodes (Plan.md §5.2, §14.3, T3.3).
+"""Learns facts about the user from episodes.
 
 For each episode the model is asked twice at most: what the summary says about the user, and how
 that relates to what is known already. The first answer gives candidates, the second decides
@@ -195,7 +195,7 @@ class Learner:
         news = await self._with_vectors(found)
         began = await self._episodes.began_at(episode, user_id=user_id)
         counts["unusable"] += len(found) - len(news)
-        for last in (False, True):  # §14.3: once more if a fact has changed meanwhile
+        for last in (False, True):  # once more if a fact has changed meanwhile
             snapshot = await self._facts.snapshot(user_id=user_id)
             plans = await self._decide(news, began, user_id)
             sources = {id_ for plan in plans if plan.fact for id_ in plan.fact.source_episode_ids}

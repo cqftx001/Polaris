@@ -1,4 +1,4 @@
-"""What episodes and facts have in common: finding them by words and by meaning (Plan.md §5.3).
+"""What episodes and facts have in common: finding them by words and by meaning.
 
 ``recall`` fuses the two lists. All vectors of the user are compared, see ``db``.
 """

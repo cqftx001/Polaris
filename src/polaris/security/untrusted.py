@@ -1,8 +1,8 @@
-"""Marks text that someone else wrote before the model reads it (Plan.md §6.4, T2.2).
+"""Marks text that someone else wrote before the model reads it.
 
 Both tags carry an id that the text cannot know, since the escaping does not cover everything
 that may look like a tag to a model. All this only helps the model to tell data from
-instructions. What holds in any case is the taint of the run (§6.3).
+instructions. What holds in any case is the taint of the run.
 """
 
 from __future__ import annotations

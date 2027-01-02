@@ -291,7 +291,7 @@ async def test_text_that_wants_out_of_its_block(memory: Recalling) -> None:
 
 
 async def test_the_taint_follows_the_source(memory: Recalling) -> None:
-    """§14.4. What the user has allowed still runs without a question, unless something in the
+    """What the user has allowed still runs without a question, unless something in the
     memory may be from a document."""
     await Rules(memory.engine).set("mail", Permission.ALLOW, user_id=ANN)
     mail: Turn = [ToolCall("mail")]

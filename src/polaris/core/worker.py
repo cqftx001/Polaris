@@ -1,4 +1,4 @@
-"""The worker: runs queued runs and continues interrupted ones (Plan.md §14.2, T1.6).
+"""The worker: runs queued runs and continues interrupted ones.
 
 Pool mode runs postgres-backed consumers under shared locks. A second lock keeps the
 workflow driver and background services on a single API node. The default solo mode
@@ -17,7 +17,7 @@ running the same run:
 
 What remains possible: a tool that is already running cannot be recalled. If its worker
 loses the lock, the tool is cancelled, but a request it has sent may still take effect.
-The new worker treats that call like any interrupted one (§6.2). If the old process also
+The new worker treats that call like any interrupted one. If the old process also
 is frozen or its event loop blocked, a repeatable tool can run in both at the same time;
 its idempotency key has to cope with that.
 """

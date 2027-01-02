@@ -1,6 +1,6 @@
 """Run and invocation states, and the events written to the execution journal.
 
-The same events feed SSE (Plan.md §6.6): a client resumes with the last ``seq``
+The same events feed SSE: a client resumes with the last ``seq``
 it saw. Only the state *names* live here; the journal enforces the transitions.
 
 ``run_usage`` is what the whole run has used up to that event. It is stored with the
@@ -46,7 +46,7 @@ class InvocationStatus(StrEnum):
 
 class RunCreated(DomainModel):
     type: Literal["run_created"] = "run_created"
-    input_hash: str = Field(pattern=r"^[0-9a-f]{64}$")  # SHA-256 hex (Plan.md §14.1)
+    input_hash: str = Field(pattern=r"^[0-9a-f]{64}$")  # SHA-256 hex
 
 
 class RunStatusChanged(DomainModel):
@@ -74,7 +74,7 @@ class TextReset(DomainModel):
 
 
 class ModelResponseRecorded(DomainModel):
-    """A complete model response, written before any of its tools run (§6.1)."""
+    """A complete model response, written before any of its tools run."""
 
     type: Literal["model_response"] = "model_response"
     step_no: PositiveInt

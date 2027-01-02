@@ -1,4 +1,4 @@
-"""The HTTP API (Plan.md §11, T1.7). Start it with ``python -m polaris.api``."""
+"""The HTTP API. Start it with ``python -m polaris.api``."""
 
 from __future__ import annotations
 

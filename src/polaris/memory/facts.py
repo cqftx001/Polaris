@@ -1,4 +1,4 @@
-"""Facts about the user, with their versions, and what is to be forgotten (Plan.md §5, §14.3).
+"""Facts about the user, with their versions, and what is to be forgotten.
 
 Each version is a row, and an old one names its successor. Only the current one can be found;
 the others show where it came from.

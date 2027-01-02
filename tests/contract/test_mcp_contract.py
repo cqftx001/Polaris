@@ -1,4 +1,4 @@
-"""Contract test for the MCP Python SDK v2 stdio client (Plan.md §3, T2.5).
+"""Contract test for the MCP Python SDK v2 stdio client.
 
 Starts a tiny stdio server as a subprocess, lists its tools and calls one.
 """

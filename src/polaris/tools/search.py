@@ -1,4 +1,4 @@
-"""The ``search_documents`` tool (Plan.md §6.2, T2.2)."""
+"""The ``search_documents`` tool."""
 
 from __future__ import annotations
 

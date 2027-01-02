@@ -1,4 +1,4 @@
-"""Apart from the rest because ``db`` needs it (Plan.md §5.1)."""
+"""Apart from the rest because ``db`` needs it."""
 
 from __future__ import annotations
 

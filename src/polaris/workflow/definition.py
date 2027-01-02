@@ -1,4 +1,4 @@
-"""What a workflow brings along (Plan.md §4.1, T4.2).
+"""What a workflow brings along.
 
 The base brings one along, the research in the user's documents (``research.py``). All others are
 in packs, and the configuration says which there are. So nothing in ``polaris`` imports a pack.

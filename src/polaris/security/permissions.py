@@ -1,4 +1,4 @@
-"""May this tool call run? (Plan.md §6.3, §14.4, T1.8)
+"""May this tool call run?
 
 ``decide`` is a pure function. The journal calls it in the transaction that marks a call
 RUNNING, with the rules and the taint of that moment, so nothing can change in between.

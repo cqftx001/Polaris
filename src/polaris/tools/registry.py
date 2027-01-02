@@ -1,4 +1,4 @@
-"""Tool declarations and the registry (Plan.md §6.2, §14.4, T1.3).
+"""Tool declarations and the registry.
 
 A tool declares what it can do to the outside world. The defaults are the
 cautious ones, so a tool that forgets to declare itself is treated as an
@@ -56,7 +56,7 @@ class ArgsModel[A](Protocol):
 
 @dataclass(frozen=True)
 class ServerPolicy:
-    """What the configuration says about the MCP server of a tool (§6.3)."""
+    """What the configuration says about the MCP server of a tool."""
 
     name: str
     default_permission: Permission | None
@@ -101,13 +101,13 @@ class Tool[A]:
     handler: Callable[[A, ToolContext], Awaitable[str | ToolOutput]]
     side_effect: SideEffect = SideEffect.EXTERNAL
     data_egress: bool = True
-    # Its output, or its error text, can hold what someone else wrote (§6.3): web pages,
+    # Its output, or its error text, can hold what someone else wrote: web pages,
     # documents, answers of MCP servers. Such a result taints the run.
     untrusted_output: bool = True
     retry_safe: bool = False
     # Ask the user once the run has read untrusted content, though nothing leaves Polaris.
     asks_if_tainted: bool = False
-    max_reruns: int = 2  # how often recovery may run an interrupted call again (§6.2)
+    max_reruns: int = 2  # how often recovery may run an interrupted call again
     timeout_s: float = 30.0
     max_output_chars: int = 20_000
     server: ServerPolicy | None = None  # for the tools of MCP servers
@@ -178,7 +178,7 @@ class ToolRegistry:
         return ToolRegistry(change(tool) for tool in self._tools.values())
 
     def subset(self, names: Iterable[str]) -> ToolRegistry:
-        """A registry limited to ``names``, e.g. a researcher's read-only tools (§4.3).
+        """A registry limited to ``names``, e.g. a researcher's read-only tools.
 
         An executor built on the subset cannot run the other tools, even if the
         model guesses their names.
@@ -189,5 +189,5 @@ class ToolRegistry:
         return ToolRegistry(self._tools[name] for name in sorted(wanted))
 
     def definitions(self) -> list[dict[str, Any]]:
-        """Definitions sorted by name, so the prompt prefix is stable (§6.4)."""
+        """Definitions sorted by name, so the prompt prefix is stable."""
         return [self._tools[name].definition() for name in self.names]

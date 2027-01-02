@@ -1,4 +1,4 @@
-"""Running a graph so that it survives a crash (Plan.md §4.4).
+"""Running a graph so that it survives a crash.
 
 The tables are made by our migrations. Threads have no owner in them: who offers a workflow
 to users has to check whose thread it is.

@@ -1,4 +1,4 @@
-"""The ten fault scenarios of E4 (Plan.md §8, T5.1), against a server in a process of its own.
+"""The ten fault scenarios of E4, against a server in a process of its own.
 
 One rule holds for all: a notification is delivered exactly once, or Polaris asks a person and
 does not repeat it by itself. What was delivered is read from a file of the notification service.

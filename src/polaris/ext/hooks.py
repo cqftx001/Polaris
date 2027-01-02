@@ -1,11 +1,11 @@
-"""Hooks: the operator's own code at four points of a run (Plan.md §6.5, T1.8).
+"""Hooks: the operator's own code at four points of a run.
 
 =============  ==========================  ===============================================
 Event          The hook may                If it fails or takes too long
 =============  ==========================  ===============================================
 PreToolUse     block the call              the call is blocked
 PostToolUse    only watch                  nothing happens
-PreCompact     block the compaction        the compaction is abandoned (§14.6). Without
+PreCompact     block the compaction        the compaction is abandoned. Without
                                            daily tokens (QuotaExceeded) the run ends
 Stop           ask the model to go on      the run ends as it would have
 =============  ==========================  ===============================================
