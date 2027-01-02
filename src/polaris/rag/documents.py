@@ -30,7 +30,7 @@ from polaris.core.text import storable
 from polaris.db import chunks, document_files, documents
 from polaris.rag.extraction import Extracted
 from polaris.rag.parsing import DocumentError, Format
-from polaris.rag.status import DocumentStatus
+from polaris.rag.status import Collection, DocumentStatus
 
 MAX_ATTEMPTS = 5
 MAX_TITLE_CHARS = 200
@@ -48,6 +48,7 @@ class DocumentRecord(DomainModel):
     id: UUID
     title: str
     format: Format
+    collection: Collection
     sha256: str
     size_bytes: int
     status: DocumentStatus
@@ -84,18 +85,34 @@ class Documents:
     # --- for users ---
 
     async def add(
-        self, data: bytes, *, user_id: str, title: str, format: Format
+        self,
+        data: bytes,
+        *,
+        user_id: str,
+        title: str,
+        format: Format,
+        collection: Collection | None = None,
     ) -> tuple[DocumentRecord, bool]:
-        """The flag says if there is work to do: the file is new, or failed the last time."""
+        """The flag says if there is work to do: the file is new, or failed the last time.
+
+        A file that is READY stays in its collection, see ``move``. None: no wish, so GENERAL if
+        it is new.
+        """
         sha256 = (await asyncio.to_thread(hashlib.sha256, data)).hexdigest()
         while True:
-            if document_id := await self._store(data, sha256, user_id, title, format):
+            if document_id := await self._store(data, sha256, user_id, title, format, collection):
                 return await self.get(document_id, user_id=user_id), True
             with contextlib.suppress(DocumentNotFound):  # deleted since, so store it after all
                 return await self._one(user_id, documents.c.sha256 == sha256), False
 
     async def _store(
-        self, data: bytes, sha256: str, user_id: str, title: str, format: Format
+        self,
+        data: bytes,
+        sha256: str,
+        user_id: str,
+        title: str,
+        format: Format,
+        collection: Collection | None,
     ) -> UUID | None:
         """None if it is there and READY."""
         new_id = uuid4()
@@ -105,6 +122,7 @@ class Documents:
             user_id=user_id,
             title=storable(title)[:MAX_TITLE_CHARS],
             format=format,
+            collection=collection or Collection.GENERAL,
             sha256=sha256,
             size_bytes=len(data),
             status=DocumentStatus.PENDING,
@@ -128,6 +146,7 @@ class Documents:
                             (failed, DocumentStatus.PENDING.value), else_=documents.c.status
                         ),
                         "error": None,
+                        "collection": collection or documents.c.collection,
                     },
                     # A READY one is not touched, and gives no row.
                     where=documents.c.status != DocumentStatus.READY,
@@ -164,6 +183,21 @@ class Documents:
         async with self._engine.connect() as conn:
             rows = (await conn.execute(query.limit(limit).offset(offset))).mappings().all()
         return [DocumentRecord(**row) for row in rows]
+
+    async def move(
+        self, document_id: UUID, collection: Collection, *, user_id: str
+    ) -> DocumentRecord:
+        """Into another collection. Searches that begin from now on go by it."""
+        async with self._engine.begin() as conn:
+            moved = await conn.execute(
+                update(documents)
+                .where(documents.c.id == document_id, documents.c.user_id == user_id)
+                .values(collection=collection, updated_at=func.now())
+                .returning(documents.c.id)
+            )
+            if moved.first() is None:
+                raise DocumentNotFound(f"document {document_id} does not exist")
+        return await self.get(document_id, user_id=user_id)
 
     async def delete(self, document_id: UUID, *, user_id: str) -> None:
         """With its chunks. Work on it that is in progress comes to nothing."""

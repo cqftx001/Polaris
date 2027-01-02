@@ -5,7 +5,7 @@
 // request notes when it was asked, and each document when the server last spoke about it.
 
 import { type Api, ApiError, explain, PAGE, temporary } from "./api";
-import type { Doc } from "./types";
+import type { Collection, Doc } from "./types";
 
 export const MAX_FILE_MB = 20;
 export const SUFFIXES = [".md", ".markdown", ".txt", ".pdf", ".pptx"];
@@ -289,6 +289,12 @@ export class Library {
     } catch (error) {
       if (!signal.aborted) this.set({ loading: false, moreProblem: explain(error) });
     }
+  };
+
+  /** Raises what the user should know. */
+  move = async (id: string, collection: Collection): Promise<void> => {
+    const moved = await this.api.moveDocument(id, collection);
+    this.merge([moved], this.clock);
   };
 
   /** Raises what the user should know. */

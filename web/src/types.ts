@@ -261,10 +261,14 @@ export interface LearnedSkills {
 }
 
 /** A document of the user. `Document` is the page itself. */
+/** What a document is for. Some searches are limited to some of them. */
+export type Collection = "general" | "interview" | "resume";
+
 export interface Doc {
   id: string;
   title: string; // the name of the file
   format: string;
+  collection: Collection;
   size_bytes: number;
   status: "pending" | "ready" | "failed";
   problem: { code: string; message: string } | null;

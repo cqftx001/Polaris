@@ -34,6 +34,7 @@ from polaris.rag.documents import MAX_ATTEMPTS, DocumentNotFound, DocumentRecord
 from polaris.rag.extraction import extract
 from polaris.rag.ingest import Ingester
 from polaris.rag.parsing import MAX_FILE_BYTES, DocumentError, Format
+from polaris.rag.status import Collection
 from polaris.rag.terms import terms
 from tests.files import MARKDOWN, pdf, slides
 from tests.integration.api_server import ALICE, BOB, Api, running_server
@@ -167,6 +168,23 @@ async def test_the_same_file_is_stored_once(own_engine: AsyncEngine, documents: 
         )
         == 2
     )
+
+
+async def test_uploading_again_keeps_the_collection(documents: Documents) -> None:
+    first, _ = await add(documents)
+    assert first.collection is Collection.GENERAL
+    await documents.move(first.id, Collection.RESUME, user_id=ALICE)
+    assert (await add(documents))[0].collection is Collection.RESUME  # still to be processed
+    async with ingesting(documents, MockEmbedder()):
+        await ended(documents, first)
+        again, _ = await documents.add(
+            DATA,
+            user_id=ALICE,
+            title="a.md",
+            format=Format.MARKDOWN,
+            collection=Collection.INTERVIEW,
+        )
+    assert (again.id, again.collection) == (first.id, Collection.RESUME)
 
 
 async def test_uploading_a_file_while_it_is_deleted(
@@ -449,6 +467,13 @@ async def test_the_api(server: Any) -> None:
     assert [document["id"] for document in listed["documents"]] == [added["id"]]
 
     assert await server.bob.call("GET", "/v1/documents") == {"documents": []}
+    assert added["collection"] == "general"
+    where = f"/v1/documents/{added['id']}"
+    moved = await api.call("PATCH", where, json={"collection": "resume"})
+    assert (moved["collection"], moved["status"]) == ("resume", "ready")
+    assert (await api.call("GET", where))["collection"] == "resume"
+    await api.call("PATCH", where, 422, json={"collection": "secret"})
+    await server.bob.call("PATCH", where, 404, json={"collection": "general"})
     for method in ("GET", "DELETE"):
         error = await server.bob.call(method, f"/v1/documents/{added['id']}", 404)
         assert error["error"]["code"] == "not_found"

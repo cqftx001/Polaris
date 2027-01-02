@@ -20,6 +20,7 @@ function doc(n: number, change: Partial<Doc> = {}): Doc {
     id: uuid(n),
     title: `${n}.md`,
     format: "markdown",
+    collection: "general",
     size_bytes: 2048,
     status: "ready",
     problem: null,
@@ -51,6 +52,11 @@ function answer({ method, path, body }: FakeServer["requests"][number]): Respons
   if (method === "DELETE") {
     stored = stored.filter((one) => one !== found);
     return new Response(null, { status: 204 });
+  }
+  if (method === "PATCH" && found) {
+    const moved = { ...found, ...(body as object) };
+    stored = stored.map((one) => (one === found ? moved : one));
+    return Response.json(moved);
   }
   if (found) return Response.json(found);
   const query = new URLSearchParams(path.split("?")[1]);
@@ -272,6 +278,22 @@ test("a deletion that fails says so, and the document stays", async () => {
   fireEvent.click(button("删除"));
   expect((await screen.findByRole("alert")).textContent).toContain("数据库没有回应");
   expect(cards()).toHaveLength(1);
+});
+
+test("a document can be moved to another collection", async () => {
+  stored = [doc(1)];
+  await start();
+  const use = () => screen.getByLabelText<HTMLSelectElement>("用途：1.md");
+  expect(use().value).toBe("general");
+  fireEvent.change(use(), { target: { value: "resume" } });
+  await waitFor(() => expect(use().value).toBe("resume"));
+  expect(stored[0]?.collection).toBe("resume");
+
+  server.before = (request) =>
+    request.method === "PATCH" ? problem(503, "database_unavailable") : answer(request);
+  fireEvent.change(use(), { target: { value: "general" } });
+  expect((await screen.findByRole("alert")).textContent).toContain("数据库没有回应");
+  expect(use().value).toBe("resume"); // it says what is stored, not what was asked for
 });
 
 test("a file name is only text", async () => {

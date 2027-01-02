@@ -27,7 +27,7 @@ from polaris.model.mock import MockEmbedder, MockProvider
 from polaris.model.types import ModelErrorKind, ModelProviderError
 from polaris.observability import tracing
 from polaris.rag.chunking import Chunk
-from polaris.rag.documents import Documents
+from polaris.rag.documents import DocumentNotFound, Documents
 from polaris.rag.extraction import Extracted, IndexedChunk
 from polaris.rag.parsing import Format
 from polaris.rag.retrieve import (
@@ -37,6 +37,7 @@ from polaris.rag.retrieve import (
     SearchResult,
     VectorSearchUnavailable,
 )
+from polaris.rag.status import ALL, Collection, Scope
 from polaris.rag.terms import terms, tsvector
 from polaris.security.permissions import AskReason
 from polaris.tools.executor import ToolExecutor
@@ -67,11 +68,16 @@ async def store(
     user: str = ALICE,
     title: str = "notes.md",
     embeddings: EmbeddingGateway | None = None,
+    collection: Collection | None = None,
 ) -> UUID:
     """A document with exactly these chunks."""
     documents = Documents(engine)
     record, _ = await documents.add(
-        uuid4().bytes, user_id=user, title=title, format=Format.MARKDOWN
+        uuid4().bytes,
+        user_id=user,
+        title=title,
+        format=Format.MARKDOWN,
+        collection=collection,
     )
     claim = await documents.claim()
     assert claim
@@ -115,13 +121,15 @@ async def test_words(engine: AsyncEngine, query: str, expected: str) -> None:
             "C++ 的析构函数会自动调用。",
         ],
     )
-    result = await Retriever(engine, None).search(query, user_id=ALICE, mode=SearchMode.KEYWORD)
+    result = await Retriever(engine, None).search(
+        query, user_id=ALICE, scope=ALL, mode=SearchMode.KEYWORD
+    )
     assert found(result)[0] == expected
 
 
 async def test_all_the_words_beat_one_word_often(engine: AsyncEngine) -> None:
     await store(engine, ["索引 " * 5, "索引的隔离"])
-    result = await Retriever(engine, None).search("索引 隔离", user_id=ALICE)
+    result = await Retriever(engine, None).search("索引 隔离", user_id=ALICE, scope=ALL)
     assert found(result)[0] == "索引的隔离"
 
 
@@ -131,13 +139,13 @@ async def test_all_the_words_beat_one_word_often(engine: AsyncEngine) -> None:
 async def test_a_query_has_no_operators(engine: AsyncEngine, query: str) -> None:
     await store(engine, ["something else"])
     retriever = Retriever(engine, None)
-    assert found(await retriever.search(query, user_id=ALICE)) == []
-    assert found(await retriever.search("else", user_id=ALICE)) == ["something else"]
+    assert found(await retriever.search(query, user_id=ALICE, scope=ALL)) == []
+    assert found(await retriever.search("else", user_id=ALICE, scope=ALL)) == ["something else"]
 
 
 async def test_characters_that_cannot_be_sent(engine: AsyncEngine) -> None:
     await store(engine, ["something else"])
-    result = await Retriever(engine, gateway()).search("else \ud800\0", user_id=ALICE)
+    result = await Retriever(engine, gateway()).search("else \ud800\0", user_id=ALICE, scope=ALL)
     assert (found(result), result.complete) == (["something else"], True)
 
 
@@ -164,7 +172,9 @@ async def test_hybrid_finds_what_each_search_misses(engine: AsyncEngine) -> None
     retriever = Retriever(engine, embeddings)
 
     async def search(mode: SearchMode) -> list[str]:
-        result = await retriever.search("幂等 ERR_4711", user_id=ALICE, mode=mode, limit=20)
+        result = await retriever.search(
+            "幂等 ERR_4711", user_id=ALICE, scope=ALL, mode=mode, limit=20
+        )
         return found(result)
 
     assert meaning not in await search(SearchMode.KEYWORD)
@@ -177,7 +187,9 @@ async def test_hybrid_finds_what_each_search_misses(engine: AsyncEngine) -> None
 async def test_a_hit_says_where_it_is_from(engine: AsyncEngine) -> None:
     chunk = Chunk("可重复读", ("事务", "隔离级别"), 12)
     document = await store(engine, ["无关", chunk], title="db.pdf")
-    result = await Retriever(engine, gateway()).search("隔离级别", user_id=ALICE, limit=1)
+    result = await Retriever(engine, gateway()).search(
+        "隔离级别", user_id=ALICE, scope=ALL, limit=1
+    )
     [hit] = result.hits
     assert (hit.document_id, hit.title, hit.headings, hit.page, hit.text) == (
         document,
@@ -193,7 +205,7 @@ async def test_a_hit_says_where_it_is_from(engine: AsyncEngine) -> None:
 async def test_the_same_text_is_shown_once(engine: AsyncEngine) -> None:
     for title in ("v1.md", "v2.md"):
         await store(engine, ["事务有四个特性。", f"只在 {title} 里的事务。"], title=title)
-    result = await Retriever(engine, gateway()).search("事务", user_id=ALICE, limit=20)
+    result = await Retriever(engine, gateway()).search("事务", user_id=ALICE, scope=ALL, limit=20)
     assert sorted(found(result)) == [
         "事务有四个特性。",
         "只在 v1.md 里的事务。",
@@ -204,7 +216,7 @@ async def test_the_same_text_is_shown_once(engine: AsyncEngine) -> None:
 async def test_the_same_text_in_different_sections(engine: AsyncEngine) -> None:
     sections = [("快速排序", "时间复杂度"), ("归并排序", "时间复杂度")]
     await store(engine, [Chunk("平均 O(n log n)。", section, None) for section in sections])
-    result = await Retriever(engine, gateway()).search("时间复杂度", user_id=ALICE)
+    result = await Retriever(engine, gateway()).search("时间复杂度", user_id=ALICE, scope=ALL)
     assert {hit.headings for hit in result.hits} == set(sections)
 
 
@@ -212,7 +224,7 @@ async def test_limits(engine: AsyncEngine) -> None:
     retriever = Retriever(engine, None)
     for query, limit in (("", 5), ("x" * (MAX_QUERY_CHARS + 1), 5), ("x", 0), ("x", 21)):
         with pytest.raises(ValueError, match="out of range"):
-            await retriever.search(query, user_id=ALICE, limit=limit)
+            await retriever.search(query, user_id=ALICE, scope=ALL, limit=limit)
 
 
 # --- isolation ---
@@ -226,8 +238,12 @@ async def test_nothing_of_other_users(
     await store(engine, ["Bob 的事务笔记"], user=BOB)
     await store(engine, ["Alice 的事务"])
     retriever = Retriever(engine, gateway(), exact_limit=exact_limit)
-    assert found(await retriever.search("事务笔记", user_id=ALICE, mode=mode)) == ["Alice 的事务"]
-    assert found(await retriever.search("事务笔记", user_id=BOB, mode=mode)) == ["Bob 的事务笔记"]
+    assert found(await retriever.search("事务笔记", user_id=ALICE, scope=ALL, mode=mode)) == [
+        "Alice 的事务"
+    ]
+    assert found(await retriever.search("事务笔记", user_id=BOB, scope=ALL, mode=mode)) == [
+        "Bob 的事务笔记"
+    ]
 
 
 def near(axis: int, noise: random.Random) -> list[float]:
@@ -298,7 +314,9 @@ async def test_a_small_user_beside_a_large_one(engine: AsyncEngine) -> None:
     for exact_limit, searches in ((5000, 1), (2, 2)):
         plans.clear()
         retriever = Retriever(engine, gateway(Fixed()), exact_limit=exact_limit)
-        result = await retriever.search("q", user_id=ALICE, limit=20, mode=SearchMode.VECTOR)
+        result = await retriever.search(
+            "q", user_id=ALICE, scope=ALL, limit=20, mode=SearchMode.VECTOR
+        )
         assert set(found(result)) == everything
         assert len(plans) == searches  # the second is the one that compares all
 
@@ -309,7 +327,9 @@ async def test_a_small_user_beside_a_large_one(engine: AsyncEngine) -> None:
                 await conn.execute(text(f"ANALYZE {analyzed}"))
         plans.clear()
         retriever = Retriever(engine, gateway(Fixed()), exact_limit=1000)
-        result = await retriever.search("q", user_id=BOB, limit=20, mode=SearchMode.VECTOR)
+        result = await retriever.search(
+            "q", user_id=BOB, scope=ALL, limit=20, mode=SearchMode.VECTOR
+        )
         assert len(result.hits) == 20
         [plan] = plans
         assert "Index Scan using ix_chunks_embedding" in plan, analyzed
@@ -323,17 +343,17 @@ async def test_a_document_deleted_during_a_search(engine: AsyncEngine) -> None:
     other = create_engine(engine.url.render_as_string(hide_password=False))
 
     class Slow(Retriever):
-        async def _by_vector(self, conn: Any, user_id: str, vector: Any) -> Any:
+        async def _by_vector(self, conn: Any, user_id: str, scope: Any, vector: Any) -> Any:
             nonlocal seen
             seen += 1
             await Documents(other).delete(document, user_id=ALICE)
-            return await super()._by_vector(conn, user_id, vector)
+            return await super()._by_vector(conn, user_id, scope, vector)
 
-    result = await Slow(engine, gateway()).search("事务", user_id=ALICE)
+    result = await Slow(engine, gateway()).search("事务", user_id=ALICE, scope=ALL)
     assert (seen, found(result)) == (1, ["事务"])
     assert result.hits[0].vector_rank == 1
     assert await documents.list_recent(user_id=ALICE, limit=5) == []
-    assert (await Retriever(engine, gateway()).search("事务", user_id=ALICE)).hits == []
+    assert (await Retriever(engine, gateway()).search("事务", user_id=ALICE, scope=ALL)).hits == []
     await other.dispose()
 
 
@@ -353,11 +373,13 @@ async def test_without_embeddings_the_words_are_searched(
     broken = MockEmbedder(*[ModelProviderError(ModelErrorKind.FATAL, SECRET)] * 2)
     for embeddings in (None, gateway(broken), gateway(Hanging())):
         retriever = Retriever(engine, embeddings, embedding_timeout_s=0.1)
-        result = await retriever.search("事务", user_id=ALICE)
+        result = await retriever.search("事务", user_id=ALICE, scope=ALL)
         assert (found(result), result.complete) == (["事务"], False)
-        assert (await retriever.search("事务", user_id=ALICE, mode=SearchMode.KEYWORD)).complete
+        assert (
+            await retriever.search("事务", user_id=ALICE, scope=ALL, mode=SearchMode.KEYWORD)
+        ).complete
         with pytest.raises(VectorSearchUnavailable):
-            await retriever.search("事务", user_id=ALICE, mode=SearchMode.VECTOR)
+            await retriever.search("事务", user_id=ALICE, scope=ALL, mode=SearchMode.VECTOR)
     messages = [record.getMessage() for record in caplog.records]
     assert [m.rsplit(" ", 1)[1] for m in messages] == ["fatal"] * 2 + ["TimeoutError"] * 2
     assert SECRET not in caplog.text
@@ -370,11 +392,11 @@ async def test_vectors_of_another_model_are_not_compared(engine: AsyncEngine) ->
         model = "newer"
 
     retriever = Retriever(engine, gateway(Newer()))
-    only_vectors = await retriever.search("事务", user_id=ALICE, mode=SearchMode.VECTOR)
+    only_vectors = await retriever.search("事务", user_id=ALICE, scope=ALL, mode=SearchMode.VECTOR)
     assert (only_vectors.hits, only_vectors.complete) == ([], False)
-    result = await retriever.search("事务", user_id=ALICE)
+    result = await retriever.search("事务", user_id=ALICE, scope=ALL)
     assert not result.complete
-    assert (await retriever.search("事务", user_id=BOB)).complete
+    assert (await retriever.search("事务", user_id=BOB, scope=ALL)).complete
     [hit] = result.hits
     assert (hit.keyword_rank, hit.vector_rank) == (1, None)
 
@@ -402,7 +424,7 @@ async def test_a_search_embeds_a_query_and_no_document(engine: AsyncEngine) -> N
         query_prefix = "Query:"
 
     mock = Instructed()
-    await Retriever(engine, gateway(mock)).search("事务", user_id=ALICE)
+    await Retriever(engine, gateway(mock)).search("事务", user_id=ALICE, scope=ALL)
     assert mock.requests == [["Query:事务"]]
 
 
@@ -415,15 +437,99 @@ async def test_the_embedder_decides_how_long_a_search_waits(engine: AsyncEngine)
             return await super().embed(texts)
 
     began = time.monotonic()
-    assert not (await Retriever(engine, gateway(Slow())).search("事务", user_id=ALICE)).complete
+    assert not (
+        await Retriever(engine, gateway(Slow())).search("事务", user_id=ALICE, scope=ALL)
+    ).complete
     assert time.monotonic() - began < 0.8
+
+
+# --- collections ---
+
+RESEARCH = frozenset({Collection.GENERAL, Collection.INTERVIEW})
+
+
+@pytest.mark.parametrize("mode", SearchMode)
+@pytest.mark.parametrize("exact_limit", [0, 1000])
+async def test_a_search_stays_in_its_collections(
+    engine: AsyncEngine, mode: SearchMode, exact_limit: int
+) -> None:
+    await store(engine, ["事务 课堂笔记"])
+    await store(engine, ["事务 面经"], collection=Collection.INTERVIEW)
+    await store(engine, ["事务 我的简历"], collection=Collection.RESUME)
+    await store(engine, ["事务 Bob 的面经"], user=BOB, collection=Collection.INTERVIEW)
+    retriever = Retriever(engine, gateway(), exact_limit=exact_limit)
+
+    async def search(scope: Scope) -> set[str]:
+        result = await retriever.search("事务", user_id=ALICE, scope=scope, mode=mode, limit=20)
+        return set(found(result))
+
+    assert await search(RESEARCH) == {"事务 课堂笔记", "事务 面经"}
+    assert await search(frozenset({Collection.RESUME})) == {"事务 我的简历"}
+    assert await search(ALL) == {"事务 课堂笔记", "事务 面经", "事务 我的简历"}
+
+
+async def test_a_small_collection_beside_a_large_one_is_found_by_meaning(
+    engine: AsyncEngine,
+) -> None:
+    await store(engine, [f"面经 {number}" for number in range(150)])
+    await store(engine, ["唯一的简历"], collection=Collection.RESUME)
+    retriever = Retriever(engine, gateway(), exact_limit=0)  # by the index first
+    scope = frozenset({Collection.RESUME})
+    result = await retriever.search("面经 7", user_id=ALICE, scope=scope, mode=SearchMode.VECTOR)
+    assert found(result) == ["唯一的简历"]
+
+
+async def test_outdated_vectors_elsewhere_do_not_matter(engine: AsyncEngine) -> None:
+    class Older(MockEmbedder):
+        model = "older"
+
+    await store(engine, ["旧的简历"], embeddings=gateway(Older()), collection=Collection.RESUME)
+    await store(engine, ["事务"])
+    retriever = Retriever(engine, gateway())
+    assert (await retriever.search("事务", user_id=ALICE, scope=RESEARCH)).complete
+    assert not (await retriever.search("事务", user_id=ALICE, scope=ALL)).complete
+
+
+async def test_a_search_without_a_collection_is_refused(engine: AsyncEngine) -> None:
+    with pytest.raises(ValueError, match="collection"):
+        await Retriever(engine, None).search("事务", user_id=ALICE, scope=frozenset())
+
+
+async def test_moving_a_document_applies_to_the_next_search(engine: AsyncEngine) -> None:
+    document = await store(engine, ["事务"])
+    documents, retriever = Documents(engine), Retriever(engine, gateway())
+    with pytest.raises(DocumentNotFound):
+        await documents.move(document, Collection.RESUME, user_id=BOB)
+    assert found(await retriever.search("事务", user_id=ALICE, scope=RESEARCH)) == ["事务"]
+    moved = await documents.move(document, Collection.RESUME, user_id=ALICE)
+    assert moved.collection is Collection.RESUME
+    assert found(await retriever.search("事务", user_id=ALICE, scope=RESEARCH)) == []
+
+
+async def test_the_tool_has_its_collections_and_the_model_cannot_change_them(
+    engine: AsyncEngine,
+) -> None:
+    await store(engine, ["事务 我的简历"], collection=Collection.RESUME)
+    tool = search_tool(Retriever(engine, gateway()), RESEARCH)
+    assert set(tool.definition()["function"]["parameters"]["properties"]) == {"query", "limit"}
+    executor = ToolExecutor(ToolRegistry([tool]))
+    ctx = ToolContext(user_id=ALICE, run_id=uuid4(), invocation_id=uuid4())
+
+    async def ask(**arguments: Any) -> Any:
+        call = ToolCall(id="c", name="search_documents", arguments=arguments)
+        return await executor.execute(call, ctx)
+
+    result = await ask(query="事务")
+    assert result.status == "ok"
+    assert "简历" not in result.content
+    assert (await ask(query="事务", scope=["resume"])).status == "error"
 
 
 # --- the tool ---
 
 
 async def call_tool(engine: AsyncEngine, user: str = ALICE, **arguments: Any) -> Any:
-    executor = ToolExecutor(ToolRegistry([search_tool(Retriever(engine, gateway()))]))
+    executor = ToolExecutor(ToolRegistry([search_tool(Retriever(engine, gateway()), ALL)]))
     ctx = ToolContext(user_id=user, run_id=uuid4(), invocation_id=uuid4())
     call = ToolCall(id="c", name="search_documents", arguments=arguments)
     return await executor.execute(call, ctx)
