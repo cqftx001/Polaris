@@ -785,7 +785,17 @@ class AgentLoop:
             if isinstance(within, _Stop):
                 return within
             request = within
-        spent = Spent(too_much=lambda taken: run.stop_before_step(spend(taken)) is not None)
+
+        def too_much(taken: TokenUsage) -> bool:
+            """For another try of the same request."""
+            usage = spend(taken)
+            if self._strict:
+                room, _ = self._room(run, usage, request)
+                if room < (request.max_output_tokens or 0):
+                    return True
+            return run.stop_before_step(usage) is not None
+
+        spent = Spent(too_much=too_much)
         call = asyncio.create_task(self._gateway.complete(request, forward, spent))
         interrupted = await self._wait(run, call)
         run.usage = spend(spent.usage)
@@ -806,8 +816,8 @@ class AgentLoop:
             return self._out_of_tokens()
         except BudgetSpent:
             stop = run.stop_before_step()
-            assert stop  # what is used never gets less
-            return stop
+            assert stop or self._strict  # what is used never gets less
+            return stop or _over_budget(self._room(run, run.usage, request)[1])
         except IncompleteResponse:
             return _Stop(RunStatus.FAILED, StopReason.MODEL_ERROR, "incomplete_response")
 
@@ -815,18 +825,30 @@ class AgentLoop:
         """The request with an answer no longer than what is left allows, by an estimate. If there
         is probably no room for another one after it, it gets no tools: then the model answers
         with what it has."""
-        expected = TokenUsage(input_tokens=self._gateway.expected(request).input_tokens)
-        room = run.budget.max_total_tokens - run.usage.tokens.total - expected.total
+        if request.tools:
+            room, _ = self._room(run, run.usage, request)
+            if room < 2 * self._gateway.expected(request).input_tokens or room < _LEAST_ANSWER:
+                request = replace(request, tools=[])  # which are a part of the input too
+        room, limit = self._room(run, run.usage, request)
         if room < _LEAST_ANSWER:
-            return _over_budget(BudgetLimit.TOKENS)
-        if self._pricing and (price := self._pricing.usd_per_million_output):
-            money = run.budget.max_cost_usd - run.usage.cost_usd - self._pricing.cost(expected)
-            if (payable := int(money * 1_000_000 / price)) < _LEAST_ANSWER:
-                return _over_budget(BudgetLimit.COST)
-            room = min(room, payable)
-        longest = min(room, request.max_output_tokens or _LONGEST_ANSWER)
-        tools = request.tools if room >= 2 * expected.total else []
-        return replace(request, max_output_tokens=longest, tools=tools)
+            return _over_budget(limit)
+        longest = request.max_output_tokens or _LONGEST_ANSWER
+        return replace(request, max_output_tokens=min(room, longest))
+
+    def _room(
+        self, run: _Run, usage: BudgetUsage, request: ModelRequest
+    ) -> tuple[int, BudgetLimit]:
+        """How many tokens the answer may have, and which limit says so. Negative if not even the
+        question fits."""
+        asked = TokenUsage(input_tokens=self._gateway.expected(request).input_tokens)
+        room, limit = run.budget.max_total_tokens - usage.tokens.total - asked.total, "tokens"
+        if self._pricing:
+            money = run.budget.max_cost_usd - usage.cost_usd - self._pricing.cost(asked)
+            price = self._pricing.usd_per_million_output
+            payable = int(money * 1_000_000 / price) if price else (room if money > 0 else -1)
+            if payable < room:
+                room, limit = payable, "cost"
+        return room, BudgetLimit(limit)
 
     async def _wait(self, run: _Run, task: asyncio.Task[Any]) -> bool:
         """Until it is done, or the user cancels the run, or its time is up. Then the task is

@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from polaris.core import agents as agents_module
@@ -440,6 +441,26 @@ async def test_an_answer_that_the_database_does_not_take(team: Team) -> None:
         run_id = await team.ask(worker, "q")
         await team.wait(run_id, R.SUCCEEDED)
     assert "a\ufffdb" in (await team.results(run_id))[0]
+
+
+async def test_a_busy_database_does_not_spoil_an_answer(
+    team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    team.asks("q", READ)
+    usual, tries = Agents._settle, list[int]()
+
+    async def busy(self: Agents, *args: Any) -> Any:
+        if args[2] is not None:
+            tries.append(1)
+            if len(tries) == 1:
+                raise PoolTimeout("no connection is free")
+        return await usual(self, *args)
+
+    monkeypatch.setattr(Agents, "_settle", busy)
+    async with team.running(scan_s=0.05) as worker:
+        run_id = await team.ask(worker, "q")
+        await team.wait(run_id, R.SUCCEEDED)
+    assert len(tries) >= 2 and (await team.call(run_id)).status is S.SUCCEEDED
 
 
 async def test_one_that_cannot_be_stored_holds_up_nobody(

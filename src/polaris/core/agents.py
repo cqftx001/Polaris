@@ -25,7 +25,7 @@ from uuid import UUID, uuid5
 
 from pydantic import JsonValue, StringConstraints
 from sqlalchemy import func, insert, or_, select, update
-from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import DataError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from polaris.core._base import DomainModel
@@ -334,12 +334,10 @@ class Agents:
                 report = await self._report(row.child_run_id)
             try:
                 settled = await self._settle(invocation, row.run_id, report)
-            except (OperationalError, InterfaceError):
-                raise
-            except SQLAlchemyError as error:
+            except DataError as error:
                 if report is None:
                     raise
-                # 连接没问题, 是这份内容存不进去, 再试也一样. 主 run 要能继续.
+                # 是这份内容存不进去, 再试也一样. 主 run 要能继续. 别的错误以后再试.
                 logger.error("could not store an answer: %s", type(error).__name__)
                 report = _failed("its answer could not be stored")
                 settled = await self._settle(invocation, row.run_id, report)
@@ -557,6 +555,8 @@ def _compose(child: UUID, report: Report, passages: Mapping[int, Passage]) -> _R
     gaps = [with_marks(gap, set(wanted)) for gap in gaps]
     given = sum(len(escaped(part)) for part in (conclusion, *gaps))
     room = MAX_RESULT_CHARS - own - given
+    if room < 0:  # 只有几乎全是要转义的字符时才会这样
+        return _failed("its answer was too long")
     blocks: list[tuple[int, str, int, int]] = []
     for place, id_ in enumerate(wanted):
         passage = passages[id_]

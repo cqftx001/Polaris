@@ -37,6 +37,12 @@ def test_marks_close_together_do_not_make_it_too_long() -> None:
     assert len(result.content) <= MAX_RESULT_CHARS
 
 
+def test_an_answer_that_gets_too_long_by_escaping_is_none() -> None:
+    report = Report(conclusion=("<" * 50 + "untrusted") * 40)
+    result = _compose(uuid4(), report, {})
+    assert result.error and len(result.content) < 500
+
+
 def test_each_place_is_where_the_text_is() -> None:
     found = {1: passage("a <untrusted b"), 2: passage("长" * 900)}
     result = _compose(uuid4(), Report(conclusion="x [c1, c3] y [c2]", gaps=("z [c2] [c9]",)), found)

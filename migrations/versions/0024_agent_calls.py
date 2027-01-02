@@ -74,14 +74,19 @@ def downgrade() -> None:
     open_ = sa.text(
         "SELECT (SELECT count(*) FROM runs WHERE status = 'waiting') + ("
         "SELECT count(*) FROM agent_calls JOIN runs ON runs.id = agent_calls.run_id "
-        "WHERE settled_at IS NULL OR status NOT IN ('succeeded', 'failed', 'cancelled'))"
+        "WHERE settled_at IS NULL OR status NOT IN ('succeeded', 'failed', 'cancelled')) + ("
+        # Also one that was only asked for: the older version would not hold back what follows it.
+        "SELECT count(*) FROM tool_invocations JOIN runs ON runs.id = tool_invocations.run_id "
+        "WHERE tool_name = 'research_agent' "
+        "AND runs.status NOT IN ('succeeded', 'failed', 'cancelled'))"
     )
     if op.get_bind().execute(open_).scalar_one():
         raise RuntimeError(
             "A run works with another agent, which the older version does not know. Let it end, "
             "or cancel it, and try again."
         )
-    # The older version has to be able to read what has happened.
+    # The older version has to be able to read what has happened. Which passages came from an agent
+    # is lost, also after another upgrade: old answers then show those citations as unknown.
     for key, name in (("to_status", "paused"), ("from_status", "paused"), ("status", "running")):
         op.execute(
             f"UPDATE run_events SET payload_json = jsonb_set(payload_json, '{{{key}}}', "

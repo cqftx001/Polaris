@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -1178,19 +1178,56 @@ async def test_an_agent_keeps_within_its_part_of_the_budget() -> None:
     assert last.max_output_tokens < first.max_output_tokens <= 8_000
 
 
-async def test_an_agent_makes_no_request_that_does_not_fit() -> None:
+@pytest.mark.parametrize(
+    ("budget", "prices", "limit"),
+    [
+        (Budget(max_total_tokens=3_000), None, "tokens"),
+        (Budget(max_cost_usd=Decimal("0.01")), (1, 10), "cost"),
+        (Budget(max_cost_usd=Decimal("0.002")), (1, 0), "cost"),
+    ],
+)
+async def test_an_agent_makes_no_request_that_does_not_fit(
+    budget: Budget, prices: tuple[int, int] | None, limit: str
+) -> None:
     h = Harness()
-    budget = Budget(max_total_tokens=3_000)
+    pricing = None
+    if prices:
+        pricing = Pricing(
+            usd_per_million_input=Decimal(prices[0]), usd_per_million_output=Decimal(prices[1])
+        )
+    loop, provider = strict(h, [], pricing=pricing)
     question = [UserMessage(content="长" * 2_500)]
-    loop, provider = strict(h, [])
     outcome = await loop.run(RUN_ID, question, user_id="u", budget=budget, emit=h.emit)
-    assert ending(outcome) == (RunStatus.FAILED, StopReason.BUDGET, "tokens")
-    pricing = Pricing(usd_per_million_input=Decimal(1), usd_per_million_output=Decimal(10))
-    loop, _ = strict(h, [], pricing=pricing)
-    budget = Budget(max_cost_usd=Decimal("0.01"))
-    outcome = await loop.run(RUN_ID, question, user_id="u", budget=budget, emit=h.emit)
-    assert ending(outcome) == (RunStatus.FAILED, StopReason.BUDGET, "cost")
+    assert ending(outcome) == (RunStatus.FAILED, StopReason.BUDGET, limit)
     assert not provider.requests
+
+
+async def test_an_agent_answers_if_only_the_tools_do_not_fit() -> None:
+    h = Harness()
+    question = [UserMessage(content="长" * 2_500)]
+    loop, provider = strict(h, [[Text("ok")]] * 2)
+    await loop.run(RUN_ID, question, user_id="u", budget=Budget(), emit=h.emit)
+    [free] = provider.requests
+    with_tools = loop._gateway.expected(free).input_tokens
+    without = loop._gateway.expected(replace(free, tools=[])).input_tokens
+    assert without < with_tools
+    budget = Budget(max_total_tokens=without + 1_000)
+    outcome = await loop.run(uuid4(), question, user_id="u", budget=budget, emit=Harness().emit)
+    assert outcome.status is RunStatus.SUCCEEDED
+    assert (provider.requests[1].tools, provider.requests[1].max_output_tokens) == ([], 1_000)
+
+
+async def test_an_agent_does_not_try_again_beyond_its_budget() -> None:
+    """A broken stream has taken tokens as well."""
+    h = Harness()
+    broken = [Text("x"), EmitUsage(20_000, 10), Fail(ModelErrorKind.STREAM_INTERRUPTED)]
+    for total, status, requests in ((40_000, "succeeded", 2), (27_000, "failed", 1)):
+        loop, provider = strict(h, [broken, [Text("ok"), EmitUsage(5_000, 10)]])
+        question = [UserMessage(content="长" * 2_500)]
+        budget = Budget(max_total_tokens=total)
+        outcome = await loop.run(uuid4(), question, user_id="u", budget=budget, emit=Harness().emit)
+        assert (outcome.status, len(provider.requests)) == (status, requests)
+        assert outcome.usage.tokens.total <= total
 
 
 async def test_a_call_refused_by_the_rules_is_answered_and_the_batch_goes_on() -> None:
