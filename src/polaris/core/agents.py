@@ -25,6 +25,7 @@ from uuid import UUID, uuid5
 
 from pydantic import JsonValue, StringConstraints
 from sqlalchemy import func, insert, or_, select, update
+from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from polaris.core._base import DomainModel
@@ -78,6 +79,7 @@ _FORMAT = """\
 - End with one JSON object and nothing else: {"conclusion": "...", "gaps": ["..."]}
 - "conclusion": what you found, at most 2000 characters. Right after each statement that rests on \
 a passage, write its chunk number as [c123]. Never write a number that no passage has.
+- If you have no tools any more, give your answer with what you have.
 - "gaps": what was asked and you did not find, at most 5 short entries. An empty list if nothing \
 is missing. Do not fill a gap from your own knowledge."""
 
@@ -93,7 +95,7 @@ class Agent:
     rules: str
     tools: tuple[Tool[Any], ...]  # 只读. 它能查的范围在工具创建时就定死了
     max_tokens: int = 40_000
-    min_tokens: int = 8_000  # 剩下的比这还少就不启动
+    min_tokens: int = 16_000  # 剩下的比这还少就不启动
     max_steps: int = 10
     max_tool_calls: int = 16
     timeout_s: float = 180.0  # 从启动算起, 包括排队
@@ -330,7 +332,17 @@ class Agents:
             report = None
             if row.status == RunStatus.SUCCEEDED and row.settled_at is None:
                 report = await self._report(row.child_run_id)
-            settled = await self._settle(invocation, row.run_id, report)
+            try:
+                settled = await self._settle(invocation, row.run_id, report)
+            except (OperationalError, InterfaceError):
+                raise
+            except SQLAlchemyError as error:
+                if report is None:
+                    raise
+                # 连接没问题, 是这份内容存不进去, 再试也一样. 主 run 要能继续.
+                logger.error("could not store an answer: %s", type(error).__name__)
+                report = _failed("its answer could not be stored")
+                settled = await self._settle(invocation, row.run_id, report)
             if settled is not None:
                 return settled
             # 它恰好在两次查询之间成功了: 再来一次, 这次带上结果.
@@ -514,7 +526,11 @@ def _why(reason: str | None) -> str:
 def parse_report(text: str) -> Report | str:
     """或者哪里不对, 用程序自己的话."""
     try:
-        return Report.model_validate_json(json_in(text))
+        found = Report.model_validate_json(json_in(text))
+        # JSON 里的 \u0000 到这里才变成真正的 NUL, 数据库存不了.
+        return Report(
+            conclusion=storable(found.conclusion), gaps=tuple(storable(gap) for gap in found.gaps)
+        )
     except ValueError:
         return (
             'It must be one JSON object with "conclusion", a text of at most '
@@ -537,7 +553,9 @@ def _compose(child: UUID, report: Report, passages: Mapping[int, Passage]) -> _R
     gaps = [gap for gap in report.gaps if gap][:5]
     wanted = [id_ for id_ in cited(report.conclusion) if id_ in passages][:_MAX_EVIDENCE]
     own = 600  # 我们自己的话
-    given = sum(len(escaped(part)) for part in (report.conclusion, *gaps))
+    conclusion = with_marks(report.conclusion, set(wanted))  # 重写编号可能会变长, 所以先做
+    gaps = [with_marks(gap, set(wanted)) for gap in gaps]
+    given = sum(len(escaped(part)) for part in (conclusion, *gaps))
     room = MAX_RESULT_CHARS - own - given
     blocks: list[tuple[int, str, int, int]] = []
     for place, id_ in enumerate(wanted):
@@ -552,7 +570,7 @@ def _compose(child: UUID, report: Report, passages: Mapping[int, Passage]) -> _R
         room -= len(block) + 2
         blocks.append((id_, block, before, size))
     kept = {id_ for id_, *_ in blocks}
-    lines = [with_marks(report.conclusion, kept)]
+    lines = [with_marks(conclusion, kept)]
     if gaps:
         lines += ["", "Not found:", *(f"- {with_marks(gap, kept)}" for gap in gaps)]
     head = (

@@ -906,9 +906,8 @@ class Journal:
                 )
             ).all()
             handed = agent_calls.c
-            taken = select(handed.invocation_id, handed.tokens, handed.cost_usd)
+            taken = select(handed.tokens, handed.cost_usd)
             agents = (await conn.execute(taken.where(handed.run_id == run_id))).all()
-        by_agent = {row.invocation_id for row in agents}
         return Progress(
             responses=tuple(await self.responses(run_id, user_id=None)),
             calls={
@@ -918,7 +917,6 @@ class Journal:
                     side_effect=i.side_effect,
                     retry_safe=i.retry_safe,
                     result=i.result,
-                    handed_over=i.id in by_agent,
                 )
                 for i in await self.invocations(run_id, user_id=None)
             },

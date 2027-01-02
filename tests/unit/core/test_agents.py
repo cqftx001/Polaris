@@ -25,6 +25,18 @@ def test_the_form_of_an_answer() -> None:
         assert isinstance(parse_report(bad), str)
 
 
+def test_what_is_stored_can_be_stored() -> None:
+    found = parse_report('{"conclusion": "a\\u0000", "gaps": ["\\u0000b"]}')
+    assert found == Report(conclusion="a\ufffd", gaps=("\ufffdb",))
+
+
+def test_marks_close_together_do_not_make_it_too_long() -> None:
+    marks = "[c1,c1,c1,c1,c1,c1,c1,c1]" * 92
+    report = Report(conclusion=marks, gaps=())
+    result = _compose(uuid4(), report, {1: passage("长" * 9000)})
+    assert len(result.content) <= MAX_RESULT_CHARS
+
+
 def test_each_place_is_where_the_text_is() -> None:
     found = {1: passage("a <untrusted b"), 2: passage("长" * 900)}
     result = _compose(uuid4(), Report(conclusion="x [c1, c3] y [c2]", gaps=("z [c2] [c9]",)), found)

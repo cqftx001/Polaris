@@ -26,10 +26,14 @@ back the conclusion. But it is as slow as any run, can fail like one, and a cras
   the model each agent looks whether someone still wants its answer. If an agent fails, the
   question goes on without it.
 - **The budget is shared.** Each agent gets a part of what is left, and 40,000 tokens stay for the main
-  agent. What it has really used is counted once, when it has ended.
+  agent. Before each request of an agent, its size is estimated: the answer may only be as long as
+  what is left allows. If there is probably no room for another request after it, it gets no tools, so
+  that the agent answers with what it has. What it has really used is counted once, when it has ended.
 - **It can only read, and it asks nobody.** A definition with a tool that writes or sends is refused
   when the server starts. What would need an approval is refused. The main run is tainted afterwards,
   see [ADR 5](0005-taint-rule.md).
+- **One answer cannot block the others.** If an answer cannot be read or stored, the main run gets a
+  fixed sentence that says so, and goes on.
 - **A program checks the evidence.** The answer has a fixed form. Marks of passages that the agent was not
   shown are removed. The main agent gets the stored text of the others, which makes them citable.
 - **Changes wait for the result.** If the model asks in one step for an agent and then for something
@@ -49,4 +53,8 @@ back the conclusion. But it is as slow as any run, can fail like one, and a cras
 - A short question gets slower if the model hands it over without need. The description of the tool is all
   that prevents it.
 - Agents of one step run one after the other for now.
+- The sizes are estimates, and a request that is repeated after a network error or a crash can take
+  some tokens more than the part. The daily limit counts those too.
+- A cancelled question stops an agent at once. If the process dies in that moment, the next scan does,
+  and the agent may make one more request until then.
 - Whether the answers get better is not measured yet, so it is off by default.

@@ -158,6 +158,10 @@ _ABOUT_A_TOOL = {
     StopReason.AGENT_WORKING,
 }
 
+# In tokens, for a loop that must not take more than its budget.
+_LEAST_ANSWER = 1_000
+_LONGEST_ANSWER = 8_000
+
 # The journal has stored these together with their cause. The run goes on later.
 _SUSPENDED = {StopReason.APPROVAL_NEEDED, StopReason.AGENT_WORKING}
 
@@ -195,7 +199,6 @@ class RecordedCall:
     side_effect: SideEffect | None = None
     retry_safe: bool | None = None
     result: ToolResult | None = None
-    handed_over: bool = False  # to another agent
 
 
 @dataclass(frozen=True)
@@ -305,6 +308,8 @@ class AgentLoop:
     _share = 1.0  # of the daily tokens, see ``Payer``
     _waits = False  # without daily tokens, a run is PAUSED and not FAILED
     _asks = True  # the user, if a call needs an approval. Otherwise it is refused
+    _strict = False  # no request that could take more than what is left of the budget
+    _agents: frozenset[str] = frozenset()  # tools that hand a call over, also if switched off
 
     def __init__(
         self,
@@ -427,6 +432,15 @@ class AgentLoop:
         made._hooks = hooks
         made._layers = Layers(rules=rules)
         made._asks = False
+        made._strict = True
+        return made
+
+    def with_agents(self, tools: Sequence[Tool[Any]], *, offered: bool) -> AgentLoop:
+        """Not ``offered``: the model cannot call them, but calls of them are still known."""
+        made = copy.copy(self)
+        if offered:
+            made._executor = ToolExecutor(self.registry.extended(tools))
+        made._agents = frozenset(tool.name for tool in tools)
         return made
 
     async def run(
@@ -766,6 +780,11 @@ class AgentLoop:
         def spend(taken: TokenUsage) -> BudgetUsage:
             return run.usage.add(tokens=taken, cost_usd=self._cost(taken) or Decimal(0))
 
+        if self._strict:
+            within = self._within_budget(run, request)
+            if isinstance(within, _Stop):
+                return within
+            request = within
         spent = Spent(too_much=lambda taken: run.stop_before_step(spend(taken)) is not None)
         call = asyncio.create_task(self._gateway.complete(request, forward, spent))
         interrupted = await self._wait(run, call)
@@ -791,6 +810,23 @@ class AgentLoop:
             return stop
         except IncompleteResponse:
             return _Stop(RunStatus.FAILED, StopReason.MODEL_ERROR, "incomplete_response")
+
+    def _within_budget(self, run: _Run, request: ModelRequest) -> ModelRequest | _Stop:
+        """The request with an answer no longer than what is left allows, by an estimate. If there
+        is probably no room for another one after it, it gets no tools: then the model answers
+        with what it has."""
+        expected = TokenUsage(input_tokens=self._gateway.expected(request).input_tokens)
+        room = run.budget.max_total_tokens - run.usage.tokens.total - expected.total
+        if room < _LEAST_ANSWER:
+            return _over_budget(BudgetLimit.TOKENS)
+        if self._pricing and (price := self._pricing.usd_per_million_output):
+            money = run.budget.max_cost_usd - run.usage.cost_usd - self._pricing.cost(expected)
+            if (payable := int(money * 1_000_000 / price)) < _LEAST_ANSWER:
+                return _over_budget(BudgetLimit.COST)
+            room = min(room, payable)
+        longest = min(room, request.max_output_tokens or _LONGEST_ANSWER)
+        tools = request.tools if room >= 2 * expected.total else []
+        return replace(request, max_output_tokens=longest, tools=tools)
 
     async def _wait(self, run: _Run, task: asyncio.Task[Any]) -> bool:
         """Until it is done, or the user cancels the run, or its time is up. Then the task is
@@ -823,7 +859,7 @@ class AgentLoop:
         for index, call in enumerate(calls):
             known = run.progress.calls.get((step_no, index))
             before, tool_ = agent, self._executor.registry.get(call.name)
-            if (known and known.handed_over) or (tool_ and tool_.launcher):
+            if call.name in self._agents:
                 agent = call.name
             if known and known.status in _FINISHED:
                 assert known.result is not None  # the journal stores both together

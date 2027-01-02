@@ -618,6 +618,8 @@ questions go on as before. It is off by default, as it is not measured yet wheth
   missing. Stopping the question stops it too.
 - It can only read, and never asks you for an approval. Your [permissions](#permissions) for
   `research_agent` and for `search_documents` apply.
+- The model is also told when you asked, in the time zone of `POLARIS_TIMEZONE`, so that it knows what
+  "yesterday" is.
 - While it works, the run has the status `waiting`. That needs nothing from you.
 - Its passages can be cited like those of a search. Only the ones that came back count.
 

@@ -70,14 +70,23 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    waiting = sa.text(
-        "SELECT (SELECT count(*) FROM runs WHERE status = 'waiting')"
-        " + (SELECT count(*) FROM tool_invocations WHERE status = 'waiting')"
+    # A run that goes on without its rows here would forget what the agent took and has shown.
+    open_ = sa.text(
+        "SELECT (SELECT count(*) FROM runs WHERE status = 'waiting') + ("
+        "SELECT count(*) FROM agent_calls JOIN runs ON runs.id = agent_calls.run_id "
+        "WHERE settled_at IS NULL OR status NOT IN ('succeeded', 'failed', 'cancelled'))"
     )
-    if op.get_bind().execute(waiting).scalar_one():
+    if op.get_bind().execute(open_).scalar_one():
         raise RuntimeError(
-            "A run waits for another agent, which the older version does not know. Let it end, or "
-            "cancel it, and try again."
+            "A run works with another agent, which the older version does not know. Let it end, "
+            "or cancel it, and try again."
+        )
+    # The older version has to be able to read what has happened.
+    for key, name in (("to_status", "paused"), ("from_status", "paused"), ("status", "running")):
+        op.execute(
+            f"UPDATE run_events SET payload_json = jsonb_set(payload_json, '{{{key}}}', "
+            f"'\"{name}\"') WHERE type IN ('run_status_changed', 'tool_invocation') "
+            f"AND payload_json ->> '{key}' = 'waiting'"
         )
     op.drop_table("agent_calls")
     _allow("tool_invocations", [status for status in _CALLS if status != "waiting"])

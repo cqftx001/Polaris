@@ -1156,6 +1156,43 @@ async def test_what_other_agents_took_counts_for_the_budget_only() -> None:
     assert outcome.usage.tokens.total == 11
 
 
+def strict(h: Harness, script: list[Any], **options: Any) -> tuple[AgentLoop, MockProvider]:
+    provider = MockProvider(script)
+    tool = Tool("look", "Look.", Args, h.look, side_effect=SideEffect.NONE)
+    loop = AgentLoop(ModelGateway(provider), ToolExecutor(ToolRegistry()), **options)
+    return loop.for_agent("Rules.", [tool], Hooks()), provider
+
+
+async def test_an_agent_keeps_within_its_part_of_the_budget() -> None:
+    """Before each request it is known how long the answer may be, and whether it is the last."""
+    h = Harness()
+    script = [[look("a"), EmitUsage(3_000, 100)], [Text("ok"), EmitUsage(4_500, 50)]]
+    loop, provider = strict(h, script)
+    budget = Budget(max_total_tokens=10_000)
+    question = UserMessage(content="长" * 2_500)
+    outcome = await loop.run(RUN_ID, [question], user_id="u", budget=budget, emit=h.emit)
+    assert outcome.status is RunStatus.SUCCEEDED
+    first, last = provider.requests
+    assert first.tools and not last.tools  # then it has to answer
+    assert last.max_output_tokens and first.max_output_tokens
+    assert last.max_output_tokens < first.max_output_tokens <= 8_000
+
+
+async def test_an_agent_makes_no_request_that_does_not_fit() -> None:
+    h = Harness()
+    budget = Budget(max_total_tokens=3_000)
+    question = [UserMessage(content="长" * 2_500)]
+    loop, provider = strict(h, [])
+    outcome = await loop.run(RUN_ID, question, user_id="u", budget=budget, emit=h.emit)
+    assert ending(outcome) == (RunStatus.FAILED, StopReason.BUDGET, "tokens")
+    pricing = Pricing(usd_per_million_input=Decimal(1), usd_per_million_output=Decimal(10))
+    loop, _ = strict(h, [], pricing=pricing)
+    budget = Budget(max_cost_usd=Decimal("0.01"))
+    outcome = await loop.run(RUN_ID, question, user_id="u", budget=budget, emit=h.emit)
+    assert ending(outcome) == (RunStatus.FAILED, StopReason.BUDGET, "cost")
+    assert not provider.requests
+
+
 async def test_a_call_refused_by_the_rules_is_answered_and_the_batch_goes_on() -> None:
     h = Harness(starts={"send": Started(Start.REFUSED, "Not allowed.")})
     outcome = await h.run([[ToolCall("send"), look("b")], [Text("ok")]])

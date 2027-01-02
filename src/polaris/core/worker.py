@@ -227,7 +227,7 @@ class Worker:
         for invocation in await self._agents.due():
             try:
                 await self._settle(self._agents, invocation)
-            except (SQLAlchemyError, OSError):
+            except _OFFLINE:
                 raise
             except Exception as error:  # one unreadable run must not keep the others waiting
                 logger.error("could not settle call %s: %s", invocation, type(error).__name__)

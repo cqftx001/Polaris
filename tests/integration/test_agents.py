@@ -16,6 +16,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from polaris.core import agents as agents_module
 from polaris.core import journal as journal_module
 from polaris.core.agents import MAX_RESULT_CHARS, Agent, Agents, child_run_id
 from polaris.core.budget import Budget
@@ -115,7 +116,7 @@ class Team(Setup):
             options["pool"] = PoolOptions(concurrency=slots, per_user=slots, lease_s=6)
         return Worker(
             self.engine,
-            loop.with_tools(*(self.agents.tools if self.offered else ())),
+            loop.with_agents(self.agents.tools, offered=self.offered),
             **{
                 "retry_delay_s": 0.01,
                 "lock_wait_s": 1.0,
@@ -431,6 +432,41 @@ async def test_an_answer_that_cannot_be_read(team: Team, monkeypatch: pytest.Mon
     assert "could not be read" in result and "secret" not in result
 
 
+async def test_an_answer_that_the_database_does_not_take(team: Team) -> None:
+    """JSON 里的 \\u0000 在原始回答里只是六个字符, 解析之后才是存不了的 NUL."""
+    team.asks("q", READ)
+    team.script.turns["part one"] = [[Text('{"conclusion": "a\\u0000b", "gaps": ["c\\u0000"]}')]]
+    async with team.running() as worker:
+        run_id = await team.ask(worker, "q")
+        await team.wait(run_id, R.SUCCEEDED)
+    assert "a\ufffdb" in (await team.results(run_id))[0]
+
+
+async def test_one_that_cannot_be_stored_holds_up_nobody(
+    team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """以后再有这类内容: 主 run 得到一条固定的失败, 后面的委派照常, 重启也不受影响."""
+
+    def broken(child: UUID, report: Any, passages: Any) -> Any:
+        return agents_module._Result("NUL \x00" if "t0" in report.conclusion else "stored")
+
+    monkeypatch.setattr(agents_module, "_compose", broken)
+    for index in range(2):
+        team.asks(f"q{index}", ToolCall("reader", {"task": f"t{index}"}))
+    async with team.running(scan_s=60) as worker:
+        no_follow_up(worker)
+        ids = [await team.ask(worker, f"q{index}") for index in range(2)]
+        for run_id in ids:
+            await team.wait(run_id, R.WAITING)
+            await team.wait(await team.child(run_id), R.SUCCEEDED)
+    await team.pretend_it_crashed()
+    async with team.running():
+        for run_id in ids:
+            await team.wait(run_id, R.SUCCEEDED)
+    assert "could not be stored" in (await team.results(ids[0]))[0]
+    assert await team.results(ids[1]) == ["stored"]
+
+
 # --- 取消 ---
 
 
@@ -476,7 +512,9 @@ async def test_only_a_conversation_may(team: Team, options: dict[str, Any]) -> N
     team.asks("q", READ)
     loop = AgentLoop(ModelGateway(team.script), ToolExecutor(team.tools))
     team.worker()
-    with_agents = loop.with_tools(*team.agents.tools)  # as if it got the tool by mistake
+    with_agents = loop.with_agents(
+        team.agents.tools, offered=True
+    )  # as if it got the tool by mistake
     async with team.running(profiles={"trial": lambda given: with_agents}) as worker:
         run_id = await team.ask(worker, "q", **options)
         await team.wait(run_id, R.SUCCEEDED)
@@ -619,6 +657,23 @@ async def test_an_approval_that_does_not_hold(team: Team, yes: bool) -> None:
     async with team.running():
         await team.wait(run_id, R.SUCCEEDED)
     assert not await team.rows() and (await team.call(run_id)).status is S.DENIED
+
+
+async def test_denied_and_then_switched_off(team: Team) -> None:
+    """没有启动过, 新进程里也没有这个工具: 后面的写操作仍然不执行."""
+    await Rules(team.engine).set("reader", Permission.ASK, user_id=USER)
+    team.asks("q", READ, ToolCall("send"))
+    async with team.running(scan_s=60) as worker:
+        run_id = await team.ask(worker, "q")
+        await team.wait(run_id, R.PAUSED)
+    [call] = await team.journal.pending_approvals(run_id, user_id=USER)
+    await team.journal.decide(
+        run_id, call.invocation_id, S.DENIED, user_id=USER, about=S.AWAITING_APPROVAL
+    )
+    team.offered = False
+    async with team.running():
+        await team.wait(run_id, R.SUCCEEDED)
+    assert not team.sent and (await team.call(run_id, 1)).status is S.FAILED
 
 
 async def test_switched_off_in_the_meantime(team: Team) -> None:

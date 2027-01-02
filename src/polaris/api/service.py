@@ -161,7 +161,7 @@ class Service:
         # The agents themselves are always there, for what was handed over before a restart.
         self.agents = Agents(engine, self.journal, [research_agent(self.retriever)])
         profiles.update(self.agents.profiles(loop))
-        chat = loop.with_tools(*self.agents.tools) if agents else loop
+        chat = loop.with_agents(self.agents.tools, offered=agents)
         self.registry = chat.registry
         self._pool = pool
         self.worker = Worker(
