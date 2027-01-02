@@ -95,6 +95,7 @@ export function DocumentsView({ api, library, onAsk }: Props) {
             <Item
               key={doc.id}
               doc={doc}
+              unsure={state.unsure[doc.id]}
               lectures={lectures}
               onAsk={onAsk}
               onDelete={() => remove(doc)}
@@ -268,13 +269,14 @@ function Uploads({ library, uploads, onCleared }: UploadsProps) {
 
 interface ItemProps {
   doc: Doc;
+  unsure: string | undefined; // why it may be old
   lectures: boolean;
   onAsk: () => void;
   onDelete: () => void;
   onMove: (collection: Collection) => Promise<string | null>;
 }
 
-function Item({ doc, lectures, onAsk, onDelete, onMove }: ItemProps) {
+function Item({ doc, unsure, lectures, onAsk, onDelete, onMove }: ItemProps) {
   const [moving, setMoving] = useState(false);
   const [notMoved, setNotMoved] = useState<string | null>(null);
   const title = visibleName(doc.title);
@@ -307,9 +309,9 @@ function Item({ doc, lectures, onAsk, onDelete, onMove }: ItemProps) {
       {lectures && doc.status === "ready" && reason && (
         <p className="hint">不能当讲义学：{reason}。</p>
       )}
-      {notMoved && (
+      {(unsure ?? notMoved) && (
         <p className="warning" role="alert">
-          {notMoved}
+          {unsure ?? notMoved}
         </p>
       )}
       <div className="actions">
