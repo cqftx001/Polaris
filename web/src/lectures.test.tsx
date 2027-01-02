@@ -70,6 +70,7 @@ function doc(n: number, change: Partial<Doc> = {}): Doc {
     problem: null,
     pages: null,
     outdated: false,
+    collection: "general",
     created_at: AT,
     chunks: 3,
     ...change,

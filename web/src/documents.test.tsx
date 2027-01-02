@@ -20,6 +20,7 @@ function doc(n: number, change: Partial<Doc> = {}): Doc {
     id: uuid(n),
     title: `${n}.md`,
     format: "markdown",
+    collection: "general",
     size_bytes: 2048,
     status: "ready",
     problem: null,
@@ -51,6 +52,11 @@ function answer({ method, path, body }: FakeServer["requests"][number]): Respons
   if (method === "DELETE") {
     stored = stored.filter((one) => one !== found);
     return new Response(null, { status: 204 });
+  }
+  if (method === "PATCH" && found) {
+    const moved = { ...found, ...(body as object) };
+    stored = stored.map((one) => (one === found ? moved : one));
+    return Response.json(moved);
   }
   if (found) return Response.json(found);
   const query = new URLSearchParams(path.split("?")[1]);
@@ -272,6 +278,121 @@ test("a deletion that fails says so, and the document stays", async () => {
   fireEvent.click(button("删除"));
   expect((await screen.findByRole("alert")).textContent).toContain("数据库没有回应");
   expect(cards()).toHaveLength(1);
+});
+
+test("a document can be moved to another collection", async () => {
+  stored = [doc(1)];
+  await start();
+  const use = () => screen.getByLabelText<HTMLSelectElement>("用途：1.md");
+  expect(use().value).toBe("general");
+  fireEvent.change(use(), { target: { value: "resume" } });
+  await waitFor(() => expect(use().value).toBe("resume"));
+  expect(stored[0]?.collection).toBe("resume");
+
+  server.before = (request) =>
+    request.method === "PATCH" ? problem(503, "database_unavailable") : answer(request);
+  fireEvent.change(use(), { target: { value: "general" } });
+  expect((await screen.findByRole("alert")).textContent).toContain("数据库没有回应");
+  expect(use().value).toBe("resume"); // it says what is stored, not what was asked for
+});
+
+test("a move whose answer is lost is shown as it is stored", async () => {
+  stored = [doc(1, { collection: "resume" })];
+  await start();
+  const use = () => screen.getByLabelText<HTMLSelectElement>("用途：1.md");
+  server.before = (request) => {
+    const answered = answer(request);
+    return request.method === "PATCH" ? new TypeError("network error") : answered;
+  };
+  fireEvent.change(use(), { target: { value: "general" } });
+  await waitFor(() => expect(use().value).toBe("general"));
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  // Nor can it be read afterwards: then it does not claim either of the two.
+  server.before = (request) =>
+    request.method === "PATCH" || /^\/documents\/./.test(request.path)
+      ? new TypeError("network error")
+      : answer(request);
+  fireEvent.change(use(), { target: { value: "resume" } });
+  await screen.findByText(/不确定用途有没有改成/);
+  // The next look at the list tells, and then there is nothing to warn of.
+  await waitFor(() => expect(screen.queryByText(/不确定/)).toBeNull(), { timeout: 4500 });
+  expect(use().value).toBe("general");
+}, 10_000);
+
+test("an upload of what is deleted meanwhile is not called stored", async () => {
+  stored = [doc(1)];
+  await start();
+  const use = () => screen.getByLabelText<HTMLSelectElement>("用途：1.md");
+  const upload = later<void>();
+  const read = later<void>();
+  server.before = async (request) => {
+    const answered = answer(request);
+    if (request.method === "POST") await upload.promise;
+    return answered;
+  };
+  choose(file("1.md"));
+  await waitFor(() => expect(uploads()).toBe(1));
+  fireEvent.change(use(), { target: { value: "resume" } });
+  await waitFor(() => expect(use().value).toBe("resume"));
+  const reads = () => server.count("GET", /^\/documents\/./);
+  const before = reads();
+  server.before = async (request) => {
+    const answered = answer(request);
+    if (request.method === "GET" && /^\/documents\/./.test(request.path)) await read.promise;
+    return answered;
+  };
+  upload.resolve();
+  await waitFor(() => expect(reads()).toBe(before + 1));
+  fireEvent.click(button("删除：1.md"));
+  fireEvent.click(button("删除"));
+  await waitFor(() => expect(cards()).toHaveLength(0));
+  read.resolve();
+  await waitFor(() => expect(screen.queryByText("上传中")).toBeNull());
+  expect(screen.queryByText("已上传")).toBeNull();
+});
+
+test("the late answer of an upload does not undo a move", async () => {
+  stored = [doc(1)];
+  await start();
+  const use = () => screen.getByLabelText<HTMLSelectElement>("用途：1.md");
+  const late = later<void>();
+  server.before = async (request) => {
+    const answered = answer(request);
+    if (request.method === "POST") await late.promise;
+    return answered;
+  };
+  choose(file("1.md"));
+  await waitFor(() => expect(uploads()).toBe(1));
+  fireEvent.change(use(), { target: { value: "resume" } });
+  await waitFor(() => expect(use().value).toBe("resume"));
+  late.resolve();
+  await waitFor(() => expect(results().textContent).toContain("以前传过"));
+  expect(use().value).toBe("resume");
+});
+
+test("the late answer of a move does not undo what came of the processing", async () => {
+  stored = [doc(1, { status: "pending" })];
+  await start();
+  const late = later<void>();
+  server.before = async (request) => {
+    const answered = answer(request);
+    if (request.method === "PATCH") {
+      await late.promise;
+    }
+    return answered;
+  };
+  fireEvent.change(screen.getByLabelText("用途：1.md"), { target: { value: "interview" } });
+  await waitFor(() => expect(stored[0]?.collection).toBe("interview"));
+  stored = [{ ...(stored[0] as Doc), status: "ready" }];
+  const ready = () => expect(cards()[0]?.textContent).toContain("可用");
+  await waitFor(ready, { timeout: 5000 }); // the list tells it first
+  const reads = server.count("GET", /^\/documents\/./);
+  late.resolve();
+  await waitFor(() => expect(server.count("GET", /^\/documents\/./)).toBe(reads + 1));
+  await act(async () => {});
+  ready();
+  expect(screen.getByLabelText<HTMLSelectElement>("用途：1.md").value).toBe("interview");
 });
 
 test("a file name is only text", async () => {
@@ -642,4 +763,83 @@ test("the result of an upload goes away with a document deleted meanwhile", asyn
   resolve(Response.json(doc(1, { status: "pending" }), { status: 202 }));
   await pass(0);
   expect(library.state).toMatchObject({ uploads: [], documents: [] });
+});
+
+// --- a document that could not be read after a change ---
+
+test("an old list does not undo a move, and looking goes on until it is known", async () => {
+  stored = [doc(1)];
+  const { library } = await watched();
+  const list = later<void>();
+  server.before = async (request) => {
+    const answered = answer(request); // what is stored by now
+    if (/^\/documents\?/.test(request.path)) await list.promise;
+    return request.method === "GET" && /^\/documents\/./.test(request.path)
+      ? new TypeError("offline")
+      : answered;
+  };
+  library.refresh();
+  expect(await library.move(uuid(1), "resume")).toBeNull();
+  expect(library.state.unsure[uuid(1)]).toContain("用途改好了");
+  list.resolve();
+  await pass(0);
+  expect(library.state.unsure[uuid(1)]).toBeTruthy(); // that list was asked for before
+  await pass(3000);
+  expect(library.state.documents[0]?.collection).toBe("resume");
+  expect(library.state.unsure).toEqual({});
+});
+
+test("one that is too old for the list is read by itself", async () => {
+  stored = Array.from({ length: 230 }, (_, i) => doc(230 - i));
+  const { library } = await watched();
+  while (library.state.more) await library.loadMore();
+  let offline = true;
+  server.before = (request) =>
+    offline && request.method === "GET" && /^\/documents\/./.test(request.path)
+      ? new TypeError("offline")
+      : answer(request);
+  await library.move(uuid(1), "interview");
+  await pass(3000);
+  expect(library.state.unsure[uuid(1)]).toBeTruthy();
+  offline = false;
+  await pass(30_000);
+  expect(library.state.documents.at(-1)?.collection).toBe("interview");
+  expect(library.state.unsure).toEqual({});
+  const asked = server.requests.length;
+  await pass(60_000);
+  expect(server.requests.length).toBe(asked); // nothing left to look for
+});
+
+test("slow answers do not make it ask again and again", async () => {
+  stored = [doc(1), doc(2, { status: "pending" })];
+  const { library } = await watched();
+  server.before = async (request) => {
+    const answered = answer(request);
+    if (request.method === "GET" && /^\/documents\/./.test(request.path)) {
+      await new Promise((done) => setTimeout(done, 7000));
+    }
+    return answered;
+  };
+  const moved = library.move(uuid(1), "resume");
+  await pass(7000);
+  expect(await moved).toBeNull();
+  expect(server.count("GET", new RegExp(`^/documents/${uuid(1)}$`))).toBe(1);
+  expect(library.state.documents.find(({ id }) => id === uuid(1))?.collection).toBe("resume");
+});
+
+test("one that was deleted in another window does not come back with an old list", async () => {
+  stored = [doc(1)];
+  const { library } = await watched();
+  const list = later<void>();
+  server.before = async (request) => {
+    const answered = answer(request);
+    if (/^\/documents\?/.test(request.path)) await list.promise;
+    return answered;
+  };
+  library.refresh();
+  stored = [];
+  await library.move(uuid(1), "resume");
+  list.resolve();
+  await pass(0);
+  expect(library.state.documents).toEqual([]);
 });

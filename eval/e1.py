@@ -58,7 +58,7 @@ from polaris.rag.citations import Passage, check
 from polaris.rag.documents import Documents
 from polaris.rag.fusion import RRF_K
 from polaris.rag.retrieve import CANDIDATES, MAX_RESULTS, Hit, Retriever, SearchMode
-from polaris.rag.status import DocumentStatus
+from polaris.rag.status import ALL, DocumentStatus
 from polaris.security.untrusted import untrusted
 
 DATASET = ROOT / "eval" / "datasets" / "e1-v1"
@@ -194,7 +194,7 @@ async def search(
                     continue
                 started = time.perf_counter()
                 result = await retriever.search(
-                    question.question, user_id=USER, limit=MAX_RESULTS, mode=mode
+                    question.question, user_id=USER, scope=ALL, limit=MAX_RESULTS, mode=mode
                 )
                 seconds = time.perf_counter() - started
                 if mode is not SearchMode.KEYWORD and not result.complete:
@@ -230,7 +230,7 @@ async def answer(
                     if (question.id, mode, repeat) in done:
                         continue
                     result = await retriever.search(
-                        question.question, user_id=USER, limit=SHOWN, mode=mode
+                        question.question, user_id=USER, scope=ALL, limit=SHOWN, mode=mode
                     )
                     if mode is not SearchMode.KEYWORD and not result.complete:
                         raise RuntimeError("the vectors are missing")

@@ -147,6 +147,18 @@ The same file is stored once per user, whatever its name: uploading it again giv
 existing document. If it `failed`, `problem` says why, and uploading it again starts over.
 Scanned PDFs without text do not work.
 
+Each document is in one collection: `general` (一般资料, the default), `interview` (面试资料) or
+`resume` (简历). Choose it when you upload the file, or later under 用途 on the page:
+
+```bash
+curl -s "$API/documents?collection=interview" -H "$AUTH" -F file=@questions.md
+curl -s -X PATCH $API/documents/$ID -H "$AUTH" --json '{"collection": "resume"}'
+```
+
+Your questions and your own searches look in all of them. Collections exist so that a narrower
+task can be kept out of some, such as your resume. A file that is `ready` stays in its
+collection when you upload it again, so move it with PATCH.
+
 This needs embeddings, whichever provider answers your questions. By default they come from
 DashScope (`DASHSCOPE_API_KEY`, `DASHSCOPE_BASE_URL`): the text of the documents and every search
 query, also those that the model writes, are sent there. They can also be made

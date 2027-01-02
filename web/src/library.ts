@@ -5,7 +5,7 @@
 // request notes when it was asked, and each document when the server last spoke about it.
 
 import { type Api, ApiError, explain, PAGE, temporary } from "./api";
-import type { Doc } from "./types";
+import type { Collection, Doc } from "./types";
 
 export const MAX_FILE_MB = 20;
 export const SUFFIXES = [".md", ".markdown", ".txt", ".pdf", ".pptx"];
@@ -29,6 +29,7 @@ export interface LibraryState {
   loading: boolean; // more of them
   moreProblem: string | null;
   problem: string | null; // what is shown may be old
+  unsure: Record<string, string>; // by document: why it alone may be old
   uploads: Upload[];
 }
 
@@ -39,6 +40,7 @@ const EMPTY: LibraryState = {
   loading: false,
   moreProblem: null,
   problem: null,
+  unsure: {},
   uploads: [],
 };
 
@@ -112,6 +114,7 @@ export class Library {
   private clock = 0;
   private heard = new Map<string, number>(); // by document: when the server last spoke about it
   private gone = new Set<string>(); // an id never comes back
+  private doubted = new Set<string>(); // nothing was read since something changed it
   // From the newest document of the last look down to this one, nothing is missing.
   private top: Doc | null = null;
   private end: Doc | null = null;
@@ -211,11 +214,13 @@ export class Library {
    * already stays, or many uploads in a row would put it off until the last one. */
   private plan(): void {
     if (!this.watching || this.asking || this.timer !== undefined) return;
-    const pending = this.state.documents.some(({ status }) => status === "pending");
-    if (!pending && !this.failures) return;
+    if (!this.state.documents.some(this.unsettled) && !this.failures) return;
     const delay = Math.min(MAX_POLL_MS, POLL_MS * 2 ** this.failures);
     this.timer = setTimeout(() => void this.ask(), delay);
   }
+
+  /** To be read again. */
+  private unsettled = ({ id, status }: Doc) => status === "pending" || id in this.state.unsure;
 
   private async look(signal: AbortSignal): Promise<void> {
     const asked = ++this.clock;
@@ -245,14 +250,15 @@ export class Library {
       this.set({ loaded: true, more });
     }
     // An old document that was uploaded again can be further down than that.
-    for (const { id, status } of this.state.documents) {
-      if (status !== "pending" || found.has(id) || this.newer(id, asked)) continue;
+    for (const doc of this.state.documents) {
+      const { id } = doc;
+      if (!this.unsettled(doc) || found.has(id) || this.newer(id, asked)) continue;
       const since = ++this.clock;
       try {
         this.merge([await this.api.document(id, signal)], since);
       } catch (error) {
         if (!(error instanceof ApiError && error.status === 404)) throw error;
-        if (!signal.aborted) this.drop((doc) => doc.id === id);
+        if (!signal.aborted) this.forget(id);
       }
     }
   }
@@ -291,6 +297,64 @@ export class Library {
     }
   };
 
+  /** Returns what the user should know. What is shown afterwards is what the server has now: its
+   * answer can be old when it arrives, and a move can have worked although the answer is lost. */
+  move = async (id: string, collection: Collection): Promise<string | null> => {
+    const { signal } = this.life;
+    let problem: unknown = null;
+    try {
+      await this.api.moveDocument(id, collection);
+    } catch (error) {
+      problem = error;
+    }
+    const unsure =
+      problem === null
+        ? "用途改好了，但没能读到最新的状态，这里显示的可能是旧的。"
+        : `不确定用途有没有改成：${explain(problem)}这里显示的可能是旧的。`;
+    const now = await this.reread(id, unsure, signal);
+    if (problem === null || id in this.state.unsure || now?.collection === collection) return null;
+    return `用途没有改成：${explain(problem)}`;
+  };
+
+  /** Reads a document that has changed. Until an answer comes that was asked for after this, older
+   * ones do not count; if it cannot be read now, ``unsure`` is shown and ``look`` goes on. */
+  private async reread(id: string, unsure: string, signal: AbortSignal): Promise<Doc | null> {
+    this.heard.set(id, ++this.clock);
+    this.doubted.add(id);
+    const asked = ++this.clock;
+    try {
+      const doc = await this.api.document(id, signal);
+      if (signal.aborted || this.gone.has(id)) return null;
+      this.merge([doc], asked);
+      this.plan();
+      return doc;
+    } catch (error) {
+      if (signal.aborted || this.gone.has(id)) return null;
+      if (error instanceof ApiError && error.status === 404) {
+        this.forget(id);
+        return null;
+      }
+      if (this.doubted.has(id)) {
+        this.set({ unsure: { ...this.state.unsure, [id]: unsure } });
+        this.plan();
+      }
+      return this.state.documents.find((doc) => doc.id === id) ?? null;
+    }
+  }
+
+  private forget(id: string): void {
+    this.gone.add(id);
+    this.drop((doc) => doc.id === id);
+    this.settled([id]);
+  }
+
+  private settled(ids: string[]): void {
+    for (const id of ids) this.doubted.delete(id);
+    if (!ids.some((id) => id in this.state.unsure)) return;
+    const left = Object.entries(this.state.unsure).filter(([id]) => !ids.includes(id));
+    this.set({ unsure: Object.fromEntries(left) });
+  }
+
   /** Raises what the user should know. */
   delete = async (id: string): Promise<void> => {
     try {
@@ -298,8 +362,7 @@ export class Library {
     } catch (error) {
       if (!(error instanceof ApiError && error.status === 404)) throw error;
     }
-    this.gone.add(id);
-    this.drop((doc) => doc.id === id);
+    this.forget(id);
     this.set({ uploads: this.state.uploads.filter((upload) => upload.documentId !== id) });
   };
 
@@ -313,6 +376,7 @@ export class Library {
     const ids = new Set(news.map(({ id }) => id));
     const others = this.state.documents.filter(({ id }) => !ids.has(id));
     this.set({ documents: [...others, ...news].sort(order) });
+    this.settled([...ids]);
   }
 
   private drop(which: (doc: Doc) => boolean): void {
@@ -372,16 +436,20 @@ export class Library {
 
   private async sendOne(key: number, file: File, signal: AbortSignal): Promise<void> {
     this.change(key, { state: "sending" });
+    const asked = ++this.clock;
     try {
       const { doc, known } = await this.api.upload(file, signal);
       if (signal.aborted) return;
+      // It may have started a document again that others saw fail, or be older than a move.
+      if (this.newer(doc.id, asked) && !this.gone.has(doc.id)) {
+        await this.reread(doc.id, "没能读到最新的状态，这里显示的可能是旧的。", signal);
+        if (signal.aborted) return;
+      } else this.merge([doc], this.clock);
       if (this.gone.has(doc.id)) {
         // It was there already, and the user has deleted it meanwhile.
         this.set({ uploads: this.state.uploads.filter((upload) => upload.key !== key) });
         return;
       }
-      // Always the latest word: it may have started a document again that others saw fail.
-      this.merge([doc], this.clock);
       this.change(key, {
         state: "stored",
         file: null,

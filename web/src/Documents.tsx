@@ -13,9 +13,15 @@ import {
 } from "./library";
 import { PageEnd } from "./Memory";
 import { newStudyHash } from "./route";
-import type { Doc } from "./types";
+import type { Collection, Doc } from "./types";
 
 const FORMATS: Record<string, string> = { markdown: "Markdown", pdf: "PDF", pptx: "PowerPoint" };
+const COLLECTIONS: Record<Collection, string> = {
+  general: "一般资料",
+  interview: "面试资料",
+  resume: "简历",
+};
+
 const STATES: Record<Doc["status"], string> = {
   pending: "处理中",
   ready: "可用",
@@ -89,9 +95,11 @@ export function DocumentsView({ api, library, onAsk }: Props) {
             <Item
               key={doc.id}
               doc={doc}
+              unsure={state.unsure[doc.id]}
               lectures={lectures}
               onAsk={onAsk}
               onDelete={() => remove(doc)}
+              onMove={(collection) => library.move(doc.id, collection)}
             />
           ))}
         </ul>
@@ -261,14 +269,24 @@ function Uploads({ library, uploads, onCleared }: UploadsProps) {
 
 interface ItemProps {
   doc: Doc;
+  unsure: string | undefined; // why it may be old
   lectures: boolean;
   onAsk: () => void;
   onDelete: () => void;
+  onMove: (collection: Collection) => Promise<string | null>;
 }
 
-function Item({ doc, lectures, onAsk, onDelete }: ItemProps) {
+function Item({ doc, unsure, lectures, onAsk, onDelete, onMove }: ItemProps) {
+  const [moving, setMoving] = useState(false);
+  const [notMoved, setNotMoved] = useState<string | null>(null);
   const title = visibleName(doc.title);
   const reason = unfit(doc);
+  const move = async (collection: Collection) => {
+    setMoving(true);
+    setNotMoved(null);
+    setNotMoved(await onMove(collection));
+    setMoving(false);
+  };
   return (
     <li>
       <p>
@@ -291,7 +309,27 @@ function Item({ doc, lectures, onAsk, onDelete }: ItemProps) {
       {lectures && doc.status === "ready" && reason && (
         <p className="hint">不能当讲义学：{reason}。</p>
       )}
+      {(unsure ?? notMoved) && (
+        <p className="warning" role="alert">
+          {unsure ?? notMoved}
+        </p>
+      )}
       <div className="actions">
+        <label>
+          用途{" "}
+          <select
+            aria-label={`用途：${title}`}
+            value={doc.collection}
+            disabled={moving}
+            onChange={(event) => void move(event.target.value as Collection)}
+          >
+            {Object.entries(COLLECTIONS).map(([value, name]) => (
+              <option key={value} value={value}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
         {doc.status === "ready" && (
           <button type="button" aria-label={`去提问：${title}`} onClick={onAsk}>
             去提问

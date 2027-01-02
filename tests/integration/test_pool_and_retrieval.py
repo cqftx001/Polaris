@@ -29,6 +29,7 @@ from polaris.model.gateway import ModelGateway
 from polaris.rag.chunking import Chunk
 from polaris.rag.refine import Refinements
 from polaris.rag.retrieve import Retriever
+from polaris.rag.status import ALL
 from polaris.tools.executor import ToolExecutor
 from tests.integration.api_server import ALICE, BOB, Proxy, running_server
 from tests.integration.test_quota import call, sums, tokens
@@ -145,7 +146,9 @@ async def test_parent_window_is_scoped(pools: tuple[AsyncEngine, AsyncEngine]) -
     )
     await store(a, ["needle", "other user"], user=BOB)
     retriever = Retriever(a, None, refinements=Refinements(True, True, True))
-    found = await retriever.search("请搜索needle", user_id=ALICE, limit=1, run_id=uuid4())
+    found = await retriever.search(
+        "请搜索needle", user_id=ALICE, scope=ALL, limit=1, run_id=uuid4()
+    )
     assert [h.text for h in found.hits] == ["needle"]
     assert [h.text for h in found.context] == ["context"]
     assert found.hits[0].chunk_id != found.context[0].chunk_id

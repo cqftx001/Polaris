@@ -404,6 +404,7 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
         "/v1/runs/{run_id}/invocations/{invocation_id}/decision": {"decision": "retry"},
         "/v1/runs/{run_id}/invocations/{invocation_id}/approval": {"decision": "approve"},
         "/v1/permissions/{tool_name}": {"permission": "deny"},
+        "/v1/documents/{document_id}": {"collection": "resume"},
         "/v1/search": {"query": "text"},
         "/v1/facts": {"content": "likes tea", "kind": "preference"},
         "/v1/facts/{fact_id}": {"content": "likes Rust"},
@@ -418,7 +419,7 @@ async def requests_to_every_route(server: Running, run_id: str) -> list[tuple[st
                 url = re.sub(r"\{(\w+)\}", lambda match: str(ids[match[1]]), path)
                 body = bodies.get(path) if method in {"post", "put", "patch"} else None
                 found.append((method.upper(), url, body))
-    assert len(found) == 45
+    assert len(found) == 46
     return found
 
 

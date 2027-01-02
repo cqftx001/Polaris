@@ -1,8 +1,9 @@
 """Search in a user's documents by words and by meaning.
 
-Both searches filter by ``user_id`` in SQL. For the words that is all there is to it. An
-HNSW index, however, first finds the nearest vectors of all users and filters them
-afterwards, so a user with few documents beside one with many would get little or nothing.
+Both searches filter by ``user_id`` in SQL, and by the collections of the documents if only some
+are asked for. For the words that is all there is to it. An HNSW index, however, first finds the
+nearest vectors of all users and filters them afterwards, so a user with few documents beside one
+with many would get little or nothing. The same goes for a small collection.
 Therefore:
 
 - Up to ``exact_limit`` chunks, all vectors of the user are compared. This is exact, and
@@ -25,7 +26,7 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import cast, func, literal, select
+from sqlalchemy import ColumnElement, cast, func, literal, select
 from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -36,7 +37,7 @@ from polaris.model.types import ModelProviderError
 from polaris.observability import tracing
 from polaris.rag.fusion import fuse
 from polaris.rag.refine import Refinements, follow_up, rerank, rewrite
-from polaris.rag.status import DocumentStatus
+from polaris.rag.status import ALL, DocumentStatus, Scope
 from polaris.rag.terms import query_terms, tsquery
 
 logger = logging.getLogger(__name__)
@@ -106,17 +107,22 @@ class Retriever:
         query: str,
         *,
         user_id: str,
+        scope: Scope,
         limit: int = 5,
         mode: SearchMode = SearchMode.HYBRID,
         run_id: UUID | None = None,
     ) -> SearchResult:
-        """The best chunks of this user's documents.
+        """The best chunks of this user's documents in the collections of ``scope``.
+
+        ``scope`` has no default: who forgets it must not search everything. ``ALL`` says so.
 
         A HYBRID search without embeddings falls back to the words. A VECTOR search raises
         VectorSearchUnavailable: who asks for it wants to measure it.
         """
         if not 0 < len(query) <= MAX_QUERY_CHARS or not 0 < limit <= MAX_RESULTS:
             raise ValueError("the query or the limit is out of range")
+        if not scope:
+            raise ValueError("a search needs at least one collection")
         query = storable(query)
         options = self.options if mode is SearchMode.HYBRID else Refinements()
         if options.rewrite:
@@ -140,17 +146,17 @@ class Retriever:
             async with self._engine.connect() as conn:
                 # Both searches see the same documents, also if one is deleted meanwhile.
                 await conn.execution_options(isolation_level="REPEATABLE READ")
-                by_word = await self._by_word(conn, user_id, words) if words else []
+                by_word = await self._by_word(conn, user_id, scope, words) if words else []
                 nearest: list[Any] = []
                 exact = None
                 if vector is not None:
-                    nearest, exact = await self._by_vector(conn, user_id, vector)
-                    complete = not await self._has_other_vectors(conn, user_id)
+                    nearest, exact = await self._by_vector(conn, user_id, scope, vector)
+                    complete = not await self._has_other_vectors(conn, user_id, scope)
             candidates = _merge(by_word, nearest)
             if options.rerank:
                 candidates = await rerank(query, words, candidates[:CANDIDATES], options)
             hits = candidates[:limit]
-            context = await self._parents(hits, user_id) if options.parents and hits else []
+            context = await self._parents(hits, user_id, scope) if options.parents and hits else []
             tracing.searched(
                 keyword=len(by_word),
                 vector=len(nearest),
@@ -188,13 +194,13 @@ class Retriever:
             # A failed or cancelled turn breaks continuity. Do not skip over it.
             return str(row[1] or "") if row and row[0] == "succeeded" else ""
 
-    async def _parents(self, hits: list[Hit], user_id: str) -> list[Hit]:
+    async def _parents(self, hits: list[Hit], user_id: str, scope: Scope) -> list[Hit]:
         # A bounded parent window around the child in its section. Keep the original
         # chunk ids and offsets so a quote from a sibling never cites the anchor.
         anchor = chunks.alias("anchor")
         radius = self.options.parent_radius
         query = (
-            _chunks_of(user_id)
+            _chunks_of(user_id, scope)
             .add_columns(anchor.c.id.label("anchor"), (chunks.c.ord - anchor.c.ord).label("offset"))
             .join(
                 anchor,
@@ -231,13 +237,15 @@ class Retriever:
             logger.warning("no vector for a search: %s", kind)
             raise VectorSearchUnavailable from error
 
-    async def _by_word(self, conn: AsyncConnection, user_id: str, words: list[str]) -> list[Any]:
+    async def _by_word(
+        self, conn: AsyncConnection, user_id: str, scope: Scope, words: list[str]
+    ) -> list[Any]:
         query = cast(tsquery(words), TSQUERY)
         # Not ts_rank_cd: for terms joined by OR it only counts how often any of them occurs,
         # so one term five times would beat all the terms once.
         rank = func.ts_rank(chunks.c.tsv, query)
         found = await conn.execute(
-            _chunks_of(user_id)
+            _chunks_of(user_id, scope)
             .where(chunks.c.tsv.op("@@")(query))
             .order_by(rank.desc(), chunks.c.id)
             .limit(CANDIDATES)
@@ -245,10 +253,14 @@ class Retriever:
         return list(found)
 
     async def _by_vector(
-        self, conn: AsyncConnection, user_id: str, vector: array[float]
+        self, conn: AsyncConnection, user_id: str, scope: Scope, vector: array[float]
     ) -> tuple[list[Any], bool]:
         """The flag says if all vectors were compared."""
-        own = select(literal(1)).where(chunks.c.user_id == user_id).limit(self._exact_limit + 1)
+        own = select(literal(1)).where(chunks.c.user_id == user_id)
+        if scope != ALL:
+            own = own.join(documents, documents.c.id == chunks.c.document_id)
+            own = own.where(*_within(scope))
+        own = own.limit(self._exact_limit + 1)
         size = await conn.execute(select(func.count()).select_from(own.subquery()))
         if size.scalar_one() > self._exact_limit:
             await conn.execute(
@@ -260,13 +272,13 @@ class Retriever:
             )
             distance = chunks.c.embedding.cosine_distance(list(vector))
             found = await conn.execute(
-                self._comparable(user_id).order_by(distance).limit(CANDIDATES)
+                self._comparable(user_id, scope).order_by(distance).limit(CANDIDATES)
             )
             if len(rows := list(found)) == CANDIDATES:
                 return rows, False
         # MATERIALIZED keeps the planner from using the index.
         mine = (
-            self._comparable(user_id)
+            self._comparable(user_id, scope)
             .add_columns(chunks.c.embedding)
             .cte("mine")
             .prefix_with("MATERIALIZED", dialect="postgresql")
@@ -276,20 +288,23 @@ class Retriever:
         found = await conn.execute(select(*columns).order_by(distance, mine.c.id).limit(CANDIDATES))
         return list(found), True
 
-    async def _has_other_vectors(self, conn: AsyncConnection, user_id: str) -> bool:
+    async def _has_other_vectors(self, conn: AsyncConnection, user_id: str, scope: Scope) -> bool:
         assert self._embeddings
         others = select(documents.c.id).where(
             documents.c.user_id == user_id,
             documents.c.status == DocumentStatus.READY,
             documents.c.embedding_model != self._embeddings.model,
+            *_within(scope),
         )
         return bool((await conn.execute(select(others.exists()))).scalar_one())
 
-    def _comparable(self, user_id: str) -> Any:
+    def _comparable(self, user_id: str, scope: Scope) -> Any:
         """Vectors of another model mean something else. Their documents have to be deleted and
         uploaded again; until then they are found by their words."""
         assert self._embeddings
-        return _chunks_of(user_id).where(documents.c.embedding_model == self._embeddings.model)
+        return _chunks_of(user_id, scope).where(
+            documents.c.embedding_model == self._embeddings.model
+        )
 
 
 def parent_context(
@@ -325,7 +340,12 @@ def parent_context(
     return context
 
 
-def _chunks_of(user_id: str) -> Any:
+def _within(scope: Scope) -> list[ColumnElement[bool]]:
+    """Conditions about ``documents``. None for ALL, so that its queries stay as they were."""
+    return [] if scope == ALL else [documents.c.collection.in_(sorted(scope))]
+
+
+def _chunks_of(user_id: str, scope: Scope) -> Any:
     return (
         select(
             chunks.c.id,
@@ -336,7 +356,11 @@ def _chunks_of(user_id: str) -> Any:
             chunks.c.text,
         )
         .join(documents, documents.c.id == chunks.c.document_id)
-        .where(chunks.c.user_id == user_id, documents.c.status == DocumentStatus.READY)
+        .where(
+            chunks.c.user_id == user_id,
+            documents.c.status == DocumentStatus.READY,
+            *_within(scope),
+        )
     )
 
 

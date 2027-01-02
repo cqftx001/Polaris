@@ -1,6 +1,7 @@
 import type {
   DailyNote,
   DailyNoteSummary,
+  Collection,
   Doc,
   Fact,
   FactKind,
@@ -212,6 +213,9 @@ export class Api {
     const response = await this.fetch("POST", "/documents", { body, signal });
     return { doc: (await response.json()) as Doc, known: response.status === 200 };
   };
+
+  moveDocument = (id: string, collection: Collection): Promise<Doc> =>
+    this.json("PATCH", `/documents/${id}`, { body: { collection } });
 
   deleteDocument = async (id: string): Promise<void> => {
     await this.fetch("DELETE", `/documents/${id}`);

@@ -49,6 +49,7 @@ from polaris.rag.ingest import Ingester
 from polaris.rag.parsing import detect
 from polaris.rag.refine import Refinements
 from polaris.rag.retrieve import Retriever
+from polaris.rag.status import ALL, Collection
 from polaris.security.rules import Rules
 from polaris.skills.learner import SHARE, Shelf, SkillLearner, SkillOptions
 from polaris.skills.material import Material
@@ -111,7 +112,7 @@ class Service:
         self.citations = Citations(engine)
         self.notes = Notes(engine)
         tools: list[Tool[Any]] = [
-            search_tool(self.retriever),
+            search_tool(self.retriever, ALL),
             read_tool(ToolResults(engine)),
             note_tool(self.notes),
         ]
@@ -482,12 +483,16 @@ class Service:
             raise ApiError(503, "documents_unavailable", message)
 
     async def add_document(
-        self, data: bytes, name: str, *, user_id: str
+        self, data: bytes, name: str, *, user_id: str, collection: Collection | None = None
     ) -> tuple[DocumentRecord, bool]:
         """``name`` as the client gave it. The flag says if there is work to do."""
         assert self._ingester
         added = await self.documents.add(
-            data, user_id=user_id, title=name, format=detect(name, data)
+            data,
+            user_id=user_id,
+            title=name,
+            format=detect(name, data),
+            collection=collection,
         )
         self._ingester.wake()
         return added

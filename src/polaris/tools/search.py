@@ -8,6 +8,7 @@ from pydantic import Field, JsonValue, StringConstraints
 
 from polaris.rag.citations import Shown
 from polaris.rag.retrieve import MAX_QUERY_CHARS, Hit, Retriever
+from polaris.rag.status import Scope
 from polaris.security.untrusted import end_tag, escaped, new_id, untrusted
 from polaris.tools.registry import (
     SEARCH_TOOL,
@@ -39,10 +40,13 @@ class SearchArgs(ToolArgs):
     limit: int = Field(default=5, ge=1, le=10, description="How many passages to return.")
 
 
-def search_tool(retriever: Retriever) -> Tool[SearchArgs]:
+def search_tool(retriever: Retriever, scope: Scope) -> Tool[SearchArgs]:
+    """``scope``: the collections that whoever gets this tool may search. It is no argument, so the
+    model neither sees nor changes it."""
+
     async def search(args: SearchArgs, ctx: ToolContext) -> ToolOutput:
         result = await retriever.search(
-            args.query, user_id=ctx.user_id, limit=args.limit, run_id=ctx.run_id
+            args.query, user_id=ctx.user_id, scope=scope, limit=args.limit, run_id=ctx.run_id
         )
         passages: list[str] = []
         shown: list[Hit] = []

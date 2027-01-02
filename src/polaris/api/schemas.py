@@ -22,6 +22,7 @@ from polaris.rag.citations import Citation
 from polaris.rag.documents import DocumentRecord
 from polaris.rag.parsing import MESSAGES
 from polaris.rag.retrieve import MAX_QUERY_CHARS, MAX_RESULTS, SearchMode
+from polaris.rag.status import Collection
 from polaris.security.permissions import Permission
 from polaris.skills.material import Counted
 from polaris.skills.status import Problem, SkillStatus
@@ -310,6 +311,7 @@ class DocumentView(DomainModel):
     id: UUID
     title: str
     format: str
+    collection: Collection  # a run can be limited to some of them
     sha256: str
     size_bytes: int
     status: str
@@ -330,6 +332,10 @@ class DocumentView(DomainModel):
         outdated = bool(used and embedding_model and used != embedding_model)
         fields = record.model_dump(exclude={"error", "embedding_model"})
         return cls(**fields, problem=problem, outdated=outdated)
+
+
+class MoveRequest(DomainModel):
+    collection: Collection
 
 
 class DocumentList(DomainModel):

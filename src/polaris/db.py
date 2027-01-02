@@ -42,7 +42,7 @@ from polaris.core.events import InvocationStatus, RunStatus
 from polaris.memory.kinds import FactKind
 from polaris.model.types import CallPurpose, CallStatus
 from polaris.rag.parsing import Format
-from polaris.rag.status import DocumentStatus
+from polaris.rag.status import Collection, DocumentStatus
 from polaris.security.permissions import ApprovalStatus, AskReason, Permission
 from polaris.skills.status import SkillStatus
 from polaris.workflow.status import WorkflowStatus
@@ -59,7 +59,7 @@ metadata = MetaData(
 
 
 # The newest migration, which this code needs. A test compares it with migrations/.
-SCHEMA_REVISION = "0022"
+SCHEMA_REVISION = "0023"
 
 # Made by a migration, but not in the models below: only the code of LangGraph uses them.
 _LANGGRAPH_TABLES = {
@@ -330,6 +330,7 @@ documents = Table(
     Column("user_id", Text, nullable=False),
     Column("title", Text, nullable=False),
     Column("format", Text, nullable=False),
+    Column("collection", Text, nullable=False, server_default=text("'general'")),
     Column("sha256", Text, nullable=False),
     Column("size_bytes", Integer, nullable=False),
     Column("status", Text, nullable=False),
@@ -343,6 +344,7 @@ documents = Table(
     _timestamp("updated_at"),
     _one_of("status", DocumentStatus),
     _one_of("format", Format),
+    _one_of("collection", Collection),
     UniqueConstraint("user_id", "sha256"),
     UniqueConstraint("id", "user_id"),  # for the foreign key of the chunks
     Index("ix_documents_pending", "next_attempt_at", postgresql_where=text("status = 'pending'")),

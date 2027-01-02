@@ -31,6 +31,7 @@ from polaris.api.schemas import (
     MemoryList,
     MessageList,
     MessageView,
+    MoveRequest,
     NewFact,
     NoteList,
     OpenCall,
@@ -64,6 +65,7 @@ from polaris.memory.episodes import DailyNote
 from polaris.memory.facts import Fact
 from polaris.memory.kinds import FactKind
 from polaris.rag.parsing import MAX_FILE_BYTES, MESSAGES, DocumentError
+from polaris.rag.status import ALL, Collection
 from polaris.security.rules import Rule
 from polaris.tools.notes import Note
 from polaris.workflow.manager import WorkflowRecord, title_of
@@ -427,12 +429,19 @@ async def _view(app: Service, run_id: UUID, user_id: str) -> RunView:
 
 @router.post("/documents", status_code=202, openapi_extra=_UPLOAD_BODY)
 async def upload_document(
-    request: Request, response: Response, app: App, user: User
+    request: Request,
+    response: Response,
+    app: App,
+    user: User,
+    collection: Annotated[
+        Collection | None, Query(description="Where it belongs. `general` if you leave it out.")
+    ] = None,
 ) -> DocumentView:
     """Takes one file: Markdown, PDF or PPTX. It is processed in the background.
 
     200 instead of 202 means that you uploaded the same file before and it is ready. If it
-    failed, uploading it again starts over.
+    failed, uploading it again starts over. A file that is ready stays in its `collection`: to
+    move it, use PATCH.
     """
     app.require_embeddings()
     async with request.form(max_files=1, max_fields=0) as form:
@@ -445,7 +454,7 @@ async def upload_document(
         # Browsers and curl write a quotation mark in the name like this.
         name = (file.filename or "").replace("%22", '"')
         name = name.replace("\\", "/").rpartition("/")[2] or "Untitled"
-    record, working = await app.add_document(data, name, user_id=user)
+    record, working = await app.add_document(data, name, user_id=user, collection=collection)
     if not working:
         response.status_code = 200
     return DocumentView.of(record, app.embedding_model)
@@ -465,6 +474,13 @@ async def list_documents(
 @router.get("/documents/{document_id}")
 async def get_document(document_id: UUID, app: App, user: User) -> DocumentView:
     record = await app.documents.get(document_id, user_id=user)
+    return DocumentView.of(record, app.embedding_model)
+
+
+@router.patch("/documents/{document_id}")
+async def move_document(document_id: UUID, body: MoveRequest, app: App, user: User) -> DocumentView:
+    """Into another collection. It applies to the next search."""
+    record = await app.documents.move(document_id, body.collection, user_id=user)
     return DocumentView.of(record, app.embedding_model)
 
 
@@ -495,7 +511,9 @@ async def delete_note(note_id: UUID, app: App, user: User) -> None:
 @router.post("/search", response_model_exclude_unset=True)
 async def search(body: SearchRequest, app: App, user: User) -> SearchView:
     """Passages from your documents, the best first. POST keeps the query out of URLs."""
-    found = await app.retriever.search(body.query, user_id=user, limit=body.limit, mode=body.mode)
+    found = await app.retriever.search(
+        body.query, user_id=user, scope=ALL, limit=body.limit, mode=body.mode
+    )
     hits = [SearchHit.model_validate(asdict(hit)) for hit in found.hits]
     view = SearchView(hits=hits, complete=found.complete)
     if found.context:
