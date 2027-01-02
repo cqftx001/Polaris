@@ -7,7 +7,7 @@ import logging
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import uvicorn
@@ -67,13 +67,16 @@ def create_app(
     pool: PoolOptions | None = None,
     quota: QuotaOptions | None = None,
     skill_learning: SkillOptions | None = None,
+    agents: bool = False,
+    local_time: Callable[[datetime], datetime] | None = None,
     on_stop: Callable[[], Awaitable[None]] | None = None,
     web_dir: Path = WEB_DIR,
 ) -> FastAPI:
     """``tokens`` maps each API token to its user id. Without ``embeddings`` the server takes no
     documents, without ``memory`` it remembers no conversations, without ``quota`` it counts the
     tokens of each day but does not limit them, without ``skill_learning`` it writes no drafts of
-    skills. ``on_stop`` runs after the last run.
+    skills. ``agents``: a conversation can hand tasks to other agents. ``local_time``: of the
+    users, to tell the model when a question was asked. ``on_stop`` runs after the last run.
     """
     options = stream_options or (StreamOptions(poll_s=0.3) if pool else StreamOptions())
 
@@ -97,6 +100,8 @@ def create_app(
                 pool=pool,
                 quota=quota,
                 skill_learning=skill_learning,
+                agents=agents,
+                local_time=local_time,
             )
             app.state.service = service
             try:

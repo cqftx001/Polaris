@@ -51,6 +51,7 @@ flowchart TB
 | API | `polaris/api` | Sessions, runs, documents, memory, permissions and workflows of one user per token. Events of a run as Server-Sent Events that can be resumed |
 | Worker | `core/worker.py` | Runs what is queued, and continues what a dead process left behind. One per database, or a pool (`core/scheduler.py`) with `POLARIS_POOL` |
 | Agent loop | `core/loop.py` | One step is a model call and the tool calls it asked for. It has no database code: it reports to a sink and waits until that has stored the report |
+| Agents as tools | `core/agents.py`, `agents/` | A conversation hands a question to another agent, waits without a worker, and gets a conclusion with passages. Off by default, see [ADR 10](adr/0010-agents-as-tools.md) |
 | Journal | `core/journal.py` | Runs, steps, tool calls and events. One append is one transaction |
 | Context | `context/` | What the model gets to see, and what happens when it gets too long |
 | Models | `model/` | One interface for all providers. Retries with backoff, cached embeddings |
@@ -116,6 +117,7 @@ What this order gives:
 | The call has a result | Goes on after it |
 | The run waits for an approval | Keeps waiting, until the approval expires (24 hours): then the call counts as denied |
 | The user has to say what became of a call | Keeps waiting |
+| The run waits for another agent | Keeps waiting. That agent is a run of its own and goes on like any other. Whoever notices first that it has ended stores its answer, once, and queues the run again |
 | A draft of a skill is on trial | Goes on with the next answer, under the conditions it began with. Those that are done have their results, and one that waits for daily tokens goes on after its last step. If the server gives something else now, it begins again |
 | Tokens were set aside for a call that nobody counts any more | Counts them as used in full |
 | A workflow has not ended | Goes on from its last checkpoint. The runs of its nodes are found by their ids, not repeated |
@@ -157,6 +159,28 @@ LangGraph decides what comes next and keeps the state between two steps. Every n
 model starts a run of the agent loop, with its own instructions, tools and part of the budget. The
 topics of a lecture go through `explain … record` at the same time.
 
+## Another agent
+
+```mermaid
+sequenceDiagram
+    participant Main as Main run
+    participant DB as Journal
+    participant Worker
+    participant Sub as Run of the other agent
+
+    Main->>DB: call research_agent
+    DB->>DB: call and run WAITING, new run QUEUED, one transaction
+    Main-->>Worker: gives its place back
+    Worker->>Sub: starts it, with its own rules, tools and part of the budget
+    Sub->>DB: conclusion, gaps and marks, then the end
+    Worker->>DB: settle: check the marks, store the result, main run QUEUED, one transaction
+    Worker->>Main: goes on after the call
+```
+
+`settle` is the only place that decides what became of the task. It is called when the other run has
+ended, and again by a scan for everything that is still open, so it does not matter which notice was
+lost or came twice.
+
 ## Memory
 
 ```mermaid
@@ -181,6 +205,7 @@ Polaris works without it.
 |---|---|
 | `sessions`, `messages`, `compactions` | Conversations, and what was summarised |
 | `runs`, `steps`, `tool_invocations`, `tool_outputs`, `run_events`, `run_memories`, `worker_state` | The execution journal |
+| `agent_calls` | What was handed over to another agent: its run, its part of the budget, and until when |
 | `permission_rules`, `approvals` | What you allow, and what you were asked |
 | `workflows`, `checkpoints` and its companions | Workflows: the first is ours and counts, the others belong to LangGraph |
 | `documents`, `document_files`, `chunks`, `notes` | Uploaded files as passages, with terms and vectors, and notes you asked to keep |

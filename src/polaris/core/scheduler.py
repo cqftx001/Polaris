@@ -12,12 +12,13 @@ from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Row, Select, case, func, or_, select, update
+from sqlalchemy import ColumnElement, Row, Select, case, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from polaris.core.events import RunStatus, RunStatusChanged
 from polaris.core.journal import StaleWorker, _change_status, _update_run, _write_events
+from polaris.core.profiles import AGENT_PREFIX, CHAT
 from polaris.db import runs, worker_state
 from polaris.tools.executor import before_tool
 
@@ -75,6 +76,11 @@ class Claim:
     isolation: AsyncConnection | None = field(default=None, repr=False, compare=False)
 
 
+def _conversation() -> ColumnElement[bool]:
+    """Someone waits for the answer, also if another agent works on a part of it."""
+    return or_(runs.c.profile == CHAT, runs.c.profile.startswith(AGENT_PREFIX, autoescape=True))
+
+
 class Scheduler:
     def __init__(self, engine: AsyncEngine, options: PoolOptions):
         self.engine = engine
@@ -107,7 +113,7 @@ class Scheduler:
         # Skip before LIMIT, so an older suspect cannot hide a later chat.
         query = query.order_by(overdue.desc()) if idle else query.where(crashes < SUSPECT_AFTER)
         priority = case(
-            (or_(runs.c.profile == "chat", runs.c.created_at < now - timedelta(seconds=30)), 0),
+            (or_(_conversation(), runs.c.created_at < now - timedelta(seconds=30)), 0),
             else_=1,
         )
         return (

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from functools import cached_property
 from uuid import UUID
 
@@ -89,6 +90,7 @@ class RunInput:
     # is no message: nobody said it, so it gets into no history, summary or episode. None:
     # nothing was looked for yet.
     memory: str | None = None
+    asked_at: datetime | None = None  # in the time zone of the user
 
     @staticmethod
     def of(messages: Sequence[Message]) -> RunInput:
@@ -104,6 +106,7 @@ class Context:
     tools_tokens: int = 0  # the definitions of the tools
     memory: str = ""
     readable: bool = True  # there is a tool to read a cleared result again
+    asked: str = ""  # when the question was asked. Beside it, as the rules never change
 
     @staticmethod
     def start(
@@ -117,7 +120,15 @@ class Context:
             else:
                 entries.append(entry)
         layers = replace(layers, rules="\n\n".join(rules))
-        context = Context((), given.compacted, layers, tools_tokens, given.memory or "", readable)
+        context = Context(
+            (),
+            given.compacted,
+            layers,
+            tools_tokens,
+            given.memory or "",
+            readable,
+            _asked(given.asked_at) if given.asked_at else "",
+        )
         return context.extended(with_call_indexes(entries))
 
     def extended(self, entries: Sequence[Entry]) -> Context:
@@ -150,7 +161,7 @@ class Context:
             # Some providers reject two messages of the user in a row.
             if shown and isinstance(shown[0], UserMessage):
                 first = shown[0].content
-                if not (self.memory and self.entries[0] is self.question):
+                if not (self._preface and self.entries[0] is self.question):
                     first = f"{_NEXT}\n{first}"
                 shown[0] = UserMessage(content=f"{record}\n\n{first}")
             else:
@@ -181,9 +192,13 @@ class Context:
         if isinstance(message, ToolMessage) and message.name == SEARCH_TOOL and entry.run_id:
             content = without_repeats(message.content, passages.setdefault(entry.run_id, set()))
             return message.model_copy(update={"content": content})
-        if self.memory and entry is self.question:
-            return UserMessage(content=f"{self.memory}\n\n{_NEXT}\n{entry.message.content}")
+        if self._preface and entry is self.question:
+            return UserMessage(content=f"{self._preface}\n\n{_NEXT}\n{entry.message.content}")
         return entry.message
+
+    @property
+    def _preface(self) -> str:
+        return "\n\n".join(filter(None, [self.memory, self.asked]))
 
     def _clearable(self, entry: Entry) -> bool:
         return (
@@ -238,6 +253,17 @@ class Context:
         made = replace(self, entries=left, compacted=compacted)
         sized = compacted.model_copy(update={"tokens": made.tokens})
         return replace(made, compacted=sized)
+
+
+def _asked(at: datetime) -> str:
+    offset = at.strftime("%z")
+    return (
+        f"[Automatic note: the user wrote this on {_DAYS[at.weekday()]}, {at:%Y-%m-%d} at "
+        f"{at:%H:%M} (UTC{offset[:3]}:{offset[3:5]}).]"
+    )
+
+
+_DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 
 def _is_answer(group: Sequence[Entry]) -> bool:

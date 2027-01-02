@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
@@ -14,8 +14,10 @@ from sqlalchemy import insert, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from polaris.agents.research import research_agent
 from polaris.api.errors import ApiError, FactChanged
 from polaris.api.sse import StreamOptions
+from polaris.core.agents import Agents
 from polaris.core.broadcast import Broadcaster
 from polaris.core.budget import Budget
 from polaris.core.events import InvocationStatus, RunStatus
@@ -98,6 +100,8 @@ class Service:
         pool: PoolOptions | None = None,
         quota: QuotaOptions | None = None,
         skill_learning: SkillOptions | None = None,
+        agents: bool = False,
+        local_time: Callable[[datetime], datetime] | None = None,
     ):
         workflows = [ResearchWorkflow(), *workflows]
         self._engine = engine
@@ -147,17 +151,22 @@ class Service:
             )
         self._curating: asyncio.Task[None] | None = None
         loop = loop.with_tools(*tools, skills=skill_index(skills), hooks=hooks)
-        self.registry = loop.registry
         self.sessions = Sessions(engine, self.journal)
         programs = loop.registry.extended(mcp.program_tools if mcp else ())
         self.learned_skills = SkillStore(engine)  # those that are active stay so without learning
         profiles = _profiles(program_profile(programs, hooks), workflows, loop)
         trial_loop = loop.for_trials(simulated, SHARE)
         profiles[TRIAL] = lambda given: trial_loop
+        # Only a conversation gets the tools, so neither a trial nor a workflow was built with them.
+        # The agents themselves are always there, for what was handed over before a restart.
+        self.agents = Agents(engine, self.journal, [research_agent(self.retriever)])
+        profiles.update(self.agents.profiles(loop))
+        chat = loop.with_tools(*self.agents.tools) if agents else loop
+        self.registry = chat.registry
         self._pool = pool
         self.worker = Worker(
             engine,
-            loop,
+            chat,
             pool=pool,
             pool_lifespan=self._pool_lifespan,
             holder=self.quota.holder,
@@ -165,6 +174,8 @@ class Service:
             recall=recall,
             profiles=profiles,
             equip=Shelf(self.learned_skills, self.skills).equip,
+            agents=self.agents,
+            local_time=local_time,
         )
         self.stream_options = stream_options or StreamOptions()
         self._budget = budget or Budget()

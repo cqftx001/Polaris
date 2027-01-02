@@ -94,6 +94,8 @@ class Sink:
         if started.start is Start.PAUSED:
             assert waiting
             await self._harness.record(waiting)
+        if started.start is Start.HANDED_OVER:
+            await self._harness.record(running.model_copy(update={"status": S.WAITING}))
         return started
 
     async def compacted(self, event: ContextCompacted, compacted: Compacted) -> None:
@@ -183,6 +185,9 @@ class Harness:
         assert outcome.messages[: len(history)] == tuple(history)
         if outcome.status is RunStatus.PAUSED:
             assert self.updates()[-1].status is InvocationStatus.AWAITING_APPROVAL
+            return
+        if outcome.status is RunStatus.WAITING:
+            assert self.updates()[-1].status is InvocationStatus.WAITING
             return
         assert_every_call_is_answered(outcome.messages)
         assert (outcome.reason is None) == (outcome.status is RunStatus.SUCCEEDED)
@@ -1131,6 +1136,24 @@ async def test_an_approval_pauses_the_run_in_the_middle_of_a_batch() -> None:
     assert waiting.run_usage
     assert waiting.run_usage.tool_calls == 1  # not counted until it runs
     assert waiting.run_usage.wall_seconds == 2
+
+
+async def test_a_run_ends_for_now_when_another_agent_takes_over() -> None:
+    h = Harness(starts={"send": Started(Start.HANDED_OVER)})
+    outcome = await h.run([[look("a"), ToolCall("send", call_id="s"), look("b")]])
+    assert ending(outcome) == (RunStatus.WAITING, StopReason.AGENT_WORKING, "send")
+    assert outcomes(h) == [(0, S.RUNNING), (0, S.SUCCEEDED), (1, S.WAITING)]
+    assert h.ran == ["ran a"]
+    assert outcome.usage.tool_calls == 2  # it counts from the start
+
+
+async def test_what_other_agents_took_counts_for_the_budget_only() -> None:
+    h = Harness()
+    progress = Progress(agent_tokens=90, agent_cost_usd=Decimal("0.5"))
+    budget = Budget(max_total_tokens=100)
+    outcome = await h.run([[look("a"), EmitUsage(8, 3)]], budget=budget, progress=progress)
+    assert ending(outcome) == (RunStatus.FAILED, StopReason.BUDGET, "tokens")
+    assert outcome.usage.tokens.total == 11
 
 
 async def test_a_call_refused_by_the_rules_is_answered_and_the_batch_goes_on() -> None:

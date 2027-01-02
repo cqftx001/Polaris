@@ -113,6 +113,24 @@ def test_open_runs_of_workflows_prevent_the_way_back(empty_schema: str) -> None:
     engine.dispose()
 
 
+def test_a_run_that_waits_for_an_agent_prevents_the_way_back(empty_schema: str) -> None:
+    config = alembic_config(empty_schema)
+    command.upgrade(config, "0024")
+    engine = create_engine(empty_schema, isolation_level="AUTOCOMMIT")
+    with engine.connect() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO runs (id, user_id, input_hash, status, budget_json, usage_json) "
+                "VALUES (gen_random_uuid(), 'u', '', 'waiting', '{}', '{}')"
+            )
+        )
+        with pytest.raises(RuntimeError, match="waits for another agent"):
+            command.downgrade(config, "0023")
+        conn.execute(text("UPDATE runs SET status = 'cancelled'"))
+        command.downgrade(config, "0023")
+    engine.dispose()
+
+
 def test_the_code_knows_the_newest_migration() -> None:
     scripts = ScriptDirectory.from_config(alembic_config("unused"))
     assert scripts.get_current_head() == SCHEMA_REVISION

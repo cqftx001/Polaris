@@ -126,6 +126,8 @@ def main() -> int:
         workflows=workflows,
         quota=QuotaOptions(settings.daily_tokens, settings.timezone, settings.output_tokens),
         skill_learning=SkillOptions() if settings.skill_learning else None,
+        agents=settings.agents,
+        local_time=lambda moment: moment.astimezone(settings.timezone),
         refinements=refinements,
         pool=pool,
         on_stop=stop,

@@ -23,6 +23,7 @@ from polaris.core.messages import ToolCall, ToolResult
 class RunStatus(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
+    WAITING = "waiting"  # for another agent. It does not take the place of a worker
     PAUSED = "paused"  # waiting for approval or user input. The trial of a skill: for tokens
     SUCCEEDED = "succeeded"
     FAILED = "failed"
@@ -38,6 +39,7 @@ class InvocationStatus(StrEnum):
     PENDING = "pending"  # intent recorded, not started
     AWAITING_APPROVAL = "awaiting_approval"
     RUNNING = "running"  # about to call, or calling, the tool
+    WAITING = "waiting"  # another agent works on it, see core.agents
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     DENIED = "denied"

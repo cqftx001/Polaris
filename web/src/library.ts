@@ -214,13 +214,16 @@ export class Library {
    * already stays, or many uploads in a row would put it off until the last one. */
   private plan(): void {
     if (!this.watching || this.asking || this.timer !== undefined) return;
-    if (!this.state.documents.some(this.unsettled) && !this.failures) return;
+    if (!this.unsettled().length && !this.failures) return;
     const delay = Math.min(MAX_POLL_MS, POLL_MS * 2 ** this.failures);
     this.timer = setTimeout(() => void this.ask(), delay);
   }
 
   /** To be read again. */
-  private unsettled = ({ id, status }: Doc) => status === "pending" || id in this.state.unsure;
+  private unsettled(): string[] {
+    const pending = this.state.documents.filter(({ status }) => status === "pending");
+    return [...new Set([...pending.map(({ id }) => id), ...Object.keys(this.state.unsure)])];
+  }
 
   private async look(signal: AbortSignal): Promise<void> {
     const asked = ++this.clock;
@@ -230,10 +233,10 @@ export class Library {
     const last = page.length < limit ? null : (page.at(-1) as Doc);
     const found = new Set(page.map(({ id }) => id));
     // One that should be there and is not was deleted in another window.
-    this.drop(
-      (doc) =>
-        !found.has(doc.id) && !this.newer(doc.id, asked) && (!last || order(doc, last) < 0),
-    );
+    for (const doc of this.state.documents) {
+      if (found.has(doc.id) || this.newer(doc.id, asked)) continue;
+      if (!last || order(doc, last) < 0) this.forget(doc.id);
+    }
     // So many are new that some between them and the known ones are not on this page.
     const gap = last && this.state.loaded && (!this.top || order(last, this.top) < 0);
     this.top = page[0] ?? null;
@@ -250,9 +253,8 @@ export class Library {
       this.set({ loaded: true, more });
     }
     // An old document that was uploaded again can be further down than that.
-    for (const doc of this.state.documents) {
-      const { id } = doc;
-      if (!this.unsettled(doc) || found.has(id) || this.newer(id, asked)) continue;
+    for (const id of this.unsettled()) {
+      if (found.has(id) || this.newer(id, asked)) continue;
       const since = ++this.clock;
       try {
         this.merge([await this.api.document(id, signal)], since);
@@ -327,7 +329,7 @@ export class Library {
       if (signal.aborted || this.gone.has(id)) return null;
       this.merge([doc], asked);
       this.plan();
-      return doc;
+      return this.state.documents.find((one) => one.id === id) ?? doc; // others may know more
     } catch (error) {
       if (signal.aborted || this.gone.has(id)) return null;
       if (error instanceof ApiError && error.status === 404) {

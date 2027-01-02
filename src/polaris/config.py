@@ -78,6 +78,7 @@ class ApiSettings:
     workflows_config: Path = Path("config/workflows.toml")  # there may be none
     memory: bool = True
     skill_learning: bool = True
+    agents: bool = False
     timezone: ZoneInfo | None = None  # None: the one of this computer
     daily_tokens: int | None = None  # for each user. None: no limit
     output_tokens: int = MAX_OUTPUT_TOKENS  # of one answer, if there is a daily limit
@@ -113,6 +114,7 @@ def load_api_settings(env: Mapping[str, str] | None = None) -> ApiSettings:
         workflows_config=_file(source, "POLARIS_WORKFLOWS_CONFIG", "config/workflows.toml"),
         memory=_on(source, "POLARIS_MEMORY"),
         skill_learning=_on(source, "POLARIS_SKILL_LEARNING"),
+        agents=_on(source, "POLARIS_AGENTS", default="off"),
         timezone=_timezone(source.get("POLARIS_TIMEZONE")),
         daily_tokens=_daily_tokens(source.get("POLARIS_DAILY_TOKENS"), context_tokens),
         output_tokens=_output_tokens(source.get("POLARIS_MAX_OUTPUT_TOKENS"), context_tokens),
@@ -170,8 +172,8 @@ def load_pricing(env: Mapping[str, str]) -> Pricing | None:
     return Pricing(usd_per_million_input=prices[0], usd_per_million_output=prices[1])
 
 
-def _on(source: Mapping[str, str], name: str) -> bool:
-    value = source.get(name) or "on"
+def _on(source: Mapping[str, str], name: str, *, default: str = "on") -> bool:
+    value = source.get(name) or default
     if value not in ("on", "off"):
         raise ValueError(f"{name} must be on or off")
     return value == "on"
