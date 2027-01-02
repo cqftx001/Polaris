@@ -296,6 +296,65 @@ test("a document can be moved to another collection", async () => {
   expect(use().value).toBe("resume"); // it says what is stored, not what was asked for
 });
 
+test("a move whose answer is lost is shown as it is stored", async () => {
+  stored = [doc(1, { collection: "resume" })];
+  await start();
+  const use = () => screen.getByLabelText<HTMLSelectElement>("用途：1.md");
+  server.before = (request) => {
+    const answered = answer(request);
+    return request.method === "PATCH" ? new TypeError("network error") : answered;
+  };
+  fireEvent.change(use(), { target: { value: "general" } });
+  await waitFor(() => expect(use().value).toBe("general"));
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  // Nor can it be read afterwards: then it does not claim either of the two.
+  server.before = (request) =>
+    request.method === "PATCH" || /^\/documents\/./.test(request.path)
+      ? new TypeError("network error")
+      : answer(request);
+  fireEvent.change(use(), { target: { value: "resume" } });
+  await screen.findByText(/不确定用途有没有改成/);
+});
+
+test("the late answer of an upload does not undo a move", async () => {
+  stored = [doc(1)];
+  await start();
+  const use = () => screen.getByLabelText<HTMLSelectElement>("用途：1.md");
+  const late = later<void>();
+  server.before = async (request) => {
+    const answered = answer(request);
+    if (request.method === "POST") await late.promise;
+    return answered;
+  };
+  choose(file("1.md"));
+  await waitFor(() => expect(uploads()).toBe(1));
+  fireEvent.change(use(), { target: { value: "resume" } });
+  await waitFor(() => expect(use().value).toBe("resume"));
+  late.resolve();
+  await waitFor(() => expect(results().textContent).toContain("以前传过"));
+  expect(use().value).toBe("resume");
+});
+
+test("the late answer of a move does not undo what came of the processing", async () => {
+  stored = [doc(1, { status: "pending" })];
+  await start();
+  const late = later<void>();
+  server.before = async (request) => {
+    const answered = answer(request);
+    if (request.method === "PATCH") {
+      await late.promise;
+    }
+    return answered;
+  };
+  fireEvent.change(screen.getByLabelText("用途：1.md"), { target: { value: "interview" } });
+  await waitFor(() => expect(stored[0]?.collection).toBe("interview"));
+  stored = [{ ...(stored[0] as Doc), status: "ready" }];
+  late.resolve();
+  await waitFor(() => expect(cards()[0]?.textContent).toContain("可用"));
+  expect(screen.getByLabelText<HTMLSelectElement>("用途：1.md").value).toBe("interview");
+});
+
 test("a file name is only text", async () => {
   stored = [doc(1, { title: "<img src=x>\u202Efdp.md" })];
   await start();

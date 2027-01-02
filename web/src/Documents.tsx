@@ -271,7 +271,7 @@ interface ItemProps {
   lectures: boolean;
   onAsk: () => void;
   onDelete: () => void;
-  onMove: (collection: Collection) => Promise<void>;
+  onMove: (collection: Collection) => Promise<string | null>;
 }
 
 function Item({ doc, lectures, onAsk, onDelete, onMove }: ItemProps) {
@@ -282,13 +282,8 @@ function Item({ doc, lectures, onAsk, onDelete, onMove }: ItemProps) {
   const move = async (collection: Collection) => {
     setMoving(true);
     setNotMoved(null);
-    try {
-      await onMove(collection);
-    } catch (error) {
-      setNotMoved(explain(error));
-    } finally {
-      setMoving(false);
-    }
+    setNotMoved(await onMove(collection));
+    setMoving(false);
   };
   return (
     <li>
@@ -314,7 +309,7 @@ function Item({ doc, lectures, onAsk, onDelete, onMove }: ItemProps) {
       )}
       {notMoved && (
         <p className="warning" role="alert">
-          用途没有改成：{notMoved}
+          {notMoved}
         </p>
       )}
       <div className="actions">

@@ -291,11 +291,54 @@ export class Library {
     }
   };
 
-  /** Raises what the user should know. */
-  move = async (id: string, collection: Collection): Promise<void> => {
-    const moved = await this.api.moveDocument(id, collection);
-    this.merge([moved], this.clock);
+  /** Returns what the user should know. What is shown afterwards is what the server has now: its
+   * answer can be old when it arrives, and a move can have worked although the answer is lost. */
+  move = async (id: string, collection: Collection): Promise<string | null> => {
+    const { signal } = this.life;
+    let problem: unknown = null;
+    try {
+      await this.api.moveDocument(id, collection);
+    } catch (error) {
+      problem = error;
+    }
+    try {
+      const now = await this.reread(id, signal);
+      if (problem === null || now?.collection === collection) return null;
+      return `用途没有改成：${explain(problem)}`;
+    } catch (error) {
+      this.outdated(error, signal);
+      return problem === null
+        ? "用途改好了，但没能读到最新的状态，这里显示的可能是旧的。"
+        : `不确定用途有没有改成：${explain(problem)}这里显示的可能是旧的。`;
+    }
   };
+
+  /** Asks for one document until the answer is newer than all else that was heard about it. */
+  private async reread(id: string, signal: AbortSignal): Promise<Doc | null> {
+    for (;;) {
+      const asked = ++this.clock;
+      try {
+        const doc = await this.api.document(id, signal);
+        if (signal.aborted || this.gone.has(id)) return null;
+        if (this.newer(id, asked)) continue;
+        this.merge([doc], asked);
+        this.plan();
+        return doc;
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 404)) throw error;
+        if (!signal.aborted) this.drop((doc) => doc.id === id);
+        return null;
+      }
+    }
+  }
+
+  /** Says that what is shown may be old, and looks again soon. */
+  private outdated(error: unknown, signal: AbortSignal): void {
+    if (signal.aborted) return;
+    this.failures += 1;
+    this.set({ problem: explain(error) });
+    this.plan();
+  }
 
   /** Raises what the user should know. */
   delete = async (id: string): Promise<void> => {
@@ -378,6 +421,7 @@ export class Library {
 
   private async sendOne(key: number, file: File, signal: AbortSignal): Promise<void> {
     this.change(key, { state: "sending" });
+    const asked = ++this.clock;
     try {
       const { doc, known } = await this.api.upload(file, signal);
       if (signal.aborted) return;
@@ -386,8 +430,11 @@ export class Library {
         this.set({ uploads: this.state.uploads.filter((upload) => upload.key !== key) });
         return;
       }
-      // Always the latest word: it may have started a document again that others saw fail.
-      this.merge([doc], this.clock);
+      // It may have started a document again that others saw fail, or be older than a move.
+      if (this.newer(doc.id, asked)) {
+        await this.reread(doc.id, signal).catch((error) => this.outdated(error, signal));
+        if (signal.aborted) return;
+      } else this.merge([doc], this.clock);
       this.change(key, {
         state: "stored",
         file: null,
