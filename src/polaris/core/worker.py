@@ -31,6 +31,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, replace
+from datetime import datetime
 from functools import partial
 from typing import Any, Protocol
 from uuid import UUID
@@ -42,11 +43,12 @@ from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from polaris.context.builder import RunInput
+from polaris.core.agents import Agents
 from polaris.core.events import RunStatus
 from polaris.core.ids import invocation_id
 from polaris.core.journal import Journal, JournalError, RunNotFound, RunRecord, StaleWorker
 from polaris.core.loop import AgentLoop, Progress, StopReason
-from polaris.core.profiles import CHAT, Profile
+from polaris.core.profiles import AGENT_PREFIX, CHAT, Profile
 from polaris.core.scheduler import SUSPECT_AFTER, Claim, PoolOptions, Scheduler
 from polaris.db import worker_state
 from polaris.observability import logs, tracing
@@ -148,11 +150,15 @@ class Worker:
         recall: Recall | None = None,
         profiles: Mapping[str, Profile] | None = None,
         equip: Equip | None = None,
+        agents: Agents | None = None,
+        local_time: Callable[[datetime], datetime] | None = None,
     ):
         """``takeover_delay_s``: only for callers that know the last worker is dead. ``recall``:
         looks into the memory for the question of a run. ``loop`` is for the conversations,
         ``profiles`` are for the runs that workflows start. ``equip`` gives a run the skills of
-        its user, each time that it is taken up."""
+        its user, each time that it is taken up. ``agents``: those that a conversation can hand a
+        task to; their profiles are in ``profiles``. ``local_time``: of the user. With it the model
+        is told when a question was asked."""
         self.journal = journal or Journal(engine)
         self.ready = asyncio.Event()  # set while this is the only worker
         self._engine = engine
@@ -173,6 +179,8 @@ class Worker:
         self._scan_s = scan_s
         self._recall = recall
         self._equip = equip
+        self._agents = agents
+        self._local_time = local_time
         self._epoch = 0
         self._settled = False  # no older worker can be active any more
         self._queue = _Queue()
@@ -197,7 +205,43 @@ class Worker:
         accepted = await self.journal.request_cancel(run_id, user_id=user_id)
         if accepted and (event := self._running.get(run_id)):
             event.set()
+        if accepted:
+            await self._follow_up(run_id)
         return accepted
+
+    async def _follow_up(self, run_id: UUID) -> None:
+        """Passes on what has become of a run that waits for another agent, or of that agent. If
+        this fails, or the process dies, ``_sweep`` does it."""
+        if self._agents is None:
+            return
+        try:
+            for invocation in await self._agents.open_calls(run_id):
+                await self._settle(self._agents, invocation)
+        except (SQLAlchemyError, JournalError, OSError) as error:
+            logger.warning("could not follow up a task for an agent: %s", type(error).__name__)
+
+    async def _sweep(self) -> None:
+        """What ``_follow_up`` has missed, and agents whose time is up."""
+        if self._agents is None:
+            return
+        for invocation in await self._agents.due():
+            try:
+                await self._settle(self._agents, invocation)
+            except _OFFLINE:
+                raise
+            except Exception as error:  # one unreadable run must not keep the others waiting
+                logger.error("could not settle call %s: %s", invocation, type(error).__name__)
+
+    async def _settle(self, agents: Agents, invocation: UUID) -> None:
+        settled = await agents.settle(invocation)
+        if settled.queue:
+            self.submit(settled.queue)
+        if settled.cancel:
+            if await self.journal.request_cancel(settled.cancel, user_id=None) and (
+                event := self._running.get(settled.cancel)
+            ):
+                event.set()
+            await agents.settle(invocation)  # it has ended already if nobody worked on it
 
     async def run(self) -> None:
         if self._scheduler:
@@ -290,6 +334,7 @@ class Worker:
             try:
                 if await self.journal.expire_approvals():
                     pool.wake.set()
+                await self._sweep()
             except (SQLAlchemyError, JournalError, OSError):
                 logger.warning("failed to expire approvals")
             await asyncio.sleep(self._scan_s)
@@ -357,6 +402,7 @@ class Worker:
             except Exception as exc:
                 logger.warning("pool slot interrupted: %s", type(exc).__name__)
                 await asyncio.sleep(self._retry_delay_s)
+            await self._follow_up(claim.id)  # the lease has ended, so this cannot lose it
 
     async def _start(self, lock: _Lock, tasks: asyncio.TaskGroup) -> None:
         self._settled = False
@@ -367,6 +413,7 @@ class Worker:
         self._suspects = _Queue()
         try:
             await self.journal.expire_approvals()  # these runs are QUEUED then
+            await self._sweep()
             unfinished = await self.journal.unfinished_runs()
         except (OperationalError, InterfaceError, OSError) as error:
             # Start again with a new connection, as if the lock were lost. It may be.
@@ -404,6 +451,7 @@ class Worker:
             try:
                 for run_id in await self.journal.expire_approvals():
                     self.submit(run_id)
+                await self._sweep()
                 found = await self.journal.queued_runs()
             except (SQLAlchemyError, JournalError, OSError) as error:
                 logger.warning("could not look for runs that can go on: %s", error)
@@ -467,8 +515,9 @@ class Worker:
         self._interrupted.discard(run_id)
         crashes = await self.journal.claim_run(run_id, epoch=epoch, crashed=crashed)
         if crashes is None:
-            return  # already finished, or waiting for the user
+            return  # already finished, or waiting for the user or another agent
         await self._claimed(run_id, cancel, epoch, crashes)
+        await self._follow_up(run_id)
 
     async def _claimed(self, run_id: UUID, cancel: asyncio.Event, epoch: int, crashes: int) -> None:
         with tracing.execution(run_id, epoch=epoch, crashes=crashes):
@@ -484,7 +533,11 @@ class Worker:
         self, run_id: UUID, cancel: asyncio.Event, *, epoch: int, crashes: int
     ) -> None:
         run = await self.journal.get_run(run_id, user_id=None)
-        if run.cancel_requested:
+        if run.cancel_requested or (
+            self._agents
+            and run.profile.startswith(AGENT_PREFIX)
+            and await self._agents.unwanted(run_id)
+        ):
             cancel.set()
         if (profile := self._profiles.get(run.profile)) is None:
             # Not with another one instead: it could have tools that this run must not have.
@@ -504,6 +557,9 @@ class Worker:
         logger.info("run %s", "resumed" if resumed else "started")
         if given.memory is None and not progress.responses:
             given = await self._remind(run, given, epoch)
+        if self._local_time and run.profile == CHAT and run.parent_ref is None:
+            # When it was asked and not now, so that it is the same after an interruption.
+            given = replace(given, asked_at=self._local_time(run.created_at))
         outcome = await loop.run(
             run_id,
             given,

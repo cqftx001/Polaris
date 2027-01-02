@@ -36,7 +36,7 @@ from polaris.workflow.status import WorkflowEnded, WorkflowStatus
 POLARIS_NS = UUID("0d6a1f4e-6c0b-4f5e-8a53-2f3a7c1b9e64")
 
 RETRY_DELAYS_S = (10.0, 60.0)  # so at most 3 calls. Enough for a server to restart
-_WAITING = {RunStatus.QUEUED, RunStatus.RUNNING}
+_WAITING = {RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.WAITING}
 _FOR_THE_USER = {RunStatus.PAUSED: "approve", RunStatus.NEEDS_ATTENTION: "decide"}
 _TRANSIENT = {
     ToolErrorCode.TIMEOUT.value,

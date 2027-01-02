@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Protocol
 
 from pydantic import Field, JsonValue, StringConstraints
 
@@ -55,7 +55,7 @@ def search_tool(retriever: Retriever, scope: Scope) -> Tool[SearchArgs]:
         passages_to_show = [*result.hits, *result.context]
         direct = 0
         for index, hit in enumerate(passages_to_show):
-            passage, before, text = _passage(hit)
+            passage, before, text = passage_block(hit.chunk_id, hit)
             if size + len(passage) + 2 > _MAX_PASSAGES_CHARS:
                 continue
             size += len(passage) + 2
@@ -116,7 +116,18 @@ def search_tool(retriever: Retriever, scope: Scope) -> Tool[SearchArgs]:
     )
 
 
-def _passage(hit: Hit) -> tuple[str, int, int]:
+class Quoted(Protocol):
+    @property
+    def title(self) -> str: ...
+    @property
+    def headings(self) -> tuple[str, ...]: ...
+    @property
+    def page(self) -> int | None: ...
+    @property
+    def text(self) -> str: ...
+
+
+def passage_block(chunk_id: int, hit: Quoted) -> tuple[str, int, int]:
     """Also where the text begins in it, and how long it is there."""
     place = " > ".join(hit.headings)
     lines = [f"Document: {' '.join(hit.title.split())}"]
@@ -124,7 +135,7 @@ def _passage(hit: Hit) -> tuple[str, int, int]:
         lines.append(f"Section: {place}")
     id_ = new_id()
     block = untrusted(
-        "\n".join([*lines, "", hit.text]), "document", id_=id_, chunk=hit.chunk_id, page=hit.page
+        "\n".join([*lines, "", hit.text]), "document", id_=id_, chunk=chunk_id, page=hit.page
     )
     size = len(escaped(hit.text))
     return block, len(block) - len(end_tag(id_)) - size, size

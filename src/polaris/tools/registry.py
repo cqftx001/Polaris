@@ -13,12 +13,17 @@ import re
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-from polaris.core.messages import INVALID_TOOL_NAME, TOOL_NAME_PATTERN
+from polaris.core.messages import INVALID_TOOL_NAME, TOOL_NAME_PATTERN, ToolCall
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncConnection
+
+    from polaris.core.events import ToolInvocationUpdated
 
 # Reads a result again that is not, or not wholly, in the context (T2.3). The notes that
 # take the place of the text only name this tool if it is registered.
@@ -93,6 +98,21 @@ class ToolOutput:
     tainted: bool = False  # this one has untrusted text, although ``untrusted_output`` is off
 
 
+class Launcher(Protocol):
+    """Starts another agent in place of a handler. See ``core.agents``."""
+
+    def objection(self, *, profile: str, parent_ref: str | None) -> str | None:
+        """Why a run like this may not do it."""
+        ...
+
+    async def launch(
+        self, conn: AsyncConnection, run_id: UUID, call: ToolCall, started: ToolInvocationUpdated
+    ) -> str | None:
+        """In the transaction of ``Journal.start_call``, which holds the lock of the run. The run
+        is WAITING then. Or returns why it was not done, with nothing changed."""
+        ...
+
+
 @dataclass(frozen=True)
 class Tool[A]:
     name: str
@@ -111,6 +131,7 @@ class Tool[A]:
     timeout_s: float = 30.0
     max_output_chars: int = 20_000
     server: ServerPolicy | None = None  # for the tools of MCP servers
+    launcher: Launcher | None = None  # the handler is never called then
 
     def __post_init__(self) -> None:
         if not re.fullmatch(TOOL_NAME_PATTERN, self.name) or self.name == INVALID_TOOL_NAME:

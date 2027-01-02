@@ -3,6 +3,7 @@
 export type RunStatus =
   | "queued"
   | "running"
+  | "waiting"
   | "paused"
   | "succeeded"
   | "failed"
@@ -13,6 +14,7 @@ export type InvocationStatus =
   | "pending"
   | "awaiting_approval"
   | "running"
+  | "waiting"
   | "succeeded"
   | "failed"
   | "denied"

@@ -18,6 +18,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -76,6 +77,7 @@ from polaris.core.messages import (
 from polaris.core.profiles import CHAT
 from polaris.core.text import storable
 from polaris.db import (
+    agent_calls,
     approvals,
     compactions,
     messages,
@@ -106,8 +108,10 @@ _RUN_MOVES: Mapping[RunStatus, frozenset[RunStatus]] = {
             RunStatus.CANCELLED,
             RunStatus.PAUSED,
             RunStatus.NEEDS_ATTENTION,
+            RunStatus.WAITING,
         }
     ),
+    RunStatus.WAITING: frozenset({RunStatus.QUEUED, RunStatus.CANCELLED}),
     # Both go back through the queue once the user has decided. A trial of a skill can also
     # be PAUSED until there are daily tokens again.
     RunStatus.PAUSED: frozenset({RunStatus.QUEUED, RunStatus.CANCELLED}),
@@ -120,12 +124,18 @@ _INVOCATION_SOURCES: Mapping[InvocationStatus, frozenset[InvocationStatus]] = {
     # RUNNING again: recovery repeats a call that was interrupted.
     # Not from AWAITING_APPROVAL: the user's approval makes it PENDING again first.
     InvocationStatus.RUNNING: frozenset({InvocationStatus.PENDING, InvocationStatus.RUNNING}),
-    InvocationStatus.SUCCEEDED: frozenset({InvocationStatus.RUNNING}),
+    InvocationStatus.WAITING: frozenset({InvocationStatus.PENDING}),
+    InvocationStatus.SUCCEEDED: frozenset({InvocationStatus.RUNNING, InvocationStatus.WAITING}),
     # PENDING: the user chose to run it again, and that did not happen.
     InvocationStatus.UNKNOWN: frozenset({InvocationStatus.RUNNING, InvocationStatus.PENDING}),
     # A call can be refused before it starts, e.g. as a repeat.
     InvocationStatus.FAILED: frozenset(
-        {InvocationStatus.PENDING, InvocationStatus.AWAITING_APPROVAL, InvocationStatus.RUNNING}
+        {
+            InvocationStatus.PENDING,
+            InvocationStatus.AWAITING_APPROVAL,
+            InvocationStatus.RUNNING,
+            InvocationStatus.WAITING,
+        }
     ),
     InvocationStatus.DENIED: frozenset(
         {InvocationStatus.PENDING, InvocationStatus.AWAITING_APPROVAL, InvocationStatus.RUNNING}
@@ -590,10 +600,20 @@ class Journal:
             status = await _lock_run(conn, run_id, epoch=epoch)
             if status is not RunStatus.RUNNING:
                 raise JournalError(f"run {run_id} is {status}, so it cannot start a call")
-            query = select(runs.c.user_id, runs.c.tainted, runs.c.cancel_requested)
+            query = select(
+                runs.c.user_id,
+                runs.c.tainted,
+                runs.c.cancel_requested,
+                runs.c.profile,
+                runs.c.parent_ref,
+            )
             run = (await conn.execute(query.where(runs.c.id == run_id))).one()
             if run.cancel_requested:  # a pause now would last until the user cancels again
                 return Started(Start.CANCELLED)
+            if tool.launcher and (
+                problem := tool.launcher.objection(profile=run.profile, parent_ref=run.parent_ref)
+            ):
+                return Started(Start.REFUSED, problem)
             rule, prefix = await rules_for(conn, run.user_id, tool)
             verdict = permissions.decide(tool, rule, prefix=prefix, tainted=run.tainted)
             tracing.permission(verdict.permission, verdict.reason)
@@ -609,7 +629,9 @@ class Journal:
                     return Started(Start.REFUSED, "The approval expired before the call started.")
                 if approved is not ApprovalStatus.APPROVED:
                     if waiting is None:
-                        return Started(Start.REFUSED, "It would need the user's approval again.")
+                        return Started(
+                            Start.REFUSED, "It needs an approval, and this run cannot ask for one."
+                        )
                     # The user must see what would run now.
                     await conn.execute(
                         update(tool_invocations)
@@ -644,6 +666,10 @@ class Journal:
                 )
                 .values(_declared(tool))
             )
+            if tool.launcher:
+                if problem := await tool.launcher.launch(conn, run_id, call, running):
+                    return Started(Start.REFUSED, problem)
+                return Started(Start.HANDED_OVER)
             await _update_invocation(conn, run_id, running)
             await _update_usage(conn, run_id, running)
             await _write_events(conn, run_id, [running])
@@ -684,7 +710,9 @@ class Journal:
                             )
                         await _insert_invocation(conn, run_id, payload, call_or_none, registry)
                     case ToolInvocationUpdated(
-                        status=InvocationStatus.RUNNING | InvocationStatus.AWAITING_APPROVAL
+                        status=InvocationStatus.RUNNING
+                        | InvocationStatus.AWAITING_APPROVAL
+                        | InvocationStatus.WAITING
                     ):
                         raise JournalError("only start_call can start a call or ask about it")
                     case ToolInvocationUpdated():
@@ -877,6 +905,9 @@ class Journal:
                     )
                 )
             ).all()
+            handed = agent_calls.c
+            taken = select(handed.tokens, handed.cost_usd)
+            agents = (await conn.execute(taken.where(handed.run_id == run_id))).all()
         return Progress(
             responses=tuple(await self.responses(run_id, user_id=None)),
             calls={
@@ -892,6 +923,8 @@ class Journal:
             usage=(await self.get_run(run_id, user_id=None)).usage,
             continued={row.step_no: row.continue_message for row in continued},
             partial_text=partial,
+            agent_tokens=sum(row.tokens for row in agents),
+            agent_cost_usd=sum((row.cost_usd for row in agents), Decimal(0)),
         )
 
     async def events_after(
@@ -1438,7 +1471,7 @@ async def _update_invocation(
 ) -> bool:
     """Returns whether the tool was ever started."""
     values: dict[str, Any] = {"status": payload.status}
-    if payload.status is InvocationStatus.RUNNING:
+    if payload.status in {InvocationStatus.RUNNING, InvocationStatus.WAITING}:
         values["attempts"] = tool_invocations.c.attempts + 1
         values["started_at"] = func.now()
     elif payload.status is not InvocationStatus.AWAITING_APPROVAL:

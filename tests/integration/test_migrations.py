@@ -113,6 +113,65 @@ def test_open_runs_of_workflows_prevent_the_way_back(empty_schema: str) -> None:
     engine.dispose()
 
 
+def test_what_works_with_an_agent_prevents_the_way_back(empty_schema: str) -> None:
+    config = alembic_config(empty_schema)
+    command.upgrade(config, "0024")
+    engine = create_engine(empty_schema, isolation_level="AUTOCOMMIT")
+    ids = {"main": uuid4(), "child": uuid4(), "call": uuid4()}
+    with engine.connect() as conn:
+        for statement in (
+            "INSERT INTO runs (id, user_id, input_hash, status, budget_json, usage_json) VALUES "
+            "(:main, 'u', '', 'waiting', '{}', '{}'), (:child, 'u', '', 'running', '{}', '{}')",
+            "INSERT INTO steps (run_id, step_no, model_response_json, usage_json) "
+            "VALUES (:main, 1, '{}', '{}')",
+            "INSERT INTO tool_invocations (id, run_id, step_no, call_index, tool_name, args_json, "
+            "args_hash, status) VALUES (:call, :main, 1, 0, 'x', '{}', '', 'waiting')",
+            "INSERT INTO agent_calls (invocation_id, run_id, agent, child_run_id, tokens, cost_usd,"
+            " deadline_at) VALUES (:call, :main, 'x', :child, 1, 0, now())",
+            "INSERT INTO run_events (run_id, seq, type, payload_json) VALUES "
+            "(:main, 1, 'run_status_changed', jsonb_build_object('to_status', 'waiting')), "
+            "(:main, 2, 'tool_invocation', jsonb_build_object('status', 'waiting')), "
+            "(:main, 3, 'run_status_changed', "
+            "jsonb_build_object('from_status', 'waiting', 'to_status', 'queued'))",
+        ):
+            conn.execute(text(statement), {k: v for k, v in ids.items() if f":{k}" in statement})
+        statements = (
+            "UPDATE runs SET status = 'queued' WHERE status = 'waiting'",
+            "UPDATE agent_calls SET settled_at = now()",  # but the run has not ended
+            "UPDATE runs SET status = 'succeeded' WHERE status = 'queued'",
+        )
+        for statement in statements:
+            with pytest.raises(RuntimeError, match="works with another agent"):
+                command.downgrade(config, "0023")
+            conn.execute(text(statement))
+        for change, back in (
+            (
+                "UPDATE agent_calls SET settled_at = NULL",
+                "UPDATE agent_calls SET settled_at = now()",
+            ),
+            # Only asked for, and waiting for an approval.
+            (
+                "WITH asked AS (UPDATE tool_invocations SET tool_name = 'research_agent', "
+                "status = 'awaiting_approval' RETURNING run_id) "
+                "UPDATE runs SET status = 'paused' FROM asked WHERE id = run_id",
+                "WITH asked AS (UPDATE tool_invocations SET status = 'denied' RETURNING run_id) "
+                "UPDATE runs SET status = 'succeeded' FROM asked WHERE id = run_id",
+            ),
+        ):
+            conn.execute(text(change))
+            with pytest.raises(RuntimeError, match="works with another agent"):
+                command.downgrade(config, "0023")
+            conn.execute(text(back))
+        command.downgrade(config, "0023")
+        events = conn.execute(text("SELECT payload_json FROM run_events ORDER BY seq")).scalars()
+        assert list(events) == [
+            {"to_status": "paused"},
+            {"status": "running"},
+            {"from_status": "paused", "to_status": "queued"},
+        ]
+    engine.dispose()
+
+
 def test_the_code_knows_the_newest_migration() -> None:
     scripts = ScriptDirectory.from_config(alembic_config("unused"))
     assert scripts.get_current_head() == SCHEMA_REVISION

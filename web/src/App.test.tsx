@@ -130,6 +130,20 @@ test("a new chat while another one answers", async () => {
   expect(server.streams.every((stream) => stream.signal?.aborted)).toBe(true);
 });
 
+test("while another agent works, nobody is asked for anything", async () => {
+  server.session(A);
+  server.run(A, "Hi");
+  history.replaceState(null, "", `#/s/${A}`);
+  await start();
+  await waitFor(() => expect(server.streams.length).toBeGreaterThan(0));
+  const stream = server.streams.at(-1) as Stream;
+  stream.event(1, { type: "run_status_changed", to_status: "waiting", reason: null });
+  await screen.findByText("另一个 Agent 正在查资料…");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  stream.event(2, { type: "run_status_changed", to_status: "queued", reason: null });
+  await screen.findByText("正在排队…");
+});
+
 test("approving: nothing is answered by closing, and the button has no focus", async () => {
   server.session(A);
   const run = server.run(A, "Hi");

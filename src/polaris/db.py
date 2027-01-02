@@ -59,7 +59,7 @@ metadata = MetaData(
 
 
 # The newest migration, which this code needs. A test compares it with migrations/.
-SCHEMA_REVISION = "0023"
+SCHEMA_REVISION = "0024"
 
 # Made by a migration, but not in the models below: only the code of LangGraph uses them.
 _LANGGRAPH_TABLES = {
@@ -309,6 +309,31 @@ approvals = Table(
     _one_of("status", ApprovalStatus),
     _one_of("reason", AskReason),
     Index("ix_approvals_pending", "expires_at", postgresql_where=text("status = 'pending'")),
+)
+
+# One per call that was handed over to another agent: see core.agents.
+agent_calls = Table(
+    "agent_calls",
+    metadata,
+    Column(
+        "invocation_id", ForeignKey("tool_invocations.id", ondelete="CASCADE"), primary_key=True
+    ),
+    Column("run_id", ForeignKey("runs.id", ondelete="CASCADE"), nullable=False),
+    Column("agent", Text, nullable=False),
+    Column(
+        "child_run_id",
+        ForeignKey("runs.id", name="fk_agent_calls_child_runs", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    ),
+    # Reserved for it until ``settled_at``, then what it has really used.
+    Column("tokens", BigInteger, nullable=False),
+    Column("cost_usd", Numeric, nullable=False),
+    Column("deadline_at", DateTime(timezone=True), nullable=False),
+    _timestamp("created_at"),
+    Column("settled_at", DateTime(timezone=True)),  # NULL: there is something left to do
+    Index(None, "run_id"),
+    Index("ix_agent_calls_open", "deadline_at", postgresql_where=text("settled_at IS NULL")),
 )
 
 permission_rules = Table(

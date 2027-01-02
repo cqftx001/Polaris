@@ -256,6 +256,7 @@ function Unfinished({ step }: { step: Step }) {
 const STATUS: Record<ToolUse["status"], string> = {
   requested: "准备中",
   pending: "准备中",
+  waiting: "另一个 Agent 在处理",
   awaiting_approval: "等你批准",
   running: "正在运行",
   succeeded: "完成",
@@ -294,6 +295,7 @@ function Progress({ live }: { live: Live }) {
   if (!live.connected) text = "连接断开了，正在重连…";
   else if (live.stopping) text = "正在停止…（正在运行的工具会先做完）";
   else if (live.run.status === "queued") text = "正在排队…";
+  else if (live.run.status === "waiting") text = "另一个 Agent 正在查资料…";
   else if (live.run.status === "paused") text = "等你批准…";
   else if (live.run.status === "needs_attention") text = "等你确认一个操作的结果…";
   return (

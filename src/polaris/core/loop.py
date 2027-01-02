@@ -92,6 +92,7 @@ class Start(StrEnum):
     REFUSED = "refused"
     PAUSED = "paused"  # the call waits for the user's approval, and so does the run
     CANCELLED = "cancelled"  # the user has cancelled the run
+    HANDED_OVER = "handed_over"  # another agent works on it. The run waits, without a worker
 
 
 @dataclass(frozen=True)
@@ -144,6 +145,7 @@ class StopReason(StrEnum):
     UNEXPECTED_FINISH = "unexpected_finish"  # detail: the provider's finish reason
     CONTEXT_OVERFLOW = "context_overflow"  # too large even after compacting it
     APPROVAL_NEEDED = "approval_needed"  # detail: the tool name. The run is PAUSED
+    AGENT_WORKING = "agent_working"  # detail: the tool name. The run is WAITING
     # Set by the worker: the run kept failing without getting any further.
     RECOVERY_FAILED = "recovery_failed"
     UNKNOWN_PROFILE = "unknown_profile"  # detail: its name
@@ -153,14 +155,22 @@ _ABOUT_A_TOOL = {
     StopReason.REPEATED_CALLS,
     StopReason.OUTCOME_UNKNOWN,
     StopReason.APPROVAL_NEEDED,
+    StopReason.AGENT_WORKING,
 }
+
+# In tokens, for a loop that must not take more than its budget.
+_LEAST_ANSWER = 1_000
+_LONGEST_ANSWER = 8_000
+
+# The journal has stored these together with their cause. The run goes on later.
+_SUSPENDED = {StopReason.APPROVAL_NEEDED, StopReason.AGENT_WORKING}
 
 
 @dataclass(frozen=True)
 class RunOutcome:
     status: RunStatus
     reason: StopReason | None  # None only for SUCCEEDED
-    # If PAUSED, ``messages`` ends with calls that have no answer yet.
+    # If PAUSED or WAITING, ``messages`` ends with calls that have no answer yet.
     detail: str | None
     text: str  # the answer; if the final response was cut off, the part that arrived
     messages: tuple[Message, ...]  # the input messages plus everything this run added
@@ -200,6 +210,10 @@ class Progress:
     usage: BudgetUsage = field(default_factory=BudgetUsage)
     continued: Mapping[int, str] = field(default_factory=dict)  # by step: Stop hook messages
     partial_text: bool = False  # text of the step after ``responses`` was streamed
+    # What other agents have taken for this run, or may still take. Apart from ``usage``, whose
+    # steps number the steps of this run.
+    agent_tokens: int = 0
+    agent_cost_usd: Decimal = Decimal(0)
 
 
 @dataclass(frozen=True)
@@ -272,6 +286,8 @@ class _Run:
     def _stop(self, usage: BudgetUsage) -> _Stop | None:
         if self.cancel.is_set():
             return _CANCELLED
+        taken = TokenUsage(input_tokens=self.progress.agent_tokens)
+        usage = usage.add(tokens=taken, cost_usd=self.progress.agent_cost_usd)
         limit = exhausted_limit(self.budget, usage)
         return _over_budget(limit) if limit else None
 
@@ -291,6 +307,9 @@ class AgentLoop:
 
     _share = 1.0  # of the daily tokens, see ``Payer``
     _waits = False  # without daily tokens, a run is PAUSED and not FAILED
+    _asks = True  # the user, if a call needs an approval. Otherwise it is refused
+    _strict = False  # no request that could take more than what is left of the budget
+    _agents: frozenset[str] = frozenset()  # tools that hand a call over, also if switched off
 
     def __init__(
         self,
@@ -405,6 +424,25 @@ class AgentLoop:
             clock=self._clock,
         )
 
+    def for_agent(self, rules: str, tools: Iterable[Tool[Any]], hooks: Hooks) -> AgentLoop:
+        """The same model, prices and limits for an agent that works for another one. It has only
+        these tools, and nobody that it could ask."""
+        made = copy.copy(self)
+        made._executor = ToolExecutor(ToolRegistry(tools))
+        made._hooks = hooks
+        made._layers = Layers(rules=rules)
+        made._asks = False
+        made._strict = True
+        return made
+
+    def with_agents(self, tools: Sequence[Tool[Any]], *, offered: bool) -> AgentLoop:
+        """Not ``offered``: the model cannot call them, but calls of them are still known."""
+        made = copy.copy(self)
+        if offered:
+            made._executor = ToolExecutor(self.registry.extended(tools))
+        made._agents = frozenset(tool.name for tool in tools)
+        return made
+
     async def run(
         self,
         run_id: UUID,
@@ -427,7 +465,8 @@ class AgentLoop:
 
         If a tool call needs an approval, the run is PAUSED and this returns. To go on,
         call it again with the progress, as after an interruption. The same goes for a run
-        that waits for daily tokens, see ``for_trials``.
+        that waits for daily tokens, see ``for_trials``, and for one that is WAITING for another
+        agent, see ``core.agents``.
 
         The caller moves the run to RUNNING; the loop emits the final status. An
         exception from the sink, or a bug, propagates without a final status.
@@ -466,7 +505,7 @@ class AgentLoop:
             messages=tuple(run.messages),
             usage=run.current_usage(),
         )
-        if outcome.reason is StopReason.APPROVAL_NEEDED:
+        if outcome.reason in _SUSPENDED:
             self._trace_stop(outcome)
             return outcome  # start_call has stored it
         await emit(
@@ -741,7 +780,22 @@ class AgentLoop:
         def spend(taken: TokenUsage) -> BudgetUsage:
             return run.usage.add(tokens=taken, cost_usd=self._cost(taken) or Decimal(0))
 
-        spent = Spent(too_much=lambda taken: run.stop_before_step(spend(taken)) is not None)
+        if self._strict:
+            within = self._within_budget(run, request)
+            if isinstance(within, _Stop):
+                return within
+            request = within
+
+        def too_much(taken: TokenUsage) -> bool:
+            """For another try of the same request."""
+            usage = spend(taken)
+            if self._strict:
+                room, _ = self._room(run, usage, request)
+                if room < (request.max_output_tokens or 0):
+                    return True
+            return run.stop_before_step(usage) is not None
+
+        spent = Spent(too_much=too_much)
         call = asyncio.create_task(self._gateway.complete(request, forward, spent))
         interrupted = await self._wait(run, call)
         run.usage = spend(spent.usage)
@@ -762,10 +816,39 @@ class AgentLoop:
             return self._out_of_tokens()
         except BudgetSpent:
             stop = run.stop_before_step()
-            assert stop  # what is used never gets less
-            return stop
+            assert stop or self._strict  # what is used never gets less
+            return stop or _over_budget(self._room(run, run.usage, request)[1])
         except IncompleteResponse:
             return _Stop(RunStatus.FAILED, StopReason.MODEL_ERROR, "incomplete_response")
+
+    def _within_budget(self, run: _Run, request: ModelRequest) -> ModelRequest | _Stop:
+        """The request with an answer no longer than what is left allows, by an estimate. If there
+        is probably no room for another one after it, it gets no tools: then the model answers
+        with what it has."""
+        if request.tools:
+            room, _ = self._room(run, run.usage, request)
+            if room < 2 * self._gateway.expected(request).input_tokens or room < _LEAST_ANSWER:
+                request = replace(request, tools=[])  # which are a part of the input too
+        room, limit = self._room(run, run.usage, request)
+        if room < _LEAST_ANSWER:
+            return _over_budget(limit)
+        longest = request.max_output_tokens or _LONGEST_ANSWER
+        return replace(request, max_output_tokens=min(room, longest))
+
+    def _room(
+        self, run: _Run, usage: BudgetUsage, request: ModelRequest
+    ) -> tuple[int, BudgetLimit]:
+        """How many tokens the answer may have, and which limit says so. Negative if not even the
+        question fits."""
+        asked = TokenUsage(input_tokens=self._gateway.expected(request).input_tokens)
+        room, limit = run.budget.max_total_tokens - usage.tokens.total - asked.total, "tokens"
+        if self._pricing:
+            money = run.budget.max_cost_usd - usage.cost_usd - self._pricing.cost(asked)
+            price = self._pricing.usd_per_million_output
+            payable = int(money * 1_000_000 / price) if price else (room if money > 0 else -1)
+            if payable < room:
+                room, limit = payable, "cost"
+        return room, BudgetLimit(limit)
 
     async def _wait(self, run: _Run, task: asyncio.Task[Any]) -> bool:
         """Until it is done, or the user cancels the run, or its time is up. Then the task is
@@ -790,20 +873,37 @@ class AgentLoop:
     ) -> _Stop | None:
         """Answer every call. With ``stop`` already set, none of them is executed.
 
-        If a call needs an approval, it and the ones after it stay as they are.
+        If a call needs an approval, or is handed over to another agent, it and the ones after
+        it stay as they are. What comes after an agent was asked for without its result, so
+        nothing of that may change anything.
         """
+        agent: str | None = None
         for index, call in enumerate(calls):
             known = run.progress.calls.get((step_no, index))
+            before, tool_ = agent, self._executor.registry.get(call.name)
+            if call.name in self._agents:
+                agent = call.name
             if known and known.status in _FINISHED:
                 assert known.result is not None  # the journal stores both together
                 if known.result.error_code != ToolErrorCode.NOT_EXECUTED:
                     run.count_repeat(call)
                 stop = _add_result(run, step_no, index, call, known.result, stop)
                 continue
+            writes = tool_ is not None and tool_.side_effect is not SideEffect.NONE
+            if before and writes and stop is None and not (known and known.attempts):
+                result = _refused(
+                    call,
+                    ToolErrorCode.NOT_EXECUTED,
+                    f"Not executed: you asked for it before you had the result of {before}. Read "
+                    "that first, and call this again if it is still right.",
+                )
+                _add_result(run, step_no, index, call, result, None)
+                await run.emit(_update(run, step_no, index, call, _status(result), result))
+                continue
             tool = self._known_tool(call.name)
             with tracing.tool_call(tool, invocation_id(run.run_id, step_no, index)):
                 stop = await self._answer_call(run, step_no, index, call, known, stop)
-            if stop and stop.status is RunStatus.PAUSED:
+            if stop and stop.status in {RunStatus.PAUSED, RunStatus.WAITING}:
                 return stop
         return stop
 
@@ -819,6 +919,8 @@ class AgentLoop:
         """Execute or refuse one call that has no result yet. Returns why the run stops."""
         run.tool_ran = False
         starts = known.attempts if known else 0
+        if known and known.status is InvocationStatus.WAITING:
+            raise RuntimeError(f"{call.name} still works, so the run cannot go on")
         if known and known.attempts:
             if stop is None and run.cancel.is_set():
                 stop = _CANCELLED  # cancelling wins over an unknown outcome here
@@ -838,6 +940,9 @@ class AgentLoop:
                     if stop.status is RunStatus.PAUSED:
                         waiting = InvocationStatus.AWAITING_APPROVAL
                         tracing.tool_stopped(waiting, ran=False, starts=starts)
+                        return stop
+                    if stop.status is RunStatus.WAITING:
+                        tracing.tool_stopped(InvocationStatus.WAITING, ran=False, starts=1)
                         return stop
                 else:
                     result = admitted or await self._execute(run, step_no, index, call)
@@ -896,7 +1001,8 @@ class AgentLoop:
         if stop := run.stop_before_step() if again else run.stop_before_tool():
             return stop
         waiting = _update(run, step_no, index, call, InvocationStatus.AWAITING_APPROVAL)
-        started = await run.emit.start_call(call, running, None if again else waiting)
+        asks = self._asks and not again
+        started = await run.emit.start_call(call, running, waiting if asks else None)
         match started.start:
             case Start.PAUSED:
                 return _Stop(RunStatus.PAUSED, StopReason.APPROVAL_NEEDED, call.name)
@@ -904,6 +1010,8 @@ class AgentLoop:
                 return _CANCELLED
         if not again:
             run.usage = before.add(tool_calls=1)
+        if started.start is Start.HANDED_OVER:
+            return _Stop(RunStatus.WAITING, StopReason.AGENT_WORKING, call.name)
         return None if started.start is Start.STARTED else _denied(call, started.message)
 
     async def _execute(self, run: _Run, step_no: int, index: int, call: ToolCall) -> ToolResult:

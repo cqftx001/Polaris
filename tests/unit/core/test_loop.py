@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -94,6 +94,8 @@ class Sink:
         if started.start is Start.PAUSED:
             assert waiting
             await self._harness.record(waiting)
+        if started.start is Start.HANDED_OVER:
+            await self._harness.record(running.model_copy(update={"status": S.WAITING}))
         return started
 
     async def compacted(self, event: ContextCompacted, compacted: Compacted) -> None:
@@ -183,6 +185,9 @@ class Harness:
         assert outcome.messages[: len(history)] == tuple(history)
         if outcome.status is RunStatus.PAUSED:
             assert self.updates()[-1].status is InvocationStatus.AWAITING_APPROVAL
+            return
+        if outcome.status is RunStatus.WAITING:
+            assert self.updates()[-1].status is InvocationStatus.WAITING
             return
         assert_every_call_is_answered(outcome.messages)
         assert (outcome.reason is None) == (outcome.status is RunStatus.SUCCEEDED)
@@ -1131,6 +1136,98 @@ async def test_an_approval_pauses_the_run_in_the_middle_of_a_batch() -> None:
     assert waiting.run_usage
     assert waiting.run_usage.tool_calls == 1  # not counted until it runs
     assert waiting.run_usage.wall_seconds == 2
+
+
+async def test_a_run_ends_for_now_when_another_agent_takes_over() -> None:
+    h = Harness(starts={"send": Started(Start.HANDED_OVER)})
+    outcome = await h.run([[look("a"), ToolCall("send", call_id="s"), look("b")]])
+    assert ending(outcome) == (RunStatus.WAITING, StopReason.AGENT_WORKING, "send")
+    assert outcomes(h) == [(0, S.RUNNING), (0, S.SUCCEEDED), (1, S.WAITING)]
+    assert h.ran == ["ran a"]
+    assert outcome.usage.tool_calls == 2  # it counts from the start
+
+
+async def test_what_other_agents_took_counts_for_the_budget_only() -> None:
+    h = Harness()
+    progress = Progress(agent_tokens=90, agent_cost_usd=Decimal("0.5"))
+    budget = Budget(max_total_tokens=100)
+    outcome = await h.run([[look("a"), EmitUsage(8, 3)]], budget=budget, progress=progress)
+    assert ending(outcome) == (RunStatus.FAILED, StopReason.BUDGET, "tokens")
+    assert outcome.usage.tokens.total == 11
+
+
+def strict(h: Harness, script: list[Any], **options: Any) -> tuple[AgentLoop, MockProvider]:
+    provider = MockProvider(script)
+    tool = Tool("look", "Look.", Args, h.look, side_effect=SideEffect.NONE)
+    loop = AgentLoop(ModelGateway(provider), ToolExecutor(ToolRegistry()), **options)
+    return loop.for_agent("Rules.", [tool], Hooks()), provider
+
+
+async def test_an_agent_keeps_within_its_part_of_the_budget() -> None:
+    """Before each request it is known how long the answer may be, and whether it is the last."""
+    h = Harness()
+    script = [[look("a"), EmitUsage(3_000, 100)], [Text("ok"), EmitUsage(4_500, 50)]]
+    loop, provider = strict(h, script)
+    budget = Budget(max_total_tokens=10_000)
+    question = UserMessage(content="长" * 2_500)
+    outcome = await loop.run(RUN_ID, [question], user_id="u", budget=budget, emit=h.emit)
+    assert outcome.status is RunStatus.SUCCEEDED
+    first, last = provider.requests
+    assert first.tools and not last.tools  # then it has to answer
+    assert last.max_output_tokens and first.max_output_tokens
+    assert last.max_output_tokens < first.max_output_tokens <= 8_000
+
+
+@pytest.mark.parametrize(
+    ("budget", "prices", "limit"),
+    [
+        (Budget(max_total_tokens=3_000), None, "tokens"),
+        (Budget(max_cost_usd=Decimal("0.01")), (1, 10), "cost"),
+        (Budget(max_cost_usd=Decimal("0.002")), (1, 0), "cost"),
+    ],
+)
+async def test_an_agent_makes_no_request_that_does_not_fit(
+    budget: Budget, prices: tuple[int, int] | None, limit: str
+) -> None:
+    h = Harness()
+    pricing = None
+    if prices:
+        pricing = Pricing(
+            usd_per_million_input=Decimal(prices[0]), usd_per_million_output=Decimal(prices[1])
+        )
+    loop, provider = strict(h, [], pricing=pricing)
+    question = [UserMessage(content="长" * 2_500)]
+    outcome = await loop.run(RUN_ID, question, user_id="u", budget=budget, emit=h.emit)
+    assert ending(outcome) == (RunStatus.FAILED, StopReason.BUDGET, limit)
+    assert not provider.requests
+
+
+async def test_an_agent_answers_if_only_the_tools_do_not_fit() -> None:
+    h = Harness()
+    question = [UserMessage(content="长" * 2_500)]
+    loop, provider = strict(h, [[Text("ok")]] * 2)
+    await loop.run(RUN_ID, question, user_id="u", budget=Budget(), emit=h.emit)
+    [free] = provider.requests
+    with_tools = loop._gateway.expected(free).input_tokens
+    without = loop._gateway.expected(replace(free, tools=[])).input_tokens
+    assert without < with_tools
+    budget = Budget(max_total_tokens=without + 1_000)
+    outcome = await loop.run(uuid4(), question, user_id="u", budget=budget, emit=Harness().emit)
+    assert outcome.status is RunStatus.SUCCEEDED
+    assert (provider.requests[1].tools, provider.requests[1].max_output_tokens) == ([], 1_000)
+
+
+async def test_an_agent_does_not_try_again_beyond_its_budget() -> None:
+    """A broken stream has taken tokens as well."""
+    h = Harness()
+    broken = [Text("x"), EmitUsage(20_000, 10), Fail(ModelErrorKind.STREAM_INTERRUPTED)]
+    for total, status, requests in ((40_000, "succeeded", 2), (27_000, "failed", 1)):
+        loop, provider = strict(h, [broken, [Text("ok"), EmitUsage(5_000, 10)]])
+        question = [UserMessage(content="长" * 2_500)]
+        budget = Budget(max_total_tokens=total)
+        outcome = await loop.run(uuid4(), question, user_id="u", budget=budget, emit=Harness().emit)
+        assert (outcome.status, len(provider.requests)) == (status, requests)
+        assert outcome.usage.tokens.total <= total
 
 
 async def test_a_call_refused_by_the_rules_is_answered_and_the_batch_goes_on() -> None:

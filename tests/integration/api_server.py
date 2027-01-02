@@ -168,6 +168,7 @@ def build_app(
     tools: Sequence[Tool[Any]] = (),
     quota: QuotaOptions | None = None,
     skill_learning: SkillOptions | None = None,
+    agents: bool = False,
 ) -> FastAPI:
     registry = ToolRegistry(
         [
@@ -202,6 +203,7 @@ def build_app(
         workflows=workflows,
         quota=quota,
         skill_learning=skill_learning,
+        agents=agents,
         on_stop=provider.aclose,
     )
 
@@ -377,6 +379,7 @@ async def running_server(
     provider: ScriptedProvider | None = None,
     quota: QuotaOptions | None = None,
     skill_learning: SkillOptions | None = None,
+    agents: bool = False,
 ) -> AsyncIterator[Running]:
     provider = provider or ScriptedProvider()
     app = build_app(
@@ -393,6 +396,7 @@ async def running_server(
         tools,
         quota,
         skill_learning,
+        agents,
     )
     port = free_port()
     server = Server(app, "127.0.0.1", port)

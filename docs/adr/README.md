@@ -12,3 +12,4 @@ else was possible, and what it costs.
 7. [What belongs in the base, and what in a plugin](0007-base-and-plugins.md)
 8. [Daily tokens: set aside first, count afterwards](0008-daily-tokens.md)
 9. [Skills learned from runs: tried before you see them, used only after you agree](0009-learned-skills.md)
+10. [Another agent is a tool, and nobody holds a worker while waiting for it](0010-agents-as-tools.md)

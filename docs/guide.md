@@ -211,7 +211,7 @@ returned in this conversation. `citations` in `GET /v1/runs/{id}`, and in each m
 
 - `valid`: with the document, headings, page and the beginning of the passage. Also after the
   document was deleted.
-- `unknown`: no search in this conversation had returned such a passage. Do not trust the statement.
+- `unknown`: no search or [agent](#agents) in this conversation had returned such a passage. Do not trust the statement.
 - `gone`: it was shown before Polaris kept what is needed to say more.
 
 This says where a statement is from, not that the passage supports it. The answer itself is not
@@ -603,6 +603,28 @@ data out once the conversation has read untrusted content, such as a web page: t
 may be what caused the call. An approval counts for one call with exactly the arguments shown.
 Without an answer within `POLARIS_APPROVAL_HOURS` (24 by default) the call is denied and the
 run goes on.
+
+## Agents
+
+With `POLARIS_AGENTS=on` a conversation gets the tool `research_agent`. For a question that compares
+or combines several topics of your documents, the model can hand the reading to another agent and gets
+back a conclusion, the passages that back it, and what was not found. It decides that by itself; simple
+questions go on as before. It is off by default, as it is not measured yet whether the answers get better.
+
+- The other agent sees only the question that was written for it: not the conversation, your memory or
+  other tools. It searches the collections `general` and `interview`, never `resume`.
+- It takes its tokens from the budget of the same question, at most 40,000, and at most four times.
+- It has three minutes. If it is late or fails, the conversation goes on without it and says what is
+  missing. Stopping the question stops it too.
+- It can only read, and never asks you for an approval. Your [permissions](#permissions) for
+  `research_agent` and for `search_documents` apply.
+- The model is also told when you asked, in the time zone of `POLARIS_TIMEZONE`, so that it knows what
+  "yesterday" is.
+- While it works, the run has the status `waiting`. That needs nothing from you.
+- Its passages can be cited like those of a search. Only the ones that came back count.
+
+Another agent is one more definition like `polaris/agents/research.py`: a name, when to use it, its rules
+and its tools.
 
 ## Workflows
 

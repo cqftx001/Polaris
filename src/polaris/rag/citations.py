@@ -1,8 +1,8 @@
 """Citations: marks such as ``[c41]`` in an answer, for the passage with the chunk id 41.
 
 The model writes them, so it can invent them. What counts is what the conversation was really
-shown: the stored results of ``search_documents`` in this run and in the earlier runs of its
-session, whether or not a compaction has taken them out of the context since.
+shown: the stored results of ``search_documents``, and of other agents, in this run and in the
+earlier runs of its session, whether or not a compaction has taken them out of the context since.
 
 Those results hold everything about a passage already. Only its place in the text is stored
 with them (``Shown``), not the text a second time. So a citation still resolves when the
@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cache
@@ -21,13 +21,13 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import ColumnElement, and_, cast, func, or_, select, true
+from sqlalchemy import ColumnElement, and_, cast, exists, func, or_, select, true
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from polaris.core._base import DomainModel
 from polaris.core.events import InvocationStatus
-from polaris.db import runs, tool_invocations
+from polaris.db import agent_calls, runs, tool_invocations
 from polaris.tools.registry import SEARCH_TOOL
 
 if TYPE_CHECKING:
@@ -99,6 +99,16 @@ def cited(text: str) -> list[int]:
                 if len(ids) == MAX_CITED:
                     return list(ids)
     return list(ids)
+
+
+def with_marks(text: str, keep: Collection[int]) -> str:
+    """The text with only these of its marks."""
+
+    def kept(mark: re.Match[str]) -> str:
+        left = [n for n in re.findall(r"[0-9]+", mark[1]) if int(n) in keep]
+        return f"[{', '.join(f'c{n}' for n in left)}]" if left else ""
+
+    return _MARK.sub(kept, text)
 
 
 def check(text: str, shown: Mapping[int, Passage | None]) -> list[Citation]:
@@ -279,7 +289,11 @@ class Citations:
             .where(
                 where,
                 true() if user_id is None else runs.c.user_id == user_id,
-                call.tool_name == SEARCH_TOOL,
+                # An agent's passages were checked by us. What others claim does not count.
+                or_(
+                    call.tool_name == SEARCH_TOOL,
+                    exists().where(agent_calls.c.invocation_id == call.id),
+                ),
                 call.status == InvocationStatus.SUCCEEDED,
                 # One condition, so that a stored result is read once and not once per id.
                 func.jsonb_path_exists(

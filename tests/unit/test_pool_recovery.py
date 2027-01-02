@@ -84,6 +84,7 @@ async def test_pool_reconnects_and_drains_before_reopening(
     monkeypatch.setattr(app.workflows, "open", opened)
     monkeypatch.setattr(app.workflows, "close", closed)
     monkeypatch.setattr(app.journal, "expire_approvals", AsyncMock(return_value=[]))
+    monkeypatch.setattr(app.agents, "due", AsyncMock(return_value=[]))
     started = asyncio.Event()
 
     async def jobs(pool: Scheduler) -> None:

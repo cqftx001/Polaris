@@ -843,3 +843,66 @@ test("one that was deleted in another window does not come back with an old list
   await pass(0);
   expect(library.state.documents).toEqual([]);
 });
+
+/** The next answer about one document is made now, and comes when it is let go. */
+function holdOne() {
+  const read = later<void>();
+  server.before = async (request) => {
+    const answered = answer(request);
+    if (request.method === "GET" && /^\/documents\/./.test(request.path)) {
+      server.before = answer;
+      await read.promise;
+    }
+    return answered;
+  };
+  return read.resolve;
+}
+
+test("one that is missing in the list does not come back with an older answer", async () => {
+  stored = [doc(1)];
+  const { library } = await watched();
+  const go = holdOne();
+  const moved = library.move(uuid(1), "resume");
+  await pass(0);
+  stored = [];
+  library.refresh();
+  await pass(0);
+  expect(library.state.documents).toEqual([]);
+  go();
+  await moved;
+  expect(library.state.documents).toEqual([]);
+});
+
+test("a move that failed, and that another window has made meanwhile", async () => {
+  stored = [doc(1)];
+  const { library } = await watched();
+  const go = holdOne();
+  const then = server.before;
+  server.before = (request) =>
+    request.method === "PATCH" ? problem(503, "database_unavailable") : then?.(request);
+  const moved = library.move(uuid(1), "resume");
+  await pass(0);
+  stored = [doc(1, { collection: "resume" })];
+  library.refresh();
+  await pass(0);
+  go();
+  expect(await moved).toBeNull();
+  expect(library.state.documents[0]?.collection).toBe("resume");
+});
+
+test("one that could not be read is looked for also when it is not in the list", async () => {
+  stored = [doc(1)];
+  const { library } = await watched();
+  server.before = (request) =>
+    request.method === "GET" && /^\/documents\/./.test(request.path)
+      ? new TypeError("offline")
+      : answer(request);
+  await library.move(uuid(1), "resume");
+  stored = [...Array.from({ length: 80 }, (_, i) => doc(90 - i)), ...stored];
+  await pass(3000); // so many new ones that it is not among them
+  expect(library.state.documents.some(({ id }) => id === uuid(1))).toBe(false);
+  server.before = answer;
+  await pass(30_000);
+  expect(library.state.documents.find(({ id }) => id === uuid(1))?.collection).toBe("resume");
+  expect(library.state.unsure).toEqual({});
+});
